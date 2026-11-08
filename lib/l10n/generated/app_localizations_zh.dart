@@ -771,15 +771,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get supportTelegramUrl => 'https://t.me/+71lcg5GEq0w5MDhh';
 
   @override
-  String get supportGithubUrl =>
-      'https://github.com/vidzer-app/vidzer-releases';
+  String get supportGithubUrl => 'https://github.com/liimyauk/lexinema';
 
   @override
-  String get supportIssuesUrl =>
-      'https://github.com/vidzer-app/vidzer-releases/issues/new';
+  String get supportIssuesUrl => 'https://github.com/liimyauk/lexinema/issues';
 
   @override
-  String get supportWebsiteUrl => 'https://vidzer.app';
+  String get supportWebsiteUrl => 'https://github.com/liimyauk/lexinema';
 
   @override
   String get privacySection => '隐私';

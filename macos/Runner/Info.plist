@@ -13,8 +13,8 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<!-- 菜单栏 App 名与「关于」面板名对齐原版(AX 实测:菜单 Vidzer / About Vidzer)。 -->
-	<string>Vidzer</string>
+	<!-- 菜单栏 App 名与「关于」面板名 = 产品名（P20 改名 Lexinema）。 -->
+	<string>Lexinema</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

@@ -7,11 +7,11 @@
 	<key>CFBundleExecutable</key>
 	<string>lexinema_frame_grabber</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.flutter.flutter.native-assets.vidzer-frame-grabber</string>
+	<string>io.flutter.flutter.native-assets.lexinema-frame-grabber</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>vidzer_frame_grabber</string>
+	<string>lexinema_frame_grabber</string>
 	<key>CFBundlePackageType</key>
 	<string>FMWK</string>
 	<key>CFBundleShortVersionString</key>

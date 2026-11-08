@@ -31,6 +31,5 @@ flutter build macos --release   # 产物 Lexinema.app（universal）
 ## 偏好键与数据
 
 偏好域 `app.lexinema.lexinema`；支持目录
-`~/Library/Application Support/app.lexinema.lexinema/`（媒体库 `vidzer.sqlite`、
-图片缓存、日志、播放缓存）。从旧身份 `app.vidzer.vidzerClone` 升级时，
-应用首启会自动完成偏好域与支持目录的一次性迁移。
+`~/Library/Application Support/app.lexinema.lexinema/`（媒体库 `lexinema.sqlite`、
+图片缓存、日志、播放缓存）。

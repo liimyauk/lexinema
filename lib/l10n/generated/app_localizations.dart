@@ -1619,19 +1619,19 @@ abstract class AppLocalizations {
   /// No description provided for @supportGithubUrl.
   ///
   /// In zh, this message translates to:
-  /// **'https://github.com/vidzer-app/vidzer-releases'**
+  /// **'https://github.com/liimyauk/lexinema'**
   String get supportGithubUrl;
 
   /// No description provided for @supportIssuesUrl.
   ///
   /// In zh, this message translates to:
-  /// **'https://github.com/vidzer-app/vidzer-releases/issues/new'**
+  /// **'https://github.com/liimyauk/lexinema/issues'**
   String get supportIssuesUrl;
 
   /// No description provided for @supportWebsiteUrl.
   ///
   /// In zh, this message translates to:
-  /// **'https://vidzer.app'**
+  /// **'https://github.com/liimyauk/lexinema'**
   String get supportWebsiteUrl;
 
   /// No description provided for @privacySection.
