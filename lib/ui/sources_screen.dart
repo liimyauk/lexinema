@@ -1,0 +1,935 @@
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../l10n/app_strings.dart';
+import '../services/network_exception.dart';
+import '../sources/media_source.dart';
+import '../sources/plex/plex_connections.dart';
+import '../sources/plex/plex_source.dart';
+import '../state/app_state.dart';
+import '../theme/lexinema_colors.dart';
+
+/// 源管理页的两种作用域（原版把它们分成两个顶级页）：
+/// * [servers]：侧栏「服务器」——Emby / Jellyfin / Plex；
+/// * [files]：侧栏「文件」——本地 / SMB / FTP / WebDAV / NFS。
+enum SourceScope { servers, files }
+
+/// 添加源时可选的类型（原版两个页面的「添加」菜单不同）。
+List<SourceKind> addKindsForScope(SourceScope scope) => switch (scope) {
+      SourceScope.servers => const [
+          SourceKind.emby,
+          SourceKind.jellyfin,
+          SourceKind.plex,
+        ],
+      SourceScope.files => const [
+          SourceKind.local,
+          SourceKind.smb,
+          SourceKind.ftp,
+          SourceKind.webdav,
+          SourceKind.nfs,
+        ],
+    };
+
+/// 该源是否属于当前页面（纯函数，契约测试用）。
+bool sourceMatchesScope(SourceConfig cfg, SourceScope scope) =>
+    scope == SourceScope.servers
+        ? isServerSourceKind(cfg.kind)
+        : isFileSourceKind(cfg.kind);
+
+enum SourceSort { added, name }
+
+/// 服务器 / 文件源管理页。
+///
+/// 原版两页同构：标题（服务器 / 文件）+ 右侧「排序」+ 蓝色「添加」按钮，
+/// 空态文案各自不同（真机取证：`analysis/ui_orig_collapsed_servers.png`、
+/// `ui_orig_collapsed_files.png`）。克隆此前两页混在「管理服务器」里，
+/// 且文件源没有添加入口（只能靠扫描本地目录自动建源）。
+class SourcesScreen extends StatefulWidget {
+  const SourcesScreen({
+    super.key,
+    this.scope = SourceScope.servers,
+    this.collapsed = false,
+    this.onOpenFileSource,
+    this.onOpenServerSource,
+  });
+
+  final SourceScope scope;
+  final bool collapsed;
+
+  /// 文件源点击 → 打开该源的文件浏览页（由 AppShell 切内容页）。
+  final ValueChanged<SourceConfig>? onOpenFileSource;
+
+  /// 服务器源点击 → 打开该服务器的媒体库页。
+  final ValueChanged<SourceConfig>? onOpenServerSource;
+
+  @override
+  State<SourcesScreen> createState() => _SourcesScreenState();
+}
+
+class _SourcesScreenState extends State<SourcesScreen> {
+  SourceSort _sort = SourceSort.added;
+
+  String get _title =>
+      widget.scope == SourceScope.servers ? S.servers : S.files;
+
+  String get _emptyHint => widget.scope == SourceScope.servers
+      ? S.emptyServersHint
+      : S.emptyFileSourcesHint;
+
+  List<SourceConfig> _sorted(List<SourceConfig> sources) {
+    final list = List<SourceConfig>.of(sources);
+    if (_sort == SourceSort.name) {
+      list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    }
+    return list;
+  }
+
+  Future<void> _addDialog() async {
+    final app = context.read<AppState>();
+    final kind = await showDialog<SourceKind>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text(S.addSourceDialog),
+        children: [
+          for (final option in addKindsForScope(widget.scope))
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, option),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(children: [
+                  Icon(
+                    switch (option) {
+                      SourceKind.plex ||
+                      SourceKind.emby ||
+                      SourceKind.jellyfin =>
+                        Icons.dns,
+                      SourceKind.local => Icons.folder,
+                      _ => Icons.lan,
+                    },
+                    size: 18,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(option == SourceKind.local
+                      ? S.localFolder
+                      : sourceKindLabel(option)),
+                ]),
+              ),
+            ),
+        ],
+      ),
+    );
+    if (kind == null || !mounted) return;
+
+    // 等第一个对话框的 pop 动画走完再 push 表单：同一帧里连续
+    // pop+push 会让新路由被旧路由的收尾一起弹掉（真机实测）。
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    if (!mounted) return;
+
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (ctx) => _SourceForm(kind: kind),
+    );
+    if (result == null) return;
+    if (kind == SourceKind.local &&
+        (result['address'] ?? '').trim().isEmpty) {
+      _toast(S.chooseFolder);
+      return;
+    }
+    final id = '${kind.name}-${DateTime.now().millisecondsSinceEpoch}';
+    final manualAddress = (result['address'] ?? '').trim();
+    final preferred = (result['preferredAddress'] ?? '').trim();
+    final extra = <String, dynamic>{
+      if (kind == SourceKind.smb) 'share': result['share'] ?? 'share',
+      if (kind == SourceKind.ftp) 'port': result['port'] ?? '21',
+      if (kind == SourceKind.nfs) 'export': result['export'] ?? '/',
+      // 1.1.1 服务器源多地址：初始候选 = 主地址 + 手动输入；preferred 落首选。
+      if (isServerSourceKind(kind))
+        'connectionsJson': encodePlexConnections(PlexConnectionPlan(
+          candidates: <String>[
+            if (manualAddress.isNotEmpty) manualAddress,
+            ...(result['extraAddresses'] ?? '')
+                .split('\n')
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty),
+          ],
+          preferred: preferred.isEmpty ? null : preferred,
+        )),
+    };
+    final cfg = SourceConfig(
+      id: id,
+      kind: kind,
+      name: result['name'] ?? sourceKindLabel(kind),
+      address: result['address'] ?? '',
+      username: result['username'] ?? '',
+      password: result['password'] ?? '',
+      extra: extra,
+    );
+    await app.addSource(cfg);
+    // Emby/Jellyfin：添加时即校验登录（原版同样在添加时登录并落会话）。
+    // 失败不删源（仍是有效配置，只是需要重新登录），只提示。
+    if (kind == SourceKind.emby || kind == SourceKind.jellyfin) {
+      await _login(cfg);
+    }
+  }
+
+  /// 登录服务器源并在失败时按契约文案提示。
+  Future<void> _login(SourceConfig cfg) async {
+    final app = context.read<AppState>();
+    try {
+      await app.loginSource(cfg.id, force: true);
+      _toast(S.signedInTo(cfg.name));
+    } catch (e) {
+      _toast(e is SourceUnreachableException
+          ? S.cannotConnectSourceHint
+          : '$e');
+    }
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  /// 源编辑（1.1.1 source_editor_dialog）：改名 + 连接设置。
+  Future<void> _editDialog(AppState app, SourceConfig cfg) async {
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (ctx) => _EditSourceDialog(config: cfg),
+    );
+    if (result == null) return;
+    final updated = SourceConfig(
+      id: cfg.id,
+      kind: cfg.kind,
+      name: result['name'] as String? ?? cfg.name,
+      address: cfg.address,
+      username: cfg.username,
+      password: cfg.password,
+      extra: Map<String, dynamic>.from(cfg.extra)
+        ..['connectionsJson'] = result['connectionsJson'],
+    );
+    await app.updateSourceConfig(updated);
+    _toast(S.save);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final app = context.watch<AppState>();
+    final sources = _sorted(
+      app.sourceConfigs
+          .where((cfg) => sourceMatchesScope(cfg, widget.scope))
+          .toList(),
+    );
+    return Column(
+      children: [
+        SizedBox(
+          height: 56,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 12, 20, 0),
+            child: Row(
+              children: [
+                Text(
+                  _title,
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w700,
+                    color: LexinemaColors.textPrimary,
+                  ),
+                ),
+                const Spacer(),
+                _sortButton(),
+                const SizedBox(width: 14),
+                _addButton(),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: sources.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 32),
+                    child: Text(
+                      _emptyHint,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          fontSize: 15, color: LexinemaColors.textSecondary),
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+                  itemCount: sources.length,
+                  itemBuilder: (context, i) => _sourceTile(app, sources[i]),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sortButton() {
+    final color = LexinemaColors.accent;
+    return PopupMenuButton<SourceSort>(
+      tooltip: S.sort,
+      onSelected: (value) => setState(() => _sort = value),
+      itemBuilder: (_) => [
+        CheckedPopupMenuItem(
+          value: SourceSort.added,
+          checked: _sort == SourceSort.added,
+          child: Text(S.sortByDate),
+        ),
+        CheckedPopupMenuItem(
+          value: SourceSort.name,
+          checked: _sort == SourceSort.name,
+          child: Text(S.sortByName),
+        ),
+      ],
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.swap_vert, size: 18, color: color),
+          const SizedBox(width: 4),
+          Text(S.sort, style: TextStyle(fontSize: 14, color: color)),
+        ],
+      ),
+    );
+  }
+
+  Widget _addButton() {
+    return FilledButton.icon(
+      onPressed: _addDialog,
+      icon: const Icon(Icons.add, size: 18),
+      label: Text(S.add, style: const TextStyle(fontSize: 14)),
+      style: FilledButton.styleFrom(
+        backgroundColor: LexinemaColors.accent,
+        foregroundColor: Colors.white,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        textStyle: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
+  Widget _sourceTile(AppState app, SourceConfig cfg) {
+    final server = isServerSourceKind(cfg.kind);
+    final needsReauth = server && app.sourceNeedsReauth(cfg.id);
+    final openFile = widget.onOpenFileSource;
+    final openServer = widget.onOpenServerSource;
+    return Card(
+      color: LexinemaColors.card,
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListTile(
+        onTap: server
+            ? (openServer == null ? null : () => openServer(cfg))
+            : (openFile == null ? null : () => openFile(cfg)),
+        leading: Icon(
+          switch (cfg.kind) {
+            SourceKind.local => Icons.folder,
+            SourceKind.plex ||
+            SourceKind.emby ||
+            SourceKind.jellyfin =>
+              Icons.dns,
+            _ => Icons.lan,
+          },
+          color: LexinemaColors.textSecondary,
+        ),
+        title: Text(cfg.name,
+            style: TextStyle(fontSize: 14, color: LexinemaColors.textPrimary)),
+        subtitle: Text(
+            '${sourceKindLabel(cfg.kind)} · ${cfg.address}'
+            '${cfg.kind == SourceKind.smb ? '/${cfg.extra['share'] ?? ''}' : ''}'
+            '${cfg.kind == SourceKind.nfs ? ':${cfg.extra['export'] ?? '/'}' : ''}'
+            '${needsReauth ? '\n${S.reloginRequired}' : ''}',
+            style: TextStyle(
+                fontSize: 12, color: LexinemaColors.textSecondary)),
+        isThreeLine: needsReauth,
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (server)
+              PopupMenuButton<String>(
+                tooltip: S.signIn,
+                onSelected: (value) {
+                  switch (value) {
+                    case 'edit':
+                      _editDialog(app, cfg);
+                    case 'login':
+                      _login(cfg);
+                    case 'logout':
+                      app.signOutSource(cfg.id);
+                      _toast(S.signedOut);
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem(value: 'edit', child: Text(S.editAction)),
+                  // Plex 登录走编辑对话框里的 PIN 流；这里只给 emby/jellyfin。
+                  if (cfg.kind == SourceKind.emby ||
+                      cfg.kind == SourceKind.jellyfin) ...[
+                    PopupMenuItem(value: 'login', child: Text(S.relogin)),
+                    PopupMenuItem(value: 'logout', child: Text(S.signOut)),
+                  ],
+                ],
+              ),
+            IconButton(
+              icon: Icon(Icons.delete_outline,
+                  color: LexinemaColors.textSecondary),
+              onPressed: () => app.removeSource(cfg.id),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceForm extends StatefulWidget {
+  const _SourceForm({required this.kind});
+  final SourceKind kind;
+
+  @override
+  State<_SourceForm> createState() => _SourceFormState();
+}
+
+class _SourceFormState extends State<_SourceForm> {
+  final _name = TextEditingController();
+  final _address = TextEditingController();
+  final _username = TextEditingController();
+  final _password = TextEditingController();
+  final _share = TextEditingController(text: 'share');
+  final _port = TextEditingController(text: '21');
+  final _export = TextEditingController(text: '/');
+
+  /// Plex 高级选项：连接候选（手动补充）与首选地址。
+  /// plex.tv `/resources` 的其余候选在连接时自动补齐（probePlexAddresses）。
+  final List<String> _extraAddresses = [];
+  String? _preferredAddress; // null = 自动
+  bool _advancedOpen = false;
+
+  /// 表单校验错误（P12 #10：仅本地目录为空会提示 → 全字段校验）。
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _address.dispose();
+    _username.dispose();
+    _password.dispose();
+    _share.dispose();
+    _port.dispose();
+    _export.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickFolder() async {
+    final path = await getDirectoryPath();
+    if (path != null && path.isNotEmpty) {
+      setState(() => _address.text = path);
+    }
+  }
+
+  /// 「手动输入…」：把一个地址追加进候选（可被选为首选地址）。
+  Future<void> _manualAddress() async {
+    final controller = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(S.manualInput),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: S.serverAddressPlex,
+            helperText: S.addressFailoverHint,
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: Text(S.cancel)),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: Text(S.save),
+          ),
+        ],
+      ),
+    );
+    if (value == null || value.isEmpty) return;
+    if (!_extraAddresses.contains(value)) {
+      setState(() => _extraAddresses.add(value));
+    }
+    setState(() => _preferredAddress = value);
+  }
+
+  /// 首选地址的可选项：自动 + 主地址 + 手动候选。
+  List<String> get _preferredChoices => <String>[
+        if (_address.text.trim().isNotEmpty) _address.text.trim(),
+        ..._extraAddresses,
+      ];
+
+  /// 表单校验（P12 #10）：地址必填与形态、FTP 端口数字、SMB 共享名必填。
+  /// Plex 宽松：地址与 token 都可空（plex.tv 发现 + PIN 登录路径）。
+  String? _validate() {
+    final address = _address.text.trim();
+    switch (widget.kind) {
+      case SourceKind.local:
+        if (address.isEmpty) return S.chooseFolder;
+        return null;
+      case SourceKind.plex:
+        return null;
+      case SourceKind.emby:
+      case SourceKind.jellyfin:
+      case SourceKind.webdav:
+        if (address.isEmpty) return S.fieldRequired;
+        if (!_looksLikeAddress(address)) return S.invalidAddress;
+        return null;
+      case SourceKind.smb:
+        if (address.isEmpty) return S.fieldRequired;
+        if (_share.text.trim().isEmpty) return S.fieldRequired;
+        return null;
+      case SourceKind.nfs:
+        if (address.isEmpty) return S.fieldRequired;
+        if (_export.text.trim().isEmpty) return S.fieldRequired;
+        return null;
+      case SourceKind.ftp:
+        if (address.isEmpty) return S.fieldRequired;
+        if (int.tryParse(_port.text.trim()) == null) return S.invalidPort;
+        return null;
+      case SourceKind.remoteFiles:
+        return null;
+    }
+  }
+
+  /// 宽松地址形态：host[:port]、host/path 或 http(s)://…（拒绝纯文本带空格）。
+  bool _looksLikeAddress(String value) {
+    if (value.contains(' ')) return false;
+    if (value.startsWith('http://') || value.startsWith('https://')) {
+      return value.length > 'http://'.length;
+    }
+    return RegExp(r'^[A-Za-z0-9._-]+(:\d+)?(/[A-Za-z0-9._\-/]*)?$')
+        .hasMatch(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = widget.kind == SourceKind.local
+        ? S.localFolder
+        : sourceKindLabel(widget.kind);
+    return AlertDialog(
+      title: Text(S.addSourceKind(title)),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _name,
+              decoration: InputDecoration(labelText: S.displayName),
+            ),
+            TextField(
+              controller: _address,
+              decoration: InputDecoration(
+                labelText: switch (widget.kind) {
+                  SourceKind.webdav => S.serverAddressWebdav,
+                  SourceKind.emby || SourceKind.jellyfin =>
+                    S.serverAddressEmby,
+                  SourceKind.plex => S.serverAddressPlex,
+                  SourceKind.ftp => S.hostField,
+                  SourceKind.smb => S.hostField,
+                  SourceKind.nfs => S.hostField,
+                  _ => S.rootPath,
+                },
+                suffixIcon: widget.kind == SourceKind.local
+                    ? IconButton(
+                        tooltip: S.chooseFolder,
+                        icon: const Icon(Icons.folder_open, size: 20),
+                        onPressed: _pickFolder,
+                      )
+                    : null,
+              ),
+            ),
+            if (widget.kind == SourceKind.smb)
+              TextField(
+                  controller: _share,
+                  decoration: InputDecoration(labelText: S.shareName)),
+            if (widget.kind == SourceKind.nfs)
+              TextField(
+                  controller: _export,
+                  decoration: InputDecoration(labelText: S.exportPath)),
+            if (widget.kind == SourceKind.ftp)
+              TextField(
+                  controller: _port,
+                  decoration: InputDecoration(labelText: S.portField)),
+            if (widget.kind != SourceKind.local) ...[
+              TextField(
+                controller: _username,
+                decoration: InputDecoration(labelText: S.usernameOptional),
+              ),
+              TextField(
+                controller: _password,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: widget.kind == SourceKind.plex
+                      ? S.plexTokenField
+                      : S.passwordOptional,
+                ),
+              ),
+            ],
+            if (_error != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(_error!,
+                    style: TextStyle(
+                        fontSize: 12, color: Colors.redAccent)),
+              ),
+            // 1.1.1 高级选项（服务器源多地址）：首选地址 + 手动输入候选。
+            if (isServerSourceKind(widget.kind)) ...[
+              ExpansionTile(
+                initiallyExpanded: _advancedOpen,
+                onExpansionChanged: (v) => setState(() => _advancedOpen = v),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                title: Text(S.advancedOptions,
+                    style: const TextStyle(fontSize: 14)),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(S.addressFailoverHint,
+                          style: TextStyle(
+                              fontSize: 12, color: LexinemaColors.textSecondary)),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(child: Text(S.preferredAddress)),
+                      _PreferredAddressDropdown(
+                        choices: _preferredChoices,
+                        value: _preferredAddress,
+                        onAuto: () => setState(() => _preferredAddress = null),
+                        onPick: (value) =>
+                            setState(() => _preferredAddress = value),
+                        onManual: _manualAddress,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(S.cancel),
+        ),
+        FilledButton(
+          onPressed: () {
+            final error = _validate();
+            if (error != null) {
+              setState(() => _error = error);
+              return;
+            }
+            Navigator.pop(context, {
+              'name': _name.text.trim().isEmpty
+                  ? title
+                  : _name.text.trim(),
+              'address': _address.text.trim(),
+              'username': _username.text.trim(),
+              'password': _password.text,
+              'share': _share.text.trim(),
+              'port': _port.text.trim(),
+              'export': _export.text.trim(),
+              if (isServerSourceKind(widget.kind)) ...{
+                'preferredAddress': _preferredAddress ?? '',
+                'extraAddresses': _extraAddresses.join('\n'),
+              },
+            });
+          },
+          child: Text(S.save),
+        ),
+      ],
+    );
+  }
+}
+
+/// 首选地址行：下拉（自动 / 已知候选 / 手动输入…）。
+class _PreferredAddressDropdown extends StatelessWidget {
+  const _PreferredAddressDropdown({
+    required this.choices,
+    required this.value,
+    required this.onAuto,
+    required this.onPick,
+    required this.onManual,
+  });
+
+  final List<String> choices;
+  final String? value;
+  final VoidCallback onAuto;
+  final ValueChanged<String> onPick;
+  final VoidCallback onManual;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: S.preferredAddress,
+      onSelected: (value) {
+        if (value == '__auto__') {
+          onAuto();
+        } else if (value == '__manual__') {
+          onManual();
+        } else {
+          onPick(value);
+        }
+      },
+      itemBuilder: (ctx) => [
+        PopupMenuItem(
+          value: '__auto__',
+          child: Row(children: [
+            if (value == null) const Icon(Icons.check, size: 16),
+            if (value == null) const SizedBox(width: 6),
+            Text(S.preferredAddressAuto),
+          ]),
+        ),
+        for (final choice in choices)
+          PopupMenuItem(
+            value: choice,
+            child: Row(children: [
+              if (value == choice) const Icon(Icons.check, size: 16),
+              if (value == choice) const SizedBox(width: 6),
+              Expanded(child: Text(choice, overflow: TextOverflow.ellipsis)),
+            ]),
+          ),
+        const PopupMenuDivider(),
+        PopupMenuItem(value: '__manual__', child: Text(S.manualInput)),
+      ],
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 120, maxWidth: 220),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          border: Border.all(color: LexinemaColors.divider),
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                value ?? S.preferredAddressAuto,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            const SizedBox(width: 6),
+            const Icon(Icons.arrow_drop_down, size: 18),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 源编辑对话框（1.1.1 `screens/settings/source_editor_dialog.dart` 的克隆面）：
+/// 改名 + 连接设置（候选地址 / 首选地址 / 手动输入…）+ Plex 账户登录（PIN）。
+/// 保存走 [AppState.updateSourceConfig]（同步 `connections_json` 列）。
+class _EditSourceDialog extends StatefulWidget {
+  const _EditSourceDialog({required this.config});
+
+  final SourceConfig config;
+
+  @override
+  State<_EditSourceDialog> createState() => _EditSourceDialogState();
+}
+
+class _EditSourceDialogState extends State<_EditSourceDialog> {
+  late final TextEditingController _name =
+      TextEditingController(text: widget.config.name);
+  late List<String> _candidates;
+  late String? _preferred;
+  bool _advancedOpen = false;
+  bool _pinWaiting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final plan = decodePlexConnections(
+        widget.config.extra['connectionsJson'] as String?);
+    _candidates = [...plan.candidates];
+    _preferred = plan.preferred;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _manualAddress() async {
+    final controller = TextEditingController();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(S.manualInput),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: InputDecoration(
+            labelText: S.serverAddressPlex,
+            helperText: S.addressFailoverHint,
+          ),
+          onSubmitted: (v) => Navigator.pop(ctx, v),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: Text(S.cancel)),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: Text(S.save),
+          ),
+        ],
+      ),
+    );
+    if (value == null || value.isEmpty) return;
+    if (!_candidates.contains(value)) {
+      setState(() => _candidates.add(value));
+    }
+    setState(() => _preferred = value);
+  }
+
+  /// Plex 账户登录（PIN OAuth）：begin → 打开授权页 → 轮询。
+  /// 成功后令牌写 `source.account.<ref>`（1.1.1 账户令牌通道，跨源共享），
+  /// 源配置只落 `accountRef` 引用。
+  Future<void> _plexPinLogin() async {
+    final app = context.read<AppState>();
+    final source = app.sourceInstance(widget.config.id);
+    if (source is! PlexSource) return;
+    setState(() => _pinWaiting = true);
+    try {
+      final service = source.pinAuth();
+      final challenge = await service.begin();
+      await Process.run('open', [challenge.authorizationUrl]);
+      final pin = await service.waitForToken();
+      const accountRef = 'plex';
+      await app.writeAccountToken(accountRef, pin.authToken!);
+      final extra = Map<String, dynamic>.from(widget.config.extra)
+        ..['accountRef'] = accountRef
+        ..remove('token');
+      setState(() {
+        widget.config.extra = extra;
+        _pinWaiting = false;
+      });
+      if (mounted) _toastSnack(S.plexPinDone);
+    } catch (_) {
+      setState(() => _pinWaiting = false);
+      if (mounted) _toastSnack(S.updateCheckFailed);
+    }
+  }
+
+  void _toastSnack(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cfg = widget.config;
+    return AlertDialog(
+      title: Text(S.editAction),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _name,
+              decoration: InputDecoration(labelText: S.displayName),
+            ),
+            if (isServerSourceKind(cfg.kind)) ...[
+              ExpansionTile(
+                initiallyExpanded: _advancedOpen,
+                onExpansionChanged: (v) => setState(() => _advancedOpen = v),
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                title: Text(S.advancedOptions,
+                    style: const TextStyle(fontSize: 14)),
+                children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 4),
+                      child: Text(S.addressFailoverHint,
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: LexinemaColors.textSecondary)),
+                    ),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(child: Text(S.preferredAddress)),
+                      _PreferredAddressDropdown(
+                        choices: _candidates,
+                        value: _preferred,
+                        onAuto: () => setState(() => _preferred = null),
+                        onPick: (value) =>
+                            setState(() => _preferred = value),
+                        onManual: _manualAddress,
+                      ),
+                    ],
+                  ),
+                  if (cfg.kind == SourceKind.plex) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            cfg.extra['accountRef'] == null
+                                ? S.plexTokenField
+                                : S.plexPinDone,
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: LexinemaColors.textSecondary),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: _pinWaiting ? null : _plexPinLogin,
+                          child: Text(_pinWaiting
+                              ? S.plexPinWaiting
+                              : S.plexPinOpenPage),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(S.cancel),
+        ),
+        FilledButton(
+          onPressed: () {
+            final plan = PlexConnectionPlan(
+              candidates: _candidates,
+              preferred: _preferred,
+            );
+            Navigator.pop(context, <String, dynamic>{
+              'name': _name.text.trim().isEmpty
+                  ? widget.config.name
+                  : _name.text.trim(),
+              'connectionsJson': _candidates.isEmpty && _preferred == null
+                  ? null
+                  : encodePlexConnections(plan),
+            });
+          },
+          child: Text(S.save),
+        ),
+      ],
+    );
+  }
+}

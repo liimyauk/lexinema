@@ -1,0 +1,12 @@
+{
+    SUEnableAutomaticChecks = 0;
+    SUHasLaunchedBefore = 1;
+    SULastCheckTime = "2026-10-15 01:12:08 +0000";
+    SUSendProfileInfo = 0;
+    SUUpdateGroupIdentifier = 853856695;
+    "device.identity" = oeKxUluVXXxL1ZOrTuxB1QmQ;
+    "telemetry.installId" = "zR9lKK16-TO3s0K-Nsz2wQ";
+    "telemetry.lastPingDay" = "2026-10-16";
+    "updates.lastCheck" = "2026-10-15T01:12:08.588896Z";
+    "window.main.placement" = "{\\"version\\":1,\\"x\\":56.0,\\"y\\":426.0,\\"width\\":720.0,\\"height\\":520.0,\\"scale\\":1.0,\\"state\\":\\"normal\\"}";
+}

@@ -1,0 +1,571 @@
+{
+  "@@locale": "en",
+  "videos": "Videos",
+  "favorites": "Favorites",
+  "search": "Search",
+  "servers": "Servers",
+  "files": "Files",
+  "settings": "Settings",
+  "tabAll": "All",
+  "tabContinue": "Continue Watching",
+  "tabRecent": "Recently Added",
+  "emptyVideos": "No content to watch yet.",
+  "emptyFavorites": "No favorites yet",
+  "noServers": "No media servers yet",
+  "noFileSources": "No file sources yet",
+  "emptyHere": "Nothing playable here",
+  "noVideosInDir": "No video files in this folder",
+  "fileGone": "The file no longer exists",
+  "searchInAllSources": "Search all media sources",
+  "searchInServer": "Search this server",
+  "searchInFolder": "Search this folder",
+  "browseByFolder": "Browse by folder",
+  "viewAsGrid": "Show as grid",
+  "viewAsList": "Show as list",
+  "playFromStart": "Play from start",
+  "markWatched": "Mark as watched",
+  "markUnwatched": "Mark as unwatched",
+  "addFavorite": "Add to favorites",
+  "removeFavorite": "Remove from favorites",
+  "moveToTop": "Move to top",
+  "removeFromList": "Remove from list",
+  "rescan": "Rescan",
+  "addFolder": "Add folder",
+  "addFile": "Add file",
+  "openFolder": "Open folder",
+  "chooseFolder": "Choose folder",
+  "chooseFile": "Choose file",
+  "confirmDelete": "Are you sure you want to delete",
+  "fileRemovedFromDisk": "The file will be removed from disk",
+  "learningBarTitle": "Learning subtitles",
+  "playSpeed": "Playback speed",
+  "rewind": "Rewind",
+  "fastForward": "Fast forward",
+  "mute": "Mute",
+  "unmute": "Unmute",
+  "fullscreen": "Fullscreen",
+  "exitFullscreen": "Exit fullscreen",
+  "playlist": "Playlist",
+  "skipIntro": "Skip intro",
+  "skipCredits": "Skip credits",
+  "skipSegmentsTitle": "Intro & credits",
+  "introSkipMode": "Intro skip mode",
+  "creditsSkipMode": "Credits skip mode",
+  "skipModeOff": "Off",
+  "skipModeShowButton": "Show button",
+  "skipModeAutoDetect": "Auto detect",
+  "skipModeAutoSkip": "Auto skip",
+  "showNetworkSpeed": "Show network speed",
+  "showNetworkSpeedHint": "While playing a remote video, show the current network speed in the info bar",
+  "revealInFileManager": "Reveal in Finder",
+  "serverUnreachableAll": "None of the server addresses can be reached. Check your network, or specify an address under advanced options.",
+  "addressFailoverHint": "If this address cannot be reached, other addresses are tried automatically.",
+  "advancedOptions": "Advanced options",
+  "preferredAddress": "Preferred address",
+  "manualInput": "Manual input…",
+  "preferredAddressAuto": "Automatic",
+  "downloadAction": "Download",
+  "editAction": "Edit",
+  "fieldRequired": "This field is required",
+  "invalidPort": "Port must be a number",
+  "invalidAddress": "Invalid address (example: http://192.168.1.5:8096 or host:port)",
+  "plexPinWaiting": "Waiting for authorization…",
+  "plexPinDone": "Signed in to Plex",
+  "plexPinOpenPage": "Open authorization page",
+  "cancelDownload": "Cancel download",
+  "installUpdate": "Install update",
+  "installUpdateConfirm": "Installing the update will stop playback, save progress, and restart",
+  "updateDownloadedAwaitingInstall": "Update downloaded, waiting for your confirmation to install",
+  "downloadingUpdates": "Downloading update…",
+  "preparingUpdate": "Preparing the software update",
+  "installingUpdate": "Installing update…",
+  "verifyingUpdate": "Verifying the update package…",
+  "updateIncompleteHint": "The update didn't complete. Check your network, available space, or install permissions and try again; the current version can still be used.",
+  "downloadFailed": "Download failed: ",
+  "later": "Later",
+  "showSkipIntroButton": "Show skip intro button",
+  "subtitleList": "Subtitle list",
+  "showSubtitleList": "Show subtitle list",
+  "hideSubtitleList": "Hide subtitle list",
+  "previousSentence": "Previous sentence",
+  "nextSentence": "Next sentence",
+  "addLocalSubtitle": "Add local subtitles",
+  "disableSubtitle": "Turn off subtitles",
+  "noSubtitles": "No subtitles found",
+  "audioTracks": "Audio tracks",
+  "chapters": "Chapters",
+  "playbackMode": "Playback mode",
+  "smallWindow": "Picture in picture",
+  "playbackDetails": "Playback details",
+  "playerKernel": "Player core",
+  "protocol": "Protocol",
+  "format": "Format",
+  "fileSize": "Size",
+  "bitrate": "Bitrate",
+  "resolution": "Resolution",
+  "encoding": "Codec",
+  "bitDepth": "Bit depth",
+  "subtitleOffset": "Subtitle offset",
+  "loadingSubtitle": "Loading subtitles",
+  "noChapters": "This video has no chapters",
+  "playerFitWindow": "Fit player to video",
+  "videoFillWindow": "Video fills the window",
+  "volumeBoost": "Volume boost",
+  "progressPreview": "Progress preview",
+  "showControlsOnMove": "When off, moving the mouse shows all controls",
+  "resumeOnMouseLeave": "Resume playback when the mouse leaves",
+  "videoRange": "Video range",
+  "codec": "Codec",
+  "cannotSeek": "Seeking is not supported",
+  "unexpectedPlayerError": "Playback stopped because of an unexpected error.",
+  "translateSelection": "Translate selected text",
+  "speakSelection": "Read selected text aloud",
+  "playPronunciation": "Play pronunciation",
+  "learningEnglishOnly": "Learning currently supports English only",
+  "queryDictAndPause": "Look up the dictionary and pause the video",
+  "translationLanguage": "Translation language",
+  "subtitleStyle": "Subtitle style",
+  "opacity": "Opacity",
+  "searchSubtitle": "Search subtitles",
+  "subtitlePreview": "This is a preview of translated subtitles",
+  "dictionary": "Dictionary",
+  "readAloudOriginal": "Read selected text aloud",
+  "readAloudTranslation": "Read translation aloud",
+  "translating": "Translating…",
+  "translateFailed": "Translation failed. Check your network and try again.",
+  "dictLookupFailed": "Dictionary lookup failed. Check your network and try again.",
+  "noDictionaryResult": "No dictionary results found",
+  "lookingUp": "Looking up…",
+  "followSystem": "Follow system",
+  "zhCN": "简体中文",
+  "imageCache": "Image cache",
+  "clearImageCache": "Clear image cache",
+  "imageCacheCleared": "Image cache cleared",
+  "postersRedownload": "Posters and stills will download again the next time you browse",
+  "checkUpdates": "Check for updates",
+  "autoCheckUpdates": "Automatically check for updates",
+  "autoDownloadUpdates": "Automatically download updates",
+  "currentVersion": "Current version",
+  "lastCheck": "Last checked",
+  "upToDate": "You're up to date",
+  "updateAvailable": "Update available",
+  "skipThisVersion": "Skip this version",
+  "remindLater": "Remind me later",
+  "checkingUpdates": "Checking for updates",
+  "checkingUpdatesEllipsis": "Checking for updates…",
+  "latestVersion": "Latest version",
+  "noReleaseNotes": "No release notes for this version.",
+  "sendAnonymousUsage": "Send anonymous usage data",
+  "anonymousExplain": "Data is collected anonymously and cannot be used to identify you",
+  "openSourceLicenses": "Open source licenses",
+  "thirdPartyComponents": "Third-party open source components",
+  "feedback": "Feedback",
+  "cannotOpenLogDir": "Unable to open the log folder",
+  "moreSettings": "More settings",
+  "serverAddress": "Server address",
+  "duplicateSource": "This source already exists",
+  "cannotConnectSource": "Unable to connect to the media source",
+  "sourceUnavailable": "This file source is unavailable",
+  "serverUnavailable": "This media server is unavailable",
+  "sourceNoVideos": "No video files have been scanned in this source",
+  "serverNoFavorites": "No favorites on this server yet",
+  "expandServers": "Expand servers",
+  "collapseServers": "Collapse servers",
+  "expandFiles": "Expand files",
+  "collapseFiles": "Collapse files",
+  "settingsGeneral": "General",
+  "settingsPlay": "Playback",
+  "settingsExtensions": "Extensions",
+  "settingsAbout": "About",
+  "appearance": "Appearance",
+  "theme": "Theme",
+  "themeLight": "Light",
+  "themeDark": "Dark",
+  "accentColor": "Accent color",
+  "accentBlue": "Blue",
+  "accentPurple": "Purple",
+  "accentPink": "Pink",
+  "accentRed": "Red",
+  "accentOrange": "Orange",
+  "accentGreen": "Green",
+  "language": "Language",
+  "languageEnglish": "English",
+  "languageChinese": "简体中文",
+  "storage": "Storage",
+  "used": "Used",
+  "clearCache": "Clear cache",
+  "logs": "Logs",
+  "openDirectory": "Open folder",
+  "logDirUnavailable": "Unable to open the log folder: ",
+  "playerSection": "Player",
+  "skipIntroHint": "Show a skip intro button. Requires intro metadata from the server; Jellyfin depends on the Intro Skipper plugin.",
+  "progressPreviewHint": "Show a thumbnail for the hovered position on the progress bar",
+  "edgeControls": "Show player controls only when the mouse reaches the edges",
+  "edgeControlsHint": "Show the control bar when the mouse reaches the bottom and the info bar at the top. When off, moving the mouse shows all controls",
+  "playerFitWindowHint": "The player matches the video's aspect ratio and fills the window. When off, the player keeps the default window size.",
+  "subtitles": "Subtitles",
+  "preferredSubtitleLanguage": "Preferred subtitle language",
+  "preferredSubtitleHint": "Automatically select subtitles by preferred language when none is chosen",
+  "subtitleAuto": "Auto",
+  "subtitleChineseTraditional": "中文（繁體）",
+  "subtitleJapanese": "日本語",
+  "subtitleKorean": "한국어",
+  "learningSection": "Learning mode",
+  "enable": "Enabled",
+  "hoverLookup": "Look up words on hover",
+  "hoverLookupHint": "Look up the word and pause the video while hovering; resume when the mouse leaves",
+  "sentenceNavigation": "Sentence navigation",
+  "sentenceNavigationHint": "Add previous and next sentence buttons to the player controls",
+  "subtitleListHint": "Show the subtitle list on the right side of the player",
+  "resetDefaults": "Reset to defaults",
+  "subtitlePreviewOriginal": "This is the original subtitle line",
+  "subtitleOriginal": "Original",
+  "subtitleTranslation": "Translation",
+  "color": "Color",
+  "fontSize": "Font size",
+  "fontWeight": "Weight",
+  "background": "Background",
+  "backgroundHint": "Subtitle box color and opacity",
+  "seasons": "Seasons",
+  "episodesLabel": "Episodes",
+  "noEpisodes": "This series has no playable episodes yet.",
+  "episodeLoadFailed": "Failed to load episodes. Check your network and try again.",
+  "overviewSection": "Overview",
+  "castSection": "Cast",
+  "similarSection": "More like this",
+  "resumePlayback": "Resume",
+  "directorLabel": "Director",
+  "writerLabel": "Writer",
+  "producerLabel": "Producer",
+  "guestActorLabel": "Guest star",
+  "actorLabel": "Actor",
+  "noCast": "No cast information.",
+  "noSimilar": "No similar titles.",
+  "detailLoadFailed": "Failed to load details. Check your network and try again.",
+  "noPersonItems": "Nothing playable here.",
+  "softwareUpdate": "Software update",
+  "neverChecked": "Not checked yet",
+  "updateCheckFailed": "Check failed. Check your network and try again.",
+  "support": "Support",
+  "telegram": "Telegram",
+  "github": "GitHub",
+  "website": "Website",
+  "view": "View",
+  "cannotOpenBrowser": "Unable to open the browser. Please visit manually: ",
+  "supportTelegramUrl": "https://t.me/+71lcg5GEq0w5MDhh",
+  "supportGithubUrl": "https://github.com/vidzer-app/vidzer-releases",
+  "supportIssuesUrl": "https://github.com/vidzer-app/vidzer-releases/issues/new",
+  "supportWebsiteUrl": "https://vidzer.app",
+  "privacySection": "Privacy",
+  "privacyExplain": "We collect non-sensitive usage data to help improve Lexinema. Data is collected anonymously and cannot be used to identify you.",
+  "manageServers": "Manage servers",
+  "emptyFavoritesContent": "No favorites yet.",
+  "openFailed": "Failed to open: {error}",
+  "@openFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileSources": "File sources",
+  "scanLocalFolder": "Scan a local folder into the library",
+  "scannedVideos": "{count} videos imported",
+  "@scannedVideos": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "flatAllFiles": "(Flat: all files)",
+  "embyBrowseHint": "Browse Emby/Jellyfin sources from the server library view",
+  "viewMenu": "View",
+  "flatRecursive": "Flat (all files recursively)",
+  "layoutWith": "Layout: {layout}",
+  "@layoutWith": {
+    "placeholders": {
+      "layout": {
+        "type": "String"
+      }
+    }
+  },
+  "layoutGrid": "Grid",
+  "layoutList": "List",
+  "toggleGridList": "Toggle grid/list",
+  "sortByName": "Name",
+  "sortBySize": "Size",
+  "sortByDate": "Date",
+  "sortDescending": "Descending ↑",
+  "sortAscending": "Ascending ↓",
+  "back": "Back",
+  "retry": "Retry",
+  "play": "Play",
+  "favoriteAction": "Favorite",
+  "unfavoriteAction": "Unfavorite",
+  "unwatchedAction": "Mark as unwatched",
+  "hoursDuration": "{hours} h",
+  "@hoursDuration": {
+    "placeholders": {
+      "hours": {
+        "type": "String"
+      }
+    }
+  },
+  "hoursMinutesDuration": "{hours} h {minutes} min",
+  "@hoursMinutesDuration": {
+    "placeholders": {
+      "hours": {
+        "type": "String"
+      },
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "minutesDuration": "{minutes} min",
+  "@minutesDuration": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "seasonTitle": "Season {season}",
+  "@seasonTitle": {
+    "placeholders": {
+      "season": {
+        "type": "String"
+      }
+    }
+  },
+  "episodesCount": "Episodes {count}",
+  "@episodesCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "vocabBook": "Vocabulary",
+  "noAudioTracks": "No audio tracks found",
+  "emptyQueue": "Empty",
+  "close": "Close",
+  "alreadyInVocab": "Already in vocabulary",
+  "addToVocab": "Add to vocabulary",
+  "audioTrackN": "Audio {index}",
+  "@audioTrackN": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitleTrackN": "Subtitle {index}",
+  "@subtitleTrackN": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      }
+    }
+  },
+  "chapterN": "Chapter {index}",
+  "@chapterN": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistWithCount": "Playlist ({count})",
+  "@playlistWithCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "cannotConnectSourceHint": "Unable to connect to this media source. Check the address and network.",
+  "relogin": "Sign in again",
+  "refresh": "Refresh",
+  "libraryTab": "Library",
+  "noMatches": "No matching titles on this server.",
+  "emptyLibraryFilter": "No matching items in this library.",
+  "addSourceDialog": "Add media source",
+  "signedInTo": "Signed in to {name}",
+  "@signedInTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "noSourcesHint": "No media sources yet. Tap + to add one.",
+  "signIn": "Sign in",
+  "signedOut": "Signed out",
+  "signOut": "Sign out",
+  "addSourceKind": "Add {kind} source",
+  "@addSourceKind": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "displayName": "Display name",
+  "hostField": "Host",
+  "rootPath": "Root path",
+  "shareName": "Share name",
+  "exportPath": "Export path",
+  "portField": "Port",
+  "usernameOptional": "Username (optional)",
+  "plexTokenField": "Plex token (optional; sign in from Settings)",
+  "passwordOptional": "Password (optional)",
+  "cancel": "Cancel",
+  "save": "Save",
+  "vocabTitle": "Vocabulary ({count})",
+  "@vocabTitle": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "vocabEmptyHint": "Click a word in the player subtitles to add it",
+  "speak": "Speak",
+  "delete": "Delete",
+  "playableExtNote": "Supports mp4/mkv/avi/mov/webm/ts/m2ts/flv/wmv/m4v, etc.",
+  "sourceKindLocal": "Local",
+  "sourceKindRemoteFiles": "Remote files",
+  "phoneticUk": "UK",
+  "phoneticUs": "US",
+  "selectMediaFolder": "Choose a media folder",
+  "loginRejected": "Sign-in rejected. Check your username and password.",
+  "loginExpired": "Your session has expired. Please sign in again.",
+  "reloginRequired": "This media source requires signing in again.",
+  "openLogDirFailed": "Unable to open the log folder: {path}",
+  "@openLogDirFailed": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "usedSpace": "Used {size}",
+  "@usedSpace": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "versionLabel": "Current version: {version}",
+  "@versionLabel": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "lastCheckLabel": "Last checked: {value}",
+  "@lastCheckLabel": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "latestVersionWith": "Latest version {version}",
+  "@latestVersionWith": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "currentVersionWith": "Current version {version}",
+  "@currentVersionWith": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitleChineseSimplified": "Chinese (Simplified)",
+  "playbackSequential": "Sequential",
+  "playbackListLoop": "Loop list",
+  "playbackSingleLoop": "Repeat one",
+  "playbackSingleOnce": "Play once",
+  "cacheFollowLearning": "Follow learning mode",
+  "cacheAlways": "Always cache",
+  "cacheOff": "No cache",
+  "unknownSource": "Unknown source",
+  "serverAddressWebdav": "Server address (http://host:port/dav)",
+  "serverAddressEmby": "Server address (http://host:8096)",
+  "serverAddressPlex": "Server address (http://host:32400, optional)",
+  "tabMovies": "Movies",
+  "tabShows": "Shows",
+  "sort": "Sort",
+  "add": "Add",
+  "emptyServersHint": "No media servers yet. You can add Jellyfin, Emby, or Plex.",
+  "emptyFileSourcesHint": "No file sources yet. You can add local files or folders, WebDAV, SMB, NFS, or FTP.",
+  "localFolder": "Local folder",
+  "home": "Home",
+  "nextUpSection": "Next up",
+  "myMedia": "My media",
+  "viewAll": "See all",
+  "sortAsc": "Ascending",
+  "sortDesc": "Descending",
+  "sortNameLabel": "Name",
+  "sortDateAdded": "Date added",
+  "sortReleaseDate": "Release date",
+  "sortYearLabel": "Year",
+  "sortCommunityRating": "Community rating",
+  "sortCriticRating": "Critic rating",
+  "sortRuntime": "Runtime",
+  "sortRandom": "Random",
+  "filter": "Filter",
+  "clearFilters": "Clear filters",
+  "filterGenre": "Genres",
+  "filterYear": "Years",
+  "filterOfficialRating": "Parental rating",
+  "filterPlayState": "Play status",
+  "playedLabel": "Played",
+  "unplayedLabel": "Unplayed",
+  "loadMore": "Load more",
+  "loadMoreFailed": "Failed to load more.",
+  "hideFromSidebar": "Hide from sidebar",
+  "showInSidebar": "Show in sidebar",
+  "danmakuSettings": "Danmaku",
+  "enableDanmaku": "Enable danmaku",
+  "danmakuEnableHint": "When off, danmaku buttons are hidden in the player and comments are not matched automatically.",
+  "danmakuType": "Danmaku type",
+  "danmakuScroll": "Scroll",
+  "danmakuTop": "Top",
+  "danmakuBottom": "Bottom",
+  "danmakuFixed": "Fixed",
+  "danmakuColored": "Colored",
+  "danmakuSpeed": "Danmaku speed",
+  "danmakuArea": "Display area",
+  "danmakuFontSize": "Font size",
+  "danmakuConversion": "Simplified/Traditional conversion",
+  "danmakuBlockRulesTitle": "Keywords or regular expressions",
+  "danmakuBlockRulesHint": "Comments containing these keywords or matching these regular expressions are hidden.",
+  "danmaku": "Danmaku",
+  "danmakuSearch": "Search danmaku",
+  "danmakuAdd": "Add danmaku",
+  "danmakuNotLoaded": "Danmaku not loaded",
+  "danmakuLoading": "Loading danmaku…",
+  "danmakuLoadFailed": "Failed to load danmaku",
+  "danmakuLoadedCount": "Loaded: {count} comments",
+  "@danmakuLoadedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "danmakuUnparseableFile": "Could not parse this danmaku file.",
+  "danmakuEmpty": "No danmaku yet",
+  "danmakuSearchHint": "Search danmaku…"
+}

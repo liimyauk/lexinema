@@ -1,0 +1,186 @@
+import 'dart:convert';
+import 'dart:io';
+
+/// 供测试注入的进程执行器。
+typedef SecurityRunner = Future<ProcessResult> Function(
+    String executable, List<String> args);
+
+/// macOS Keychain 存取(经 /usr/bin/security,零额外依赖)。
+/// 对应原版 flutter_secure_storage 通道(README 差异表「持久层」一行:
+/// 原版凭据走 keychain,克隆此前为明文 JSON)。
+///
+/// 命名契约（P13 收尾对齐,1.0.0/1.1.1 池均含同名串）:
+/// * service = `lexinema-desktop`（原版 flutter_secure_storage 的服务名；
+///   原版另走 data-protection keychain（池里 `usesDataProtectionKeychain`）,
+///   CLI 只能进登录钥匙串——存的内容无法跨应用互通,对齐的是命名面）;
+/// * account = `lexinema-v1.<键名>`（原版池里的版本化前缀）+ 既有键名
+///   `settings:<字段>` / `source:<id>:password`。
+///
+/// 编码:security CLI 对非 ASCII 密码会以 hex 形式输出(实测 `-w` 读回
+/// 「s3cret值」得 `733363726574e580bc`),因此存取一律走 base64
+/// (纯 ASCII,不受该行为影响),读时解码。
+class SecureStore {
+  SecureStore({
+    this.service = defaultService,
+    this.keyPrefix = defaultKeyPrefix,
+    SecurityRunner run = _defaultRun,
+  }) : _run = run;
+
+  /// 原版 flutter_secure_storage 服务名（1.0.0/1.1.1 串池同名）。
+  static const String defaultService = 'lexinema-desktop';
+
+  /// 原版密钥的版本化前缀（串池 `lexinema-v1.`,动态后缀）。
+  static const String defaultKeyPrefix = 'lexinema-v1.';
+
+  /// P12 之前的克隆服务名（迁移源）。
+  static const String legacyService = 'vidzer-clone';
+
+  /// P20.2 产品改名前的服务名/前缀（`vidzer-desktop` + `vidzer-v1.`），
+  /// 首启一次性搬到 [defaultService]/`lexinema-v1.`（读旧写新删旧，幂等）。
+  static const String renamedLegacyService = 'vidzer-desktop';
+  static const String renamedLegacyPrefix = 'vidzer-v1.';
+
+  SecureStore._raw(this.service, this.keyPrefix, this._run);
+
+  final String service;
+  final String keyPrefix;
+  final SecurityRunner _run;
+
+  static Future<ProcessResult> _defaultRun(String exe, List<String> args) =>
+      Process.run(exe, args);
+
+  /// 带前缀的实际 keychain account 名。
+  String key(String account) => '$keyPrefix$account';
+
+  /// 读取;不存在或条目不可访问时返回 null。
+  Future<String?> read(String account) async {
+    final r = await _run('/usr/bin/security',
+        ['find-generic-password', '-s', service, '-a', key(account), '-w']);
+    if (r.exitCode != 0) return null;
+    final raw = ((r.stdout as String?) ?? '').trim();
+    if (raw.isEmpty) return null;
+    try {
+      return utf8.decode(base64Decode(raw));
+    } on FormatException {
+      return raw; // 非 base64 的历史条目按原文返回
+    }
+  }
+
+  /// 写入;-U 表示已存在则原位更新。空值等价于删除。
+  Future<void> write(String account, String value) async {
+    if (value.isEmpty) {
+      await delete(account);
+      return;
+    }
+    final encoded = base64Encode(utf8.encode(value));
+    final r = await _run('/usr/bin/security', [
+      'add-generic-password',
+      '-s',
+      service,
+      '-a',
+      key(account),
+      '-w',
+      encoded,
+      '-U',
+    ]);
+    if (r.exitCode != 0) {
+      throw Exception('keychain 写入失败(exit ${r.exitCode})');
+    }
+  }
+
+  /// 删除;条目不存在视为成功。
+  Future<void> delete(String account) async {
+    await _run('/usr/bin/security',
+        ['delete-generic-password', '-s', service, '-a', key(account)]);
+  }
+
+  /// 旧服务名下的全部 account（`security dump-keychain` 按块解析。
+  /// 服务名有两种落法：常规 `"svce"<blob>` 与 add-generic-password 历史
+  /// 形态的 `0x00000007 <blob>`（本机源密码条目实测后者）;历史源密码是
+  /// 动态键——旧时代的时间戳 id 不在当前配置里,只能枚举发现。）
+  Future<List<String>> legacyAccounts(
+      {String legacyService = legacyService}) async {
+    try {
+      final r = await _run('/usr/bin/security', ['dump-keychain']);
+      if (r.exitCode != 0) return const [];
+      final out = <String>[];
+      String? service;
+      String? account;
+      void flush() {
+        if (service == legacyService && account != null) out.add(account!);
+        service = null;
+        account = null;
+      }
+
+      for (final line in ((r.stdout as String?) ?? '').split('\n')) {
+        // 每个条目块以 `keychain: ` 开头。
+        if (line.startsWith('keychain: ')) {
+          flush();
+          continue;
+        }
+        // 属性按字母序输出（acct 在 svce 之前）：块内只收集，块结束才配对。
+        if (service == null) {
+          final svce = RegExp(r'"svce"<blob>="(.*)"').firstMatch(line) ??
+              RegExp(r'0x00000007 <blob>="(.*)"').firstMatch(line);
+          if (svce != null) {
+            service = svce.group(1);
+            continue;
+          }
+        }
+        if (account == null) {
+          final acct = RegExp(r'"acct"<blob>="(.*)"').firstMatch(line);
+          if (acct != null) account = acct.group(1);
+        }
+      }
+      flush();
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// 一次性迁移：把旧服务名（`vidzer-clone`,无前缀）下**发现到的全部条目**
+  /// 搬到新命名（lexinema-desktop + lexinema-v1. 前缀）下,成功后删除旧条目。
+  /// 目标位置已有值时只删旧条目。迁移失败静默（下次启动再试）。
+  /// P20.2：服务改名迁移（vidzer-desktop/vidzer-v1.* → 当前服务/前缀）。
+  Future<void> migrateRenamedService() async {
+    // 枚举出的账户串自带旧前缀（`vidzer-v1.<键名>`），读取用**空前缀**的
+    // 旧服务句柄，避免再叠一层前缀（P20.2 首版实测踩坑：双前缀读不到）。
+    final legacy = SecureStore._raw(renamedLegacyService, '', _run);
+    for (final fullAccount
+        in await legacyAccounts(legacyService: renamedLegacyService)) {
+      try {
+        final old = await legacy.read(fullAccount);
+        if (old == null || old.isEmpty) continue;
+        if (!fullAccount.startsWith(renamedLegacyPrefix)) continue;
+        final newAccount =
+            '$keyPrefix${fullAccount.substring(renamedLegacyPrefix.length)}';
+        final existing = await read(newAccount);
+        if (existing == null || existing.isEmpty) {
+          await write(newAccount, old);
+        }
+        await legacy.delete(fullAccount);
+      } catch (_) {
+        // 单条失败不影响其余迁移。
+      }
+    }
+  }
+
+  Future<void> migrateFromLegacy(
+      {String legacyService = legacyService}) async {
+    final legacy = SecureStore._raw(legacyService, '', _run);
+    for (final account in await legacyAccounts(legacyService: legacyService)) {
+      try {
+        final old = await legacy.read(account);
+        if (old == null || old.isEmpty) continue;
+        final existing = await read(account);
+        if (existing == null || existing.isEmpty) {
+          await write(account, old);
+        }
+        await legacy.delete(account);
+      } catch (_) {
+        // 单条失败不影响其余迁移。
+      }
+    }
+  }
+}

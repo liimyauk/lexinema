@@ -1,0 +1,57 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexinema/l10n/app_strings.dart';
+import 'package:lexinema/learning/dictionary_entry.dart';
+import 'package:lexinema/ui/widgets/player/word_hover_card.dart';
+
+/// 鼠标悬停查词浮卡（原 `_hoverWord` / `_showPendingHover`）。
+void main() {
+  Future<void> pumpCard(WidgetTester tester, Widget child) {
+    return tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: Center(child: child)),
+    ));
+  }
+
+  testWidgets('显示词头/音标/最多三条释义', (tester) async {
+    const entry = DictionaryEntry(
+      word: 'quick',
+      pronunciation: 'kwɪk',
+      definitions: [
+        DictionaryDefinition(pos: 'adj.', meanings: ['快的', '敏捷的']),
+        DictionaryDefinition(pos: 'n.', meanings: ['活肉']),
+        DictionaryDefinition(pos: 'adv.', meanings: ['迅速地']),
+        DictionaryDefinition(pos: 'v.', meanings: ['不应显示']),
+      ],
+    );
+    await pumpCard(
+      tester,
+      const WordHoverCard(word: 'quick', entry: entry),
+    );
+
+    expect(find.text('quick'), findsOneWidget);
+    expect(find.text('/kwɪk/'), findsOneWidget);
+    expect(find.text('adj. 快的；敏捷的'), findsOneWidget);
+    expect(find.text('v. 不应显示'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('查询中显示 loading 文案', (tester) async {
+    await pumpCard(tester, const WordHoverCard(word: 'quick', loading: true));
+    expect(find.text(S.lookingUp), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('词典失败/空释义给出对应文案', (tester) async {
+    await pumpCard(tester, const WordHoverCard(word: 'quick'));
+    expect(find.text(S.dictLookupFailed), findsOneWidget);
+
+    await pumpCard(
+      tester,
+      const WordHoverCard(
+        word: 'quick',
+        entry: DictionaryEntry(word: 'quick'),
+      ),
+    );
+    expect(find.text(S.noDictionaryResult), findsOneWidget);
+  });
+}

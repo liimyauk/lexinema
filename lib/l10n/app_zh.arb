@@ -1,0 +1,571 @@
+{
+  "@@locale": "zh",
+  "videos": "视频",
+  "favorites": "收藏",
+  "search": "搜索",
+  "servers": "服务器",
+  "files": "文件",
+  "settings": "设置",
+  "tabAll": "全部",
+  "tabContinue": "继续观看",
+  "tabRecent": "最近添加",
+  "emptyVideos": "还没有可以观看的内容。",
+  "emptyFavorites": "还没有收藏",
+  "noServers": "还没有媒体服务器",
+  "noFileSources": "还没有文件源",
+  "emptyHere": "这里没有可播放的条目",
+  "noVideosInDir": "此目录中没有视频文件",
+  "fileGone": "文件已不存在",
+  "searchInAllSources": "在所有媒体源中搜索",
+  "searchInServer": "在此服务器中搜索",
+  "searchInFolder": "在此文件夹中搜索",
+  "browseByFolder": "按目录浏览",
+  "viewAsGrid": "以网格显示",
+  "viewAsList": "以列表显示",
+  "playFromStart": "从头播放",
+  "markWatched": "标记已看",
+  "markUnwatched": "标记未看",
+  "addFavorite": "添加收藏",
+  "removeFavorite": "取消收藏",
+  "moveToTop": "移到开头",
+  "removeFromList": "从列表中移除",
+  "rescan": "重新扫描",
+  "addFolder": "添加目录",
+  "addFile": "添加文件",
+  "openFolder": "打开目录",
+  "chooseFolder": "选择目录",
+  "chooseFile": "选择文件",
+  "confirmDelete": "确定要删除",
+  "fileRemovedFromDisk": "文件会从磁盘上移除",
+  "learningBarTitle": "学习字幕",
+  "playSpeed": "播放速度",
+  "rewind": "快退",
+  "fastForward": "快进",
+  "mute": "静音",
+  "unmute": "取消静音",
+  "fullscreen": "全屏",
+  "exitFullscreen": "退出全屏",
+  "playlist": "播放列表",
+  "skipIntro": "跳过片头",
+  "skipCredits": "跳过片尾",
+  "skipSegmentsTitle": "跳过片头片尾",
+  "introSkipMode": "跳过片头模式",
+  "creditsSkipMode": "跳过片尾模式",
+  "skipModeOff": "关闭",
+  "skipModeShowButton": "显示按钮",
+  "skipModeAutoDetect": "自动检测",
+  "skipModeAutoSkip": "自动跳过",
+  "showNetworkSpeed": "显示网速",
+  "showNetworkSpeedHint": "播放远端视频时，在信息栏显示当前网速",
+  "revealInFileManager": "在 Finder 中显示",
+  "serverUnreachableAll": "服务器的地址都连不上，请检查网络，或在高级选项中指定地址。",
+  "addressFailoverHint": "该地址连不上时会自动尝试其他地址。",
+  "advancedOptions": "高级选项",
+  "preferredAddress": "首选地址",
+  "manualInput": "手动输入…",
+  "preferredAddressAuto": "自动",
+  "downloadAction": "下载",
+  "editAction": "编辑",
+  "fieldRequired": "此项必填",
+  "invalidPort": "端口必须是数字",
+  "invalidAddress": "地址格式不正确（示例：http://192.168.1.5:8096 或 host:port）",
+  "plexPinWaiting": "等待授权…",
+  "plexPinDone": "已登录 Plex",
+  "plexPinOpenPage": "打开授权页",
+  "cancelDownload": "取消下载",
+  "installUpdate": "安装更新",
+  "installUpdateConfirm": "安装更新会停止播放、保存进度并重启",
+  "updateDownloadedAwaitingInstall": "更新已下载，等待你确认安装",
+  "downloadingUpdates": "正在下载更新…",
+  "preparingUpdate": "正在准备软件更新",
+  "installingUpdate": "正在安装更新…",
+  "verifyingUpdate": "正在验证更新包…",
+  "updateIncompleteHint": "更新未完成。请检查网络、可用空间或安装权限后重试；现有版本可以继续使用。",
+  "downloadFailed": "下载失败：",
+  "later": "稍后",
+  "showSkipIntroButton": "显示跳过片头按钮",
+  "subtitleList": "字幕列表",
+  "showSubtitleList": "显示字幕列表",
+  "hideSubtitleList": "关闭字幕列表",
+  "previousSentence": "上一句",
+  "nextSentence": "下一句",
+  "addLocalSubtitle": "添加本地字幕",
+  "disableSubtitle": "关闭字幕",
+  "noSubtitles": "没有找到字幕",
+  "audioTracks": "音轨",
+  "chapters": "章节",
+  "playbackMode": "播放模式",
+  "smallWindow": "小窗模式",
+  "playbackDetails": "播放详情",
+  "playerKernel": "播放器内核",
+  "protocol": "协议",
+  "format": "格式",
+  "fileSize": "大小",
+  "bitrate": "码率",
+  "resolution": "分辨率",
+  "encoding": "编码",
+  "bitDepth": "位深",
+  "subtitleOffset": "字幕偏移",
+  "loadingSubtitle": "正在载入字幕",
+  "noChapters": "这个视频没有章节",
+  "playerFitWindow": "播放器大小自适应",
+  "videoFillWindow": "视频完全铺满窗口",
+  "volumeBoost": "音量增强",
+  "progressPreview": "进度条预览",
+  "showControlsOnMove": "关闭后鼠标移动就会显示所有控件",
+  "resumeOnMouseLeave": "鼠标离开时恢复播放",
+  "videoRange": "视频范围",
+  "codec": "编解码器",
+  "cannotSeek": "不支持拖动进度",
+  "unexpectedPlayerError": "播放器遇到意外错误，播放已停止。",
+  "translateSelection": "翻译选中的文字",
+  "speakSelection": "朗读选中的文字",
+  "playPronunciation": "播放发音",
+  "learningEnglishOnly": "学习语言目前仅支持英文",
+  "queryDictAndPause": "查询词典并暂停视频",
+  "translationLanguage": "翻译语言",
+  "subtitleStyle": "字幕样式",
+  "opacity": "不透明度",
+  "searchSubtitle": "搜索字幕",
+  "subtitlePreview": "这是译文字幕效果预览",
+  "dictionary": "词典",
+  "readAloudOriginal": "朗读选中的文字",
+  "readAloudTranslation": "朗读译文",
+  "translating": "翻译中…",
+  "translateFailed": "翻译失败，请检查网络后重试。",
+  "dictLookupFailed": "词典查询失败，请检查网络后重试。",
+  "noDictionaryResult": "没有找到词典结果",
+  "lookingUp": "查询中…",
+  "followSystem": "跟随系统",
+  "zhCN": "简体中文",
+  "imageCache": "图片缓存",
+  "clearImageCache": "清除图片缓存",
+  "imageCacheCleared": "图片缓存已清除",
+  "postersRedownload": "海报和剧照会在下次浏览时重新下载",
+  "checkUpdates": "检查更新",
+  "autoCheckUpdates": "自动检查更新",
+  "autoDownloadUpdates": "自动下载更新",
+  "currentVersion": "当前版本",
+  "lastCheck": "上次检查",
+  "upToDate": "当前已是最新版本",
+  "updateAvailable": "有可用更新",
+  "skipThisVersion": "跳过此版本",
+  "remindLater": "稍后提醒",
+  "checkingUpdates": "正在检查更新",
+  "checkingUpdatesEllipsis": "正在检查更新…",
+  "latestVersion": "最新版本",
+  "noReleaseNotes": "此版本没有更新说明。",
+  "sendAnonymousUsage": "发送匿名使用数据",
+  "anonymousExplain": "数据以匿名形式收集,无法用于识别您的个人身份",
+  "openSourceLicenses": "开源许可",
+  "thirdPartyComponents": "第三方开源组件",
+  "feedback": "问题反馈",
+  "cannotOpenLogDir": "无法打开日志目录",
+  "moreSettings": "更多设置",
+  "serverAddress": "服务器地址",
+  "duplicateSource": "媒体源不能重复",
+  "cannotConnectSource": "无法连接媒体源",
+  "sourceUnavailable": "这个文件源已不可用",
+  "serverUnavailable": "这个媒体服务器已不可用",
+  "sourceNoVideos": "这个源里还没有扫描到视频文件",
+  "serverNoFavorites": "此服务器上还没有收藏",
+  "expandServers": "展开服务器",
+  "collapseServers": "收起服务器",
+  "expandFiles": "展开文件",
+  "collapseFiles": "收起文件",
+  "settingsGeneral": "通用",
+  "settingsPlay": "播放",
+  "settingsExtensions": "扩展",
+  "settingsAbout": "关于",
+  "appearance": "外观",
+  "theme": "主题",
+  "themeLight": "亮色",
+  "themeDark": "暗色",
+  "accentColor": "强调色",
+  "accentBlue": "蓝色",
+  "accentPurple": "紫色",
+  "accentPink": "粉色",
+  "accentRed": "红色",
+  "accentOrange": "橙色",
+  "accentGreen": "绿色",
+  "language": "语言",
+  "languageEnglish": "English",
+  "languageChinese": "简体中文",
+  "storage": "存储",
+  "used": "已占用",
+  "clearCache": "清除缓存",
+  "logs": "日志",
+  "openDirectory": "打开目录",
+  "logDirUnavailable": "无法打开日志目录：",
+  "playerSection": "播放器",
+  "skipIntroHint": "显示跳过片头按钮。需要服务器已提供片头信息；Jellyfin 依赖 Intro Skipper 插件。",
+  "progressPreviewHint": "鼠标在进度条上悬浮时显示对应时间点的缩略图",
+  "edgeControls": "仅在鼠标移动到边缘时显示播放器控件",
+  "edgeControlsHint": "当鼠标移动到播放器底部时显示控制栏，移动到顶部时显示信息栏；关闭后鼠标移动就会显示所有控件",
+  "playerFitWindowHint": "播放器和视频的长宽比相同，视频完全铺满窗口；关闭后播放器保持默认的窗口大小。",
+  "subtitles": "字幕",
+  "preferredSubtitleLanguage": "字幕偏好语言",
+  "preferredSubtitleHint": "未手动选择字幕时，根据偏好语言自动选择字幕",
+  "subtitleAuto": "自动",
+  "subtitleChineseTraditional": "中文（繁體）",
+  "subtitleJapanese": "日本語",
+  "subtitleKorean": "한국어",
+  "learningSection": "学习模式",
+  "enable": "启用",
+  "hoverLookup": "鼠标悬停查词",
+  "hoverLookupHint": "当鼠标在单词上悬停时，查询词典并暂停视频，鼠标离开时恢复播放",
+  "sentenceNavigation": "句子导航",
+  "sentenceNavigationHint": "视频控制栏中增加上一句和下一句按钮",
+  "subtitleListHint": "在播放器的右侧显示字幕列表",
+  "resetDefaults": "恢复默认",
+  "subtitlePreviewOriginal": "This is the original subtitle line",
+  "subtitleOriginal": "原文",
+  "subtitleTranslation": "译文",
+  "color": "颜色",
+  "fontSize": "字号",
+  "fontWeight": "字重",
+  "background": "背景",
+  "backgroundHint": "字幕框的颜色和不透明度",
+  "seasons": "季",
+  "episodesLabel": "剧集",
+  "noEpisodes": "这部剧集还没有可播放的剧集。",
+  "episodeLoadFailed": "剧集加载失败，请检查网络后重试。",
+  "overviewSection": "简介",
+  "castSection": "演员",
+  "similarSection": "更多类似",
+  "resumePlayback": "恢复播放",
+  "directorLabel": "导演",
+  "writerLabel": "编剧",
+  "producerLabel": "制片",
+  "guestActorLabel": "客串演员",
+  "actorLabel": "演员",
+  "noCast": "暂无演职人员。",
+  "noSimilar": "暂无更多类似的标题。",
+  "detailLoadFailed": "详情加载失败，请检查网络后重试。",
+  "noPersonItems": "这里没有可播放的条目。",
+  "softwareUpdate": "软件更新",
+  "neverChecked": "尚未检查更新",
+  "updateCheckFailed": "查询失败，请检查网络后重试。",
+  "support": "支持",
+  "telegram": "Telegram",
+  "github": "GitHub",
+  "website": "官网",
+  "view": "查看",
+  "cannotOpenBrowser": "无法打开浏览器，请手动访问",
+  "supportTelegramUrl": "https://t.me/+71lcg5GEq0w5MDhh",
+  "supportGithubUrl": "https://github.com/vidzer-app/vidzer-releases",
+  "supportIssuesUrl": "https://github.com/vidzer-app/vidzer-releases/issues/new",
+  "supportWebsiteUrl": "https://vidzer.app",
+  "privacySection": "隐私",
+  "privacyExplain": "收集非敏感的使用数据来帮助改善 Lexinema。数据以匿名形式收集，无法用于识别您的个人身份。",
+  "manageServers": "管理服务器",
+  "emptyFavoritesContent": "还没有收藏的内容。",
+  "openFailed": "打开失败: {error}",
+  "@openFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "fileSources": "文件源",
+  "scanLocalFolder": "扫描本地文件夹入库",
+  "scannedVideos": "已入库 {count} 个视频",
+  "@scannedVideos": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "flatAllFiles": "（平铺：全部文件）",
+  "embyBrowseHint": "Emby/Jellyfin 源请在「媒体库-扫描」或即将到来的服务器库视图中浏览",
+  "viewMenu": "视图",
+  "flatRecursive": "平铺（递归全部文件）",
+  "layoutWith": "布局：{layout}",
+  "@layoutWith": {
+    "placeholders": {
+      "layout": {
+        "type": "String"
+      }
+    }
+  },
+  "layoutGrid": "网格",
+  "layoutList": "列表",
+  "toggleGridList": "切换 网格/列表",
+  "sortByName": "按名称",
+  "sortBySize": "按大小",
+  "sortByDate": "按日期",
+  "sortDescending": "降序 ↑",
+  "sortAscending": "升序 ↓",
+  "back": "返回",
+  "retry": "重试",
+  "play": "播放",
+  "favoriteAction": "收藏",
+  "unfavoriteAction": "取消收藏",
+  "unwatchedAction": "取消已看",
+  "hoursDuration": "{hours} 小时",
+  "@hoursDuration": {
+    "placeholders": {
+      "hours": {
+        "type": "String"
+      }
+    }
+  },
+  "hoursMinutesDuration": "{hours} 小时 {minutes} 分钟",
+  "@hoursMinutesDuration": {
+    "placeholders": {
+      "hours": {
+        "type": "String"
+      },
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "minutesDuration": "{minutes} 分钟",
+  "@minutesDuration": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "seasonTitle": "第 {season} 季",
+  "@seasonTitle": {
+    "placeholders": {
+      "season": {
+        "type": "String"
+      }
+    }
+  },
+  "episodesCount": "剧集 {count}",
+  "@episodesCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "vocabBook": "生词本",
+  "noAudioTracks": "没有找到音轨",
+  "emptyQueue": "空",
+  "close": "关闭",
+  "alreadyInVocab": "已在生词本",
+  "addToVocab": "加入生词本",
+  "audioTrackN": "音轨 {index}",
+  "@audioTrackN": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitleTrackN": "字幕 {index}",
+  "@subtitleTrackN": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      }
+    }
+  },
+  "chapterN": "章节 {index}",
+  "@chapterN": {
+    "placeholders": {
+      "index": {
+        "type": "String"
+      }
+    }
+  },
+  "playlistWithCount": "播放列表({count})",
+  "@playlistWithCount": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "cannotConnectSourceHint": "无法连接到该媒体源，请检查地址和网络。",
+  "relogin": "重新登录",
+  "refresh": "刷新",
+  "libraryTab": "媒体库",
+  "noMatches": "此服务器中没有匹配的标题。",
+  "emptyLibraryFilter": "这个媒体库里没有符合条件的内容。",
+  "addSourceDialog": "添加媒体源",
+  "signedInTo": "已登录 {name}",
+  "@signedInTo": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "noSourcesHint": "还没有媒体源,点 + 添加",
+  "signIn": "登录",
+  "signedOut": "已退出登录",
+  "signOut": "退出登录",
+  "addSourceKind": "添加{kind}源",
+  "@addSourceKind": {
+    "placeholders": {
+      "kind": {
+        "type": "String"
+      }
+    }
+  },
+  "displayName": "显示名称",
+  "hostField": "主机 (host)",
+  "rootPath": "根目录路径",
+  "shareName": "共享名",
+  "exportPath": "导出路径",
+  "portField": "端口",
+  "usernameOptional": "用户名(可空)",
+  "plexTokenField": "Plex Token(可空,可在设置里登录)",
+  "passwordOptional": "密码(可空)",
+  "cancel": "取消",
+  "save": "保存",
+  "vocabTitle": "生词本({count})",
+  "@vocabTitle": {
+    "placeholders": {
+      "count": {
+        "type": "String"
+      }
+    }
+  },
+  "vocabEmptyHint": "播放器里点字幕单词即可收词",
+  "speak": "朗读",
+  "delete": "删除",
+  "playableExtNote": "支持 mp4/mkv/avi/mov/webm/ts/m2ts/flv/wmv/m4v 等",
+  "sourceKindLocal": "本地",
+  "sourceKindRemoteFiles": "远端文件",
+  "phoneticUk": "英",
+  "phoneticUs": "美",
+  "selectMediaFolder": "选择媒体文件夹",
+  "loginRejected": "登录被拒绝，请检查用户名和密码。",
+  "loginExpired": "登录已失效，请重新登录",
+  "reloginRequired": "此媒体源需要重新登录。",
+  "openLogDirFailed": "无法打开日志目录：{path}",
+  "@openLogDirFailed": {
+    "placeholders": {
+      "path": {
+        "type": "String"
+      }
+    }
+  },
+  "usedSpace": "已占用 {size}",
+  "@usedSpace": {
+    "placeholders": {
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "versionLabel": "当前版本: {version}",
+  "@versionLabel": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "lastCheckLabel": "上次检查: {value}",
+  "@lastCheckLabel": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "latestVersionWith": "最新版本 {version}",
+  "@latestVersionWith": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "currentVersionWith": "当前版本 {version}",
+  "@currentVersionWith": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "subtitleChineseSimplified": "中文（简体）",
+  "playbackSequential": "顺序播放",
+  "playbackListLoop": "列表循环",
+  "playbackSingleLoop": "单个循环",
+  "playbackSingleOnce": "单个播放",
+  "cacheFollowLearning": "跟随学习模式",
+  "cacheAlways": "始终缓存",
+  "cacheOff": "不缓存",
+  "unknownSource": "未知来源",
+  "serverAddressWebdav": "服务器地址 (http://host:port/dav)",
+  "serverAddressEmby": "服务器地址 (http://host:8096)",
+  "serverAddressPlex": "服务器地址 (http://host:32400,可空)",
+  "tabMovies": "电影",
+  "tabShows": "节目",
+  "sort": "排序",
+  "add": "添加",
+  "emptyServersHint": "还没有媒体服务器，可以添加 Jellyfin、Emby 或 Plex。",
+  "emptyFileSourcesHint": "还没有文件源，可以添加本地文件、目录、WebDAV、SMB、NFS 或 FTP。",
+  "localFolder": "本地文件夹",
+  "home": "首页",
+  "nextUpSection": "接下来",
+  "myMedia": "我的媒体",
+  "viewAll": "查看全部",
+  "sortAsc": "升序",
+  "sortDesc": "降序",
+  "sortNameLabel": "名称",
+  "sortDateAdded": "加入日期",
+  "sortReleaseDate": "发行日期",
+  "sortYearLabel": "年份",
+  "sortCommunityRating": "公众评分",
+  "sortCriticRating": "影评人评分",
+  "sortRuntime": "播放时长",
+  "sortRandom": "随机",
+  "filter": "筛选",
+  "clearFilters": "清除筛选",
+  "filterGenre": "类型",
+  "filterYear": "年份",
+  "filterOfficialRating": "家长分级",
+  "filterPlayState": "播放状态",
+  "playedLabel": "已播放",
+  "unplayedLabel": "未播放",
+  "loadMore": "加载更多",
+  "loadMoreFailed": "加载更多失败。",
+  "hideFromSidebar": "从侧栏隐藏",
+  "showInSidebar": "在侧栏显示",
+  "danmakuSettings": "弹幕设置",
+  "enableDanmaku": "启用弹幕",
+  "danmakuEnableHint": "关闭后播放器中不显示弹幕相关的按钮，也不会自动匹配弹幕。",
+  "danmakuType": "弹幕类型",
+  "danmakuScroll": "滚动",
+  "danmakuTop": "顶部",
+  "danmakuBottom": "底部",
+  "danmakuFixed": "固定",
+  "danmakuColored": "彩色",
+  "danmakuSpeed": "弹幕速度",
+  "danmakuArea": "显示区域",
+  "danmakuFontSize": "字体大小",
+  "danmakuConversion": "弹幕简繁转换",
+  "danmakuBlockRulesTitle": "关键词或正则表达式",
+  "danmakuBlockRulesHint": "含有这些关键词、或匹配这些正则表达式的弹幕不显示",
+  "danmaku": "弹幕",
+  "danmakuSearch": "搜索弹幕",
+  "danmakuAdd": "添加弹幕",
+  "danmakuNotLoaded": "未加载弹幕",
+  "danmakuLoading": "正在加载弹幕…",
+  "danmakuLoadFailed": "弹幕加载失败",
+  "danmakuLoadedCount": "弹幕已加载：{count} 条弹幕",
+  "@danmakuLoadedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "danmakuUnparseableFile": "无法解析这个弹幕文件。",
+  "danmakuEmpty": "还没有弹幕",
+  "danmakuSearchHint": "搜索弹幕…"
+}

@@ -1,0 +1,4 @@
+# 声明自定义标签，避免 “A tag was used that wasn't specified” 警告。
+# `live`：真机联调测试（默认跳过，用法见 test/live_emby_test.dart 顶部）。
+tags:
+  live:

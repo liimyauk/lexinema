@@ -1,0 +1,707 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../services/network_exception.dart';
+import '../sources/jellyfin/jellyfin_emby_source.dart';
+import '../sources/jellyfin/jellyfin_api_gateway.dart'
+    show CatalogFilters, JellyfinAuthException;
+import '../sources/media_source.dart';
+import '../state/app_state.dart';
+import '../theme/lexinema_colors.dart';
+import '../l10n/app_strings.dart';
+import 'app_shell.dart';
+import 'server_item_actions.dart';
+import 'widgets/catalog_card.dart';
+
+/// 库详情页（P17，G5/G2/G3/G8：原版 `LibraryDetailScreen` 同构——
+/// 内容网格 + 分区 chips + 筛选抽屉 + 排序按钮 + 滚动加载更多 +
+/// 文件夹/季下钻，一屏齐备；克隆此前缺这整块屏，排序/筛选没有挂载点）。
+///
+/// * 排序：8 维度（名称/加入日期/发行日期/年份/公众评分/影评人评分/
+///   播放时长/随机）× 升降序，走服务端 `SortBy`/`SortOrder`，
+///   按库持久化（原版 `library-sort-*` 键族）。
+/// * 筛选：维度动态取自 `GET /Items/Filters`（类型/年份/家长分级）+
+///   播放状态（已播放/未播放）+ 收藏，带「清除筛选」；走服务端
+///   `Filters`/`Genres`/`Years`/`OfficialRatings` 参数。
+/// * 分页：滚动触底增量加载（`StartIndex`），失败显示「加载更多失败。」
+///   并可重试——替换旧实现「一次拉 Limit=2000」的静默截断。
+/// * 下钻：Series/Season/文件夹进同屏容器模式（直陈子项）。
+class LibraryDetailScreen extends StatefulWidget {
+  const LibraryDetailScreen({
+    super.key,
+    required this.sourceId,
+    this.view,
+    this.parentId,
+    this.parentTitle,
+  });
+
+  final String sourceId;
+
+  /// 顶层入口：媒体库视图（排序偏好按 view.id 持久化）。
+  final CatalogView? view;
+
+  /// 下钻入口：容器（Series/Season/文件夹），排序仅在会话内生效。
+  final String? parentId;
+  final String? parentTitle;
+
+  @override
+  State<LibraryDetailScreen> createState() => _LibraryDetailScreenState();
+}
+
+/// 原版 8 个排序维度（contract_111/strings_zh.txt 词条 + 二进制
+/// SortName/DateCreated/CommunityRating/ProductionYear/RandomToggle 取值）。
+const List<String> _sortDimensions = [
+  'SortName',
+  'DateCreated',
+  'PremiereDate',
+  'ProductionYear',
+  'CommunityRating',
+  'CriticRating',
+  'Runtime',
+  'Random',
+];
+
+String _sortLabel(String wire) => switch (wire) {
+      'DateCreated' => S.sortDateAdded,
+      'PremiereDate' => S.sortReleaseDate,
+      'ProductionYear' => S.sortYearLabel,
+      'CommunityRating' => S.sortCommunityRating,
+      'CriticRating' => S.sortCriticRating,
+      'Runtime' => S.sortRuntime,
+      'Random' => S.sortRandom,
+      _ => S.sortNameLabel,
+    };
+
+class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
+  static const int _pageSize = 100;
+
+  late CatalogQuery _query;
+  List<CatalogItem> _items = [];
+  int _total = 0;
+  bool _loading = true;
+  bool _loadingMore = false;
+  bool _loadMoreFailed = false;
+  String _error = '';
+  bool _needsReauth = false;
+  CatalogFilters? _filters;
+  final ScrollController _scroll = ScrollController();
+
+  /// 库详情页自己的 Scaffold（嵌在 AppShell 的 Scaffold 里；
+  /// 用 GlobalKey 才能从抽屉按钮可靠地拿到**内层** ScaffoldState）。
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  /// 顶层库视图才有持久化键；容器下钻用会话内状态。
+  String? get _prefKey => widget.view?.id;
+
+  bool get _containerMode => widget.view == null;
+
+  String get _title => widget.view?.name ?? widget.parentTitle ?? '';
+
+  @override
+  void initState() {
+    super.initState();
+    _query = _loadPrefs();
+    _scroll.addListener(_onScroll);
+    _reload();
+    _loadFilters();
+  }
+
+  @override
+  void dispose() {
+    _scroll.removeListener(_onScroll);
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  CatalogQuery _loadPrefs() {
+    if (_prefKey == null) return const CatalogQuery();
+    final store = context.read<AppState>().settings;
+    final sortBy = store.raw('library-sort-$_prefKey')?.toString();
+    final ascendingRaw = store.raw('library-sort-ascending-$_prefKey');
+    final ascending = ascendingRaw is bool
+        ? ascendingRaw
+        : ascendingRaw?.toString() != 'false';
+    return CatalogQuery(
+      sortBy: _sortDimensions.contains(sortBy) ? (sortBy ?? 'SortName') : 'SortName',
+      ascending: ascending,
+    );
+  }
+
+  Future<void> _savePrefs() async {
+    final key = _prefKey;
+    if (key == null) return;
+    final store = context.read<AppState>().settings;
+    await store.setValue('library-sort-$key', _query.sortBy);
+    await store.setValue('library-sort-ascending-$key', _query.ascending);
+  }
+
+  AppState get _app => context.read<AppState>();
+
+  JellyfinEmbySource? get _source {
+    final src = _app.sourceInstance(widget.sourceId);
+    return src is JellyfinEmbySource ? src : null;
+  }
+
+  ServerItemActions _actions() => ServerItemActions(
+      context, widget.sourceId, () async => _reload(keepScroll: true));
+
+  void _handleError(Object e) {
+    if (!mounted) return;
+    setState(() {
+      _loading = false;
+      _loadingMore = false;
+      if (e is JellyfinAuthException) {
+        _error = e.message;
+        _needsReauth = true;
+      } else if (e is SourceUnreachableException) {
+        _error = S.cannotConnectSourceHint;
+      } else {
+        _error = S.serverUnavailable;
+      }
+    });
+  }
+
+  String get _parentId => widget.view?.id ?? widget.parentId ?? '';
+
+  bool get _recursive => !_containerMode;
+
+  String get _includeItemTypes =>
+      _containerMode ? 'Movie,Series,Season,Episode,Video' : 'Movie,Series';
+
+  /// （重）取第一页。排序/筛选变化、收藏/已看动作、手动刷新后都走这里；
+  /// 清空旧条目立即转圈（P17 实测反馈：旧条目保留时数据不变，
+  /// 用户把刷新当成「点了没反应」）。
+  Future<void> _reload({bool keepScroll = false}) async {
+    final src = _source;
+    if (src == null) return;
+    setState(() {
+      _loading = true;
+      _items = const [];
+      _error = '';
+    });
+    try {
+      await _app.loginSource(widget.sourceId);
+      _needsReauth = false;
+      final page = await _app.catalogService.page(
+        src,
+        _parentId,
+        _query,
+        startIndex: 0,
+        limit: _pageSize,
+        recursive: _recursive,
+        includeItemTypes: _includeItemTypes,
+      );
+      if (!mounted) return;
+      _scrollToTop(keepScroll);
+      setState(() {
+        _items = page?.items ?? const [];
+        _total = page?.totalRecordCount ?? 0;
+        _loading = false;
+        _loadMoreFailed = false;
+      });
+    } catch (e) {
+      _handleError(e);
+    }
+  }
+
+  void _scrollToTop(bool keepScroll) {
+    if (keepScroll || !_scroll.hasClients) return;
+    _scroll.jumpTo(0);
+  }
+
+  /// 滚动触底增量加载（原版 _onScroll 形态；「加载更多失败。」可重试）。
+  Future<void> _loadMore() async {
+    if (_loadingMore || _loading || _loadMoreFailed) return;
+    if (_items.length >= _total || _items.isEmpty) return;
+    final src = _source;
+    if (src == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await _app.catalogService.page(
+        src,
+        _parentId,
+        _query,
+        startIndex: _items.length,
+        limit: _pageSize,
+        recursive: _recursive,
+        includeItemTypes: _includeItemTypes,
+      );
+      if (!mounted) return;
+      setState(() {
+        _items = [..._items, ...?page?.items];
+        _total = page?.totalRecordCount ?? _total;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loadingMore = false;
+        _loadMoreFailed = true;
+      });
+    }
+  }
+
+  void _onScroll() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.maxScrollExtent == 0) return;
+    if (pos.pixels >= pos.maxScrollExtent - 400) {
+      _loadMore();
+    }
+  }
+
+  /// 筛选抽屉的动态维度（`/Items/Filters`；404 的老版 Emby 从库条目
+  /// 本地推导，见 [RemoteMediaCatalogService.filtersRelaxed]）。
+  Future<void> _loadFilters() async {
+    final src = _source;
+    if (src == null) return;
+    try {
+      await _app.loginSource(widget.sourceId);
+      final filters =
+          await _app.catalogService.filtersRelaxed(src, _parentId);
+      if (mounted) setState(() => _filters = filters);
+    } catch (_) {
+      // 维度拉取失败不打断浏览；抽屉里显示为空。
+    }
+  }
+
+  Future<void> _relogin() async {
+    try {
+      await _app.loginSource(widget.sourceId, force: true);
+      _needsReauth = false;
+      await _reload();
+    } catch (e) {
+      _handleError(e);
+    }
+  }
+
+  void _updateQuery(CatalogQuery query, {bool persist = true}) {
+    setState(() => _query = query);
+    if (persist) _savePrefs();
+    _reload(keepScroll: true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      key: _scaffoldKey,
+      backgroundColor: LexinemaColors.background,
+      endDrawer: _filterDrawer(),
+      body: Column(
+        children: [
+          _header(),
+          Expanded(child: _body()),
+        ],
+      ),
+    );
+  }
+
+  Widget _header() {
+    return SizedBox(
+      height: 56,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 16, 20, 0),
+        child: Row(
+          children: [
+            IconButton(
+              tooltip: S.back,
+              onPressed: () => Navigator.of(context).maybePop(),
+              icon: Icon(Icons.arrow_back,
+                  size: 20, color: LexinemaColors.textSecondary),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(_title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: LexinemaColors.textPrimary)),
+            ),
+            IconButton(
+              tooltip: S.refresh,
+              onPressed: () => _reload(),
+              icon: Icon(Icons.refresh,
+                  size: 22, color: LexinemaColors.textSecondary),
+            ),
+            IconButton(
+              tooltip: S.filter,
+              onPressed: () =>
+                  _scaffoldKey.currentState?.openEndDrawer(),
+              icon: Icon(Icons.filter_list,
+                  size: 22,
+                  color: _query.isActive
+                      ? LexinemaColors.accent
+                      : LexinemaColors.textSecondary),
+            ),
+            _sortButton(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 排序按钮：8 维度 × 升降序（原版 _SortButton 同位）。
+  Widget _sortButton() {
+    return PopupMenuButton<Object>(
+      tooltip: S.sort,
+      icon: Icon(Icons.sort,
+          size: 22, color: LexinemaColors.textSecondary),
+      onSelected: (value) {
+        if (value is String) {
+          if (_query.sortBy == value) return;
+          _updateQuery(CatalogQuery(
+            sortBy: value,
+            ascending: _query.ascending,
+            genres: _query.genres,
+            years: _query.years,
+            officialRatings: _query.officialRatings,
+            playState: _query.playState,
+            favoriteOnly: _query.favoriteOnly,
+          ));
+        } else if (value is bool) {
+          if (_query.ascending == value) return;
+          _updateQuery(CatalogQuery(
+            sortBy: _query.sortBy,
+            ascending: value,
+            genres: _query.genres,
+            years: _query.years,
+            officialRatings: _query.officialRatings,
+            playState: _query.playState,
+            favoriteOnly: _query.favoriteOnly,
+          ));
+        }
+      },
+      itemBuilder: (context) => [
+        for (final wire in _sortDimensions)
+          CheckedPopupMenuItem<Object>(
+            value: wire,
+            checked: _query.sortBy == wire,
+            child: Text(_sortLabel(wire),
+                style: TextStyle(
+                    fontSize: 14, color: LexinemaColors.textPrimary)),
+          ),
+        const PopupMenuDivider(),
+        CheckedPopupMenuItem<Object>(
+          value: true,
+          checked: _query.ascending,
+          child: Text(S.sortAsc,
+              style:
+                  TextStyle(fontSize: 14, color: LexinemaColors.textPrimary)),
+        ),
+        CheckedPopupMenuItem<Object>(
+          value: false,
+          checked: !_query.ascending,
+          child: Text(S.sortDesc,
+              style:
+                  TextStyle(fontSize: 14, color: LexinemaColors.textPrimary)),
+        ),
+      ],
+    );
+  }
+
+  Widget _body() {
+    if (_error.isNotEmpty) {
+      return Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          EmptyHint(text: _error),
+          if (_needsReauth) ...[
+            const SizedBox(height: 12),
+            FilledButton(onPressed: _relogin, child: Text(S.relogin)),
+          ],
+        ],
+      );
+    }
+    if (_loading && _items.isEmpty) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    if (_items.isEmpty) return EmptyHint(text: S.emptyLibraryFilter);
+    return GridView.builder(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(28, 12, 28, 24),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 170,
+        childAspectRatio: 0.60,
+        crossAxisSpacing: 14,
+        mainAxisSpacing: 16,
+      ),
+      itemCount: _items.length + (_hasMore || _loadMoreFailed ? 1 : 0),
+      itemBuilder: (context, i) {
+        if (i >= _items.length) return _footer();
+        return CatalogCard(
+          item: _items[i],
+          onOpen: () => _open(_items[i]),
+          onToggleFavorite: () => _actions().toggleFavorite(_items[i]),
+          onTogglePlayed: () => _actions().togglePlayed(_items[i]),
+        );
+      },
+    );
+  }
+
+  bool get _hasMore => _items.length < _total;
+
+  /// 网格尾格：加载中转圈 / 「加载更多失败。」+ 重试 / 「加载更多」按钮。
+  Widget _footer() {
+    if (_loadMoreFailed) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(S.loadMoreFailed,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontSize: 12, color: LexinemaColors.textSecondary)),
+            const SizedBox(height: 6),
+            TextButton(
+              onPressed: () {
+                setState(() => _loadMoreFailed = false);
+                _loadMore();
+              },
+              child: Text(S.loadMore),
+            ),
+          ],
+        ),
+      );
+    }
+    if (_loadingMore) {
+      return const Center(
+          child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    if (_hasMore) {
+      return Center(
+        child: TextButton(
+          onPressed: _loadMore,
+          child: Text(S.loadMore,
+              style: TextStyle(
+                  fontSize: 12, color: LexinemaColors.textSecondary)),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  /// Series/Season/文件夹下钻（容器模式同屏）；Movie/Episode 直接进详情/播放。
+  void _open(CatalogItem item) {
+    if (item.isFolder || item.type == 'CollectionFolder' || item.type == 'Folder') {
+      Navigator.of(context).push<void>(MaterialPageRoute<void>(
+        builder: (_) => LibraryDetailScreen(
+          sourceId: widget.sourceId,
+          parentId: item.id,
+          parentTitle: item.title,
+        ),
+      ));
+      return;
+    }
+    _actions().open(context, item);
+  }
+
+  // ---------- 筛选抽屉（原版 _FilterDrawer 同构） ----------
+
+  Widget _filterDrawer() {
+    final filters = _filters;
+    return Drawer(
+      backgroundColor: LexinemaColors.sidebar,
+      width: 320,
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 12, 0),
+              child: Row(
+                children: [
+                  Text(S.filter,
+                      style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                          color: LexinemaColors.textPrimary)),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () {
+                      _updateQuery(CatalogQuery(
+                        sortBy: _query.sortBy,
+                        ascending: _query.ascending,
+                      ));
+                    },
+                    child: Text(S.clearFilters),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+                children: [
+                  _drawerTitle(S.filterPlayState),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _stateChip(S.playedLabel, CatalogPlayState.played),
+                      _stateChip(S.unplayedLabel, CatalogPlayState.unplayed),
+                    ],
+                  ),
+                  _drawerTitle(S.favorites),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilterChip(
+                        label: Text(S.favorites),
+                        selected: _query.favoriteOnly,
+                        onSelected: (v) => _updateQuery(CatalogQuery(
+                          sortBy: _query.sortBy,
+                          ascending: _query.ascending,
+                          genres: _query.genres,
+                          years: _query.years,
+                          officialRatings: _query.officialRatings,
+                          playState: _query.playState,
+                          favoriteOnly: v,
+                        )),
+                        labelStyle: TextStyle(
+                            fontSize: 13, color: LexinemaColors.textPrimary),
+                        selectedColor: LexinemaColors.selected,
+                        backgroundColor: LexinemaColors.card,
+                        side: BorderSide.none,
+                      ),
+                    ],
+                  ),
+                  if (filters != null && filters.genres.isNotEmpty) ...[
+                    _drawerTitle(S.filterGenre),
+                    _chipWrap(
+                      options: filters.genres,
+                      selected: _query.genres,
+                      onToggle: (value) {
+                        final next = [..._query.genres];
+                        next.contains(value)
+                            ? next.remove(value)
+                            : next.add(value);
+                        _updateQuery(CatalogQuery(
+                          sortBy: _query.sortBy,
+                          ascending: _query.ascending,
+                          genres: next,
+                          years: _query.years,
+                          officialRatings: _query.officialRatings,
+                          playState: _query.playState,
+                          favoriteOnly: _query.favoriteOnly,
+                        ));
+                      },
+                    ),
+                  ],
+                  if (filters != null && filters.years.isNotEmpty) ...[
+                    _drawerTitle(S.filterYear),
+                    _chipWrap(
+                      options: [
+                        for (final y in filters.years) '$y',
+                      ],
+                      selected: [
+                        for (final y in _query.years) '$y',
+                      ],
+                      onToggle: (value) {
+                        final year = int.tryParse(value);
+                        if (year == null) return;
+                        final next = [..._query.years];
+                        next.contains(year)
+                            ? next.remove(year)
+                            : next.add(year);
+                        _updateQuery(CatalogQuery(
+                          sortBy: _query.sortBy,
+                          ascending: _query.ascending,
+                          genres: _query.genres,
+                          years: next,
+                          officialRatings: _query.officialRatings,
+                          playState: _query.playState,
+                          favoriteOnly: _query.favoriteOnly,
+                        ));
+                      },
+                    ),
+                  ],
+                  if (filters != null && filters.officialRatings.isNotEmpty) ...[
+                    _drawerTitle(S.filterOfficialRating),
+                    _chipWrap(
+                      options: filters.officialRatings,
+                      selected: _query.officialRatings,
+                      onToggle: (value) {
+                        final next = [..._query.officialRatings];
+                        next.contains(value)
+                            ? next.remove(value)
+                            : next.add(value);
+                        _updateQuery(CatalogQuery(
+                          sortBy: _query.sortBy,
+                          ascending: _query.ascending,
+                          genres: _query.genres,
+                          years: _query.years,
+                          officialRatings: next,
+                          playState: _query.playState,
+                          favoriteOnly: _query.favoriteOnly,
+                        ));
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _drawerTitle(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 18, bottom: 8),
+      child: Text(text,
+          style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: LexinemaColors.textSecondary)),
+    );
+  }
+
+  Widget _stateChip(String label, CatalogPlayState state) {
+    final selected = _query.playState == state;
+    return FilterChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: (v) => _updateQuery(CatalogQuery(
+        sortBy: _query.sortBy,
+        ascending: _query.ascending,
+        genres: _query.genres,
+        years: _query.years,
+        officialRatings: _query.officialRatings,
+        playState: v ? state : CatalogPlayState.any,
+        favoriteOnly: _query.favoriteOnly,
+      )),
+      labelStyle:
+          TextStyle(fontSize: 13, color: LexinemaColors.textPrimary),
+      selectedColor: LexinemaColors.selected,
+      backgroundColor: LexinemaColors.card,
+      side: BorderSide.none,
+    );
+  }
+
+  Widget _chipWrap({
+    required List<String> options,
+    required List<String> selected,
+    required void Function(String value) onToggle,
+  }) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final option in options)
+          FilterChip(
+            label: Text(option),
+            selected: selected.contains(option),
+            onSelected: (_) => onToggle(option),
+            labelStyle:
+                TextStyle(fontSize: 13, color: LexinemaColors.textPrimary),
+            selectedColor: LexinemaColors.selected,
+            backgroundColor: LexinemaColors.card,
+            side: BorderSide.none,
+          ),
+      ],
+    );
+  }
+}

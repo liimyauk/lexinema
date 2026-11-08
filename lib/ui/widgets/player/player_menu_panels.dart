@@ -1,0 +1,381 @@
+import 'package:flutter/material.dart';
+
+import '../../../l10n/app_strings.dart';
+import '../../../models/app_settings.dart';
+import '../../../theme/lexinema_colors.dart';
+import 'player_popover.dart';
+
+/// 播放器控制栏三个弹出面板的内容（原版 1.1.1 `widgets/player/` 形态）。
+///
+/// 这些组件**只画内容、不含路由**：定位与关闭手势在 [PlayerPopover] 里，
+/// 播放器（`player_screen.dart`）负责给锚点与回调。这样拆开是为了让
+/// 「面板内的行序 / 文案 / 选中态」成为可单测的确定结构——原版面板的每一行都
+/// 有真机取证（见 `analysis/evidence/player_menus.md`），不该埋在 2500 行的
+/// 播放器文件里无从断言。
+
+/// 齿轮面板（原版 `playback_settings_menu.dart`）。
+///
+/// 原版真机截图自上而下四行（每行 36pt、左图标 18pt、标题 14pt）：
+///
+/// ```
+/// [小窗] 小窗模式
+/// [波形] 音量增强                      +0%
+///        ────●────────────────  （滑块，占满整行宽）
+/// [书签] 章节                        ›
+/// [播放] 播放模式
+///        [顺序播放] [单个播放] [单个循环] [列表循环]   （四方块图标 + 文字）
+/// ```
+class PlaybackSettingsPanel extends StatelessWidget {
+  const PlaybackSettingsPanel({
+    super.key,
+    required this.mode,
+    required this.volumeBoostPercent,
+    required this.onTogglePictureInPicture,
+    required this.onVolumeBoostChanged,
+    required this.onOpenChapters,
+    required this.onSelectMode,
+  });
+
+  /// 当前播放模式（决定四个方块哪个高亮）。
+  final PlaybackMode mode;
+
+  /// 音量增强百分比（0 = 未增强；原版右侧文本 `+N%`）。
+  final int volumeBoostPercent;
+
+  final VoidCallback onTogglePictureInPicture;
+  final ValueChanged<int> onVolumeBoostChanged;
+  final VoidCallback onOpenChapters;
+  final ValueChanged<PlaybackMode> onSelectMode;
+
+  /// 四个模式方块（原版顺序：顺序播放 / 单个播放 / 单个循环 / 列表循环）。
+  static const List<PlaybackMode> modeOrder = <PlaybackMode>[
+    PlaybackMode.sequential,
+    PlaybackMode.singleOnce,
+    PlaybackMode.singleLoop,
+    PlaybackMode.listLoop,
+  ];
+
+  /// 面板宽度（原版 2x 截图 300pt）。
+  static const double panelWidth = 300;
+
+  /// 音量增强上限（原版 UI 只取证到 `+0%`；上限按播放器常规增益取 100%，
+  /// 即音量滑块的 1.0→2.0 倍，见 `_boostVolumeFor`）。
+  static const int maxVolumeBoostPercent = 100;
+
+  /// 增强百分比 → 交给播放器的音量值（0% = 偏好音量，100% = 2 倍）。
+  static double volumeForBoost(int percent, double normalVolume) {
+    final p = percent.clamp(0, maxVolumeBoostPercent);
+    final base = normalVolume <= 0 ? 100.0 : normalVolume.clamp(0.0, 100.0);
+    return base * (1 + p / 100);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // 竖直节奏是原版 2x 截图的逐行实测值（面板高 280pt）：
+    // 行1 6..42 / 间隔 12 / 行2 54..90 / 滑块 95..119 / 章节 122..158 /
+    // 间隔 9 / 播放模式 167..203 / 方块 210..267 / 底部留白 12。
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 6),
+        PlayerPopoverRow(
+          icon: Icons.picture_in_picture_alt_outlined,
+          title: S.smallWindow,
+          onTap: onTogglePictureInPicture,
+        ),
+        const SizedBox(height: 12),
+        PlayerPopoverRow(
+          icon: Icons.graphic_eq,
+          title: S.volumeBoost,
+          trailing: Text(
+            '+$volumeBoostPercent%',
+            style: const TextStyle(fontSize: 13, color: Colors.white),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: SizedBox(
+            height: 20,
+            child: SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                activeTrackColor: LexinemaColors.overlayAccent,
+                inactiveTrackColor: LexinemaColors.overlayTrackOff,
+                thumbColor: LexinemaColors.overlayAccent,
+              ),
+              child: Slider(
+                min: 0,
+                max: maxVolumeBoostPercent.toDouble(),
+                divisions: maxVolumeBoostPercent,
+                value: volumeBoostPercent
+                    .clamp(0, maxVolumeBoostPercent)
+                    .toDouble(),
+                onChanged: (v) => onVolumeBoostChanged(v.round()),
+              ),
+            ),
+          ),
+        ),
+        PlayerPopoverRow(
+          icon: Icons.bookmark_border,
+          title: S.chapters,
+          trailing: const Icon(Icons.chevron_right,
+              size: 18, color: LexinemaColors.overlayTextSecondary),
+          onTap: onOpenChapters,
+        ),
+        const SizedBox(height: 9),
+        PlayerPopoverRow(
+          icon: Icons.play_circle_outline,
+          title: S.playbackMode,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 7, 12, 12),
+          child: Row(
+            children: [
+              for (final m in modeOrder)
+                Expanded(
+                  child: _ModeChip(
+                    mode: m,
+                    selected: m == mode,
+                    onTap: () => onSelectMode(m),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// 播放模式方块（原版 `_ModeChip`）：选中块底色 `#3E4040`、图标与文字转强调蓝。
+class _ModeChip extends StatelessWidget {
+  const _ModeChip({
+    required this.mode,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final PlaybackMode mode;
+  final bool selected;
+  final VoidCallback onTap;
+
+  static IconData iconFor(PlaybackMode mode) => switch (mode) {
+        PlaybackMode.sequential => Icons.playlist_play,
+        PlaybackMode.singleOnce => Icons.looks_one,
+        PlaybackMode.singleLoop => Icons.repeat_one,
+        PlaybackMode.listLoop => Icons.repeat,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected
+        ? LexinemaColors.overlayAccent
+        : LexinemaColors.overlayTextSecondary;
+    return InkWell(
+      key: ValueKey<String>('playback-mode-chip-${mode.wire}'),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? LexinemaColors.overlayChip : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(iconFor(mode), size: 20, color: color),
+            const SizedBox(height: 4),
+            Text(
+              mode.label,
+              style: TextStyle(fontSize: 11, color: color),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 播放速度菜单（原版 `_RateMenu`）：竖排倍速列表，当前速打勾。
+///
+/// 原版只列出 0.5×–2.0×（真机截图逐项：0.5× / 0.75× / 1.0× / 1.25× /
+/// 1.5× / 2.0×，当前项前有 ✓），此前克隆用的 3×/4× 在原版菜单里没有。
+class RateMenuPanel extends StatelessWidget {
+  const RateMenuPanel({
+    super.key,
+    required this.rate,
+    required this.onSelect,
+  });
+
+  /// 原版菜单的六档（真机截图逐项核对）。
+  static const List<double> presets = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+  final double rate;
+  final ValueChanged<double> onSelect;
+
+  /// 原版标签形态：`0.5x` / `0.75x` / `1.0x` / `1.25x` / `1.5x` / `2.0x`
+  /// （真机截图逐项；整档**保留一位小数**，不写成 `1x`）。
+  static String labelFor(double value) {
+    final text = value == value.roundToDouble()
+        ? value.toStringAsFixed(1)
+        : value.toString();
+    return '${text}x';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final value in presets)
+            InkWell(
+              key: ValueKey<String>('rate-option-$value'),
+              onTap: () => onSelect(value),
+              child: SizedBox(
+                height: 36,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      width: 22,
+                      child: (rate - value).abs() < 0.001
+                          ? const Icon(Icons.check, size: 14, color: Colors.white)
+                          : null,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      labelFor(value),
+                      style: const TextStyle(fontSize: 14, color: Colors.white),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 字幕菜单（原版 `playback_subtitle_menu.dart`）。
+///
+/// 原版真机截图（2026-10-25，2x 逐像素测量；面板 166×186pt、行高 32pt、
+/// 文字左缘 39.5pt、分隔线正好落在轨道行之后）：
+///
+/// ```
+/// 关闭字幕                   ← 已有字幕时才有（无图标、无勾选标记）
+/// lexinema_sample.srt          ← 每条字幕轨 / 外挂字幕各一行
+/// ──────────────────────     ← 分隔线（在轨道行与「搜索字幕」之间）
+/// 搜索字幕…
+/// 更多设置              ▸    ← 展开子菜单：添加本地字幕… / 字幕偏移
+/// ```
+///
+/// 注意两处与旧实现的差异：原版行**没有图标也没有勾选**（选中态不显式标记），
+/// 且文字左缘对齐齿轮面板的文字列（保留图标槽位）。
+class PlaybackSubtitleMenu extends StatelessWidget {
+  const PlaybackSubtitleMenu({
+    super.key,
+    required this.tracks,
+    required this.expandMore,
+    required this.onDisable,
+    required this.onSelectTrack,
+    required this.onSearch,
+    required this.onToggleMore,
+    required this.onAddLocal,
+    required this.onSubtitleOffset,
+  });
+
+  /// 字幕轨标签（下标即轨序号）。
+  final List<String> tracks;
+
+  /// 「更多设置」是否展开（原版是点开才出现右侧子菜单）。
+  final bool expandMore;
+
+  final VoidCallback onDisable;
+  final ValueChanged<int> onSelectTrack;
+  final VoidCallback onSearch;
+  final VoidCallback onToggleMore;
+  final VoidCallback onAddLocal;
+  final VoidCallback onSubtitleOffset;
+
+  /// 面板宽度：原版 2x 截图实测 166.5pt（够放 `lexinema_sample.srt` 这类文件名）。
+  static const double panelWidth = 167;
+
+  @override
+  Widget build(BuildContext context) {
+    final hasTracks = tracks.isNotEmpty;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SizedBox(height: 10),
+        if (hasTracks)
+          PlayerPopoverRow(
+            title: S.disableSubtitle,
+            reserveIconGutter: true,
+            fontSize: 12.5,
+            height: 32,
+            onTap: onDisable,
+          ),
+        for (var i = 0; i < tracks.length; i++)
+          PlayerPopoverRow(
+            title: tracks[i],
+            reserveIconGutter: true,
+            fontSize: 12.5,
+            height: 32,
+            onTap: () => onSelectTrack(i),
+          ),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 10),
+          child: PlayerPopoverDivider(),
+        ),
+        PlayerPopoverRow(
+          title: S.searchSubtitle,
+          reserveIconGutter: true,
+          fontSize: 12.5,
+          height: 32,
+          onTap: onSearch,
+        ),
+        PlayerPopoverRow(
+          title: S.moreSettings,
+          reserveIconGutter: true,
+          fontSize: 12.5,
+          height: 32,
+          trailing: Icon(
+            expandMore ? Icons.expand_more : Icons.chevron_right,
+            size: 16,
+            color: LexinemaColors.overlayTextSecondary,
+          ),
+          onTap: onToggleMore,
+        ),
+        if (expandMore) ...[
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 10),
+            child: PlayerPopoverDivider(),
+          ),
+          PlayerPopoverRow(
+            title: '${S.addLocalSubtitle}…',
+            reserveIconGutter: true,
+            fontSize: 12.5,
+            height: 32,
+            onTap: onAddLocal,
+          ),
+          PlayerPopoverRow(
+            title: S.subtitleOffset,
+            reserveIconGutter: true,
+            fontSize: 12.5,
+            height: 32,
+            onTap: onSubtitleOffset,
+          ),
+        ],
+        const SizedBox(height: 10),
+      ],
+    );
+  }
+}

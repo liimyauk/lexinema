@@ -1,0 +1,136 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:lexinema/store/secure_store.dart';
+
+/// 内存版 security CLI：按 (service, account) 存取，模拟真实钥匙串语义。
+class FakeKeychain {
+  FakeKeychain({this.dump = ''});
+
+  final entries = <String, String>{}; // '$service|$account' -> base64
+  final calls = <(String, List<String>)>[];
+
+  /// `security dump-keychain` 的输出。
+  String dump;
+
+  Future<ProcessResult> run(String exe, List<String> args) async {
+    calls.add((exe, List.of(args)));
+    switch (args.first) {
+      case 'dump-keychain':
+        return ProcessResult(0, 0, dump, '');
+      case 'find-generic-password':
+        final stored = entries['${_arg(args, "-s")}|${_arg(args, "-a")}'];
+        if (stored == null) return ProcessResult(0, 44, '', '');
+        return ProcessResult(0, 0, '$stored\n', '');
+      case 'add-generic-password':
+        entries['${_arg(args, "-s")}|${_arg(args, "-a")}'] =
+            args[args.indexOf('-w') + 1];
+        return ProcessResult(0, 0, '', '');
+      case 'delete-generic-password':
+        entries.remove('${_arg(args, "-s")}|${_arg(args, "-a")}');
+        return ProcessResult(0, 0, '', '');
+    }
+    return ProcessResult(0, 2, '', '');
+  }
+
+  static String _arg(List<String> args, String flag) =>
+      args[args.indexOf(flag) + 1];
+}
+
+void main() {
+  group('SecureStore(macOS keychain 经 security CLI,base64 编码存取)', () {
+    test('read:base64 解码成功,失败返回 null,非 base64 原文返回', () async {
+      final keychain = FakeKeychain();
+      final store = SecureStore(service: 'svc', keyPrefix: '', run: keychain.run);
+      // 直接写入原始 base64（绕过被测的 write，专测 read 的解码路径）。
+      keychain.entries['svc|acc'] = base64Encode(utf8.encode('s3cret值'));
+      expect(await store.read('acc'), 's3cret值');
+
+      keychain.entries['svc|acc'] = 'plain-text';
+      expect(await store.read('acc'), 'plain-text');
+
+      keychain.entries.remove('svc|acc');
+      expect(await store.read('acc'), isNull);
+    });
+
+    test('write:非空值 base64 后 add-generic-password -U;空值转 delete', () async {
+      final keychain = FakeKeychain();
+      final store = SecureStore(service: 'svc', keyPrefix: '', run: keychain.run);
+
+      await store.write('acc', 'v1值');
+      var (_, args) = keychain.calls.single;
+      expect(args.first, 'add-generic-password');
+      expect(args.contains('-U'), isTrue);
+      expect(args[args.indexOf('-w') + 1], base64Encode(utf8.encode('v1值')));
+      expect(keychain.entries['svc|acc'], base64Encode(utf8.encode('v1值')));
+
+      keychain.calls.clear();
+      await store.write('acc', '');
+      (_, args) = keychain.calls.single;
+      expect(args.first, 'delete-generic-password');
+      expect(keychain.entries.containsKey('svc|acc'), isFalse);
+    });
+
+    test('delete:透传 account,条目不存在也不抛', () async {
+      final keychain = FakeKeychain();
+      final store = SecureStore(service: 'svc', keyPrefix: '', run: keychain.run);
+      await store.delete('acc');
+      final (exe, args) = keychain.calls.single;
+      expect(exe, '/usr/bin/security');
+      expect(args.take(3), ['delete-generic-password', '-s', 'svc']);
+      expect(args.last, 'acc');
+    });
+
+    test('write 失败抛异常(防静默丢凭据)', () async {
+      // 用拒绝写入的假执行器。
+      Future<ProcessResult> deny(String exe, List<String> args) async =>
+          ProcessResult(0, 1, '', '');
+      final store = SecureStore(service: 'svc', keyPrefix: '', run: deny);
+      await expectLater(store.write('acc', 'v'), throwsException);
+    });
+  });
+
+  group('命名契约（P13 收尾：与原版 secure storage 命名对齐）', () {
+    test('默认 service=lexinema-desktop,account 带 lexinema-v1. 前缀', () async {
+      final keychain = FakeKeychain();
+      final store = SecureStore(run: keychain.run);
+      await store.write('source:emby-1:password', 'pw');
+      final (_, args) = keychain.calls.single;
+      expect(store.service, 'lexinema-desktop');
+      expect(args[args.indexOf('-a') + 1], 'lexinema-v1.source:emby-1:password');
+      expect(keychain.entries['lexinema-desktop|lexinema-v1.source:emby-1:password'],
+          base64Encode(utf8.encode('pw')));
+    });
+
+    test('migrateFromLegacy：dump-keychain 发现旧条目并搬到新命名', () async {
+      final keychain = FakeKeychain(dump: '"svce"<blob>="vidzer-clone"\n'
+          '"acct"<blob>="source:emby-1:password"\n'
+          '"svce"<blob>="other"\n'
+          '"acct"<blob>="unrelated"\n');
+      final store = SecureStore(run: keychain.run);
+      // 旧形态：service=vidzer-clone、无前缀。
+      keychain.entries['vidzer-clone|source:emby-1:password'] =
+          base64Encode(utf8.encode('legacy-pw'));
+
+      await store.migrateFromLegacy();
+
+      expect(
+        keychain.entries['lexinema-desktop|lexinema-v1.source:emby-1:password'],
+        base64Encode(utf8.encode('legacy-pw')),
+      );
+      expect(keychain.entries.containsKey('vidzer-clone|source:emby-1:password'),
+          isFalse);
+
+      // 幂等：目标位已有值时不再覆盖，旧位已空直接跳过。
+      keychain.dump = '"svce"<blob>="lexinema-desktop"\n'
+          '"acct"<blob>="lexinema-v1.source:emby-1:password"\n';
+      keychain.calls.clear();
+      await store.migrateFromLegacy();
+      expect(
+        keychain.entries['lexinema-desktop|lexinema-v1.source:emby-1:password'],
+        base64Encode(utf8.encode('legacy-pw')),
+      );
+    });
+  });
+}
