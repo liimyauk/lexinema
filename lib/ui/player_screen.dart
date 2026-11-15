@@ -36,6 +36,7 @@ import '../playback/playback_playlist.dart';
 import '../models/player_subtitle_style.dart';
 import '../services/settings_store.dart';
 import '../playback/episode_neighbour.dart';
+import '../playback/player_fullscreen.dart';
 import '../playback/video_fit.dart';
 import '../playback/playback_preview.dart';
 import '../playback/playback_reporter.dart';
@@ -277,6 +278,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
+    // 全屏：原生 toggleFullScreen 是异步动画，终态由原生事件确认；
+    // 系统侧（View 菜单 ⌃⌘F / 绿钮）进出全屏也走同一条路刷新图标。
+    _fullscreenCtl = PlayerFullscreenController(
+      host: context.read<AppState>().windowHost,
+      onChanged: () {
+        if (mounted) setState(() => _fullscreen = _fullscreenCtl!.isFullscreen);
+      },
+    )..attach();
+    _fullscreen = _fullscreenCtl!.isFullscreen;
     // mpv 选项表（34 项契约，见 `playback/mpv_configuration.dart`）：
     // init 期交给 media_kit，运行期需要的那几条在首帧前 setProperty。
     final app = context.read<AppState>();
@@ -439,6 +449,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _speedTimer?.cancel();
     _lateAudioTimer?.cancel();
     _app?.onQuitFlush = null;
+    // 撤销全屏终态回调：窗口关闭后宿主仍持有闭包会调 setState（已 dispose）。
+    _fullscreenCtl?.detach();
     _reporter?.stop(position: _position); // fire-and-forget
     // 本地库条目的最终进度（同步 sqlite 写，dispose 里安全）。
     final local = _localProgressItem;
@@ -1458,14 +1470,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return Scaffold(
       backgroundColor: Colors.black,
       body: PlayerKeyboardShortcuts(
-        theaterMode: app.theaterMode,
+        theaterMode: _fullscreen,
         onPlayPause: _togglePlayPause,
         onSeek: (seconds) =>
             _seekTo(_position + Duration(seconds: seconds)),
         onVolume: _nudgeVolume,
         onToggleMute: _toggleMute,
-        onToggleFullscreen: () => context.read<AppState>().toggleTheater(),
-        onExitFullscreen: () => context.read<AppState>().toggleTheater(),
+        onToggleFullscreen: _toggleFullscreen,
+        onExitFullscreen: _exitFullscreen,
         child: MouseRegion(
         onHover: (e) {
           final overBar = _isOverLearningBar(e.position);
@@ -1855,13 +1867,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                                 _togglePictureInPicture,
                                               )
                                             : _ctrlBtn(
-                                                app.theaterMode
+                                                _fullscreen
                                                     ? S.exitFullscreen
                                                     : S.fullscreen,
-                                                app.theaterMode
+                                                _fullscreen
                                                     ? 'normalscreen'
                                                     : 'fullscreen',
-                                                app.toggleTheater,
+                                                _toggleFullscreen,
                                               ),
                                       ],
                                     ),
@@ -2535,6 +2547,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return S.subtitleTrackN('${index + 1}');
   }
 
+  /// 全屏切换（原生 `toggleFullScreen`，动画异步）。
+  ///
+  /// 与剧场模式（`AppState.theaterMode`）区分：那个管主窗口侧栏，这个管
+  /// 播放器窗口的真实全屏。
+  Future<void> _toggleFullscreen() async {
+    final ok = await _fullscreenCtl?.toggle() ?? false;
+    if (!mounted || !ok) return;
+    setState(() => _fullscreen = _fullscreenCtl!.isFullscreen);
+    // 切换后把控制层亮出来，否则用户看不到状态变化（观感像「没反应」）。
+    _pokeControls();
+  }
+
+  /// 退出全屏（Esc）；已不在全屏则什么都不做。
+  Future<void> _exitFullscreen() async {
+    final ok = await _fullscreenCtl?.exit() ?? false;
+    if (!mounted || !ok) return;
+    setState(() => _fullscreen = _fullscreenCtl!.isFullscreen);
+  }
+
   /// 小窗开关（原版 `_togglePictureInPicture` 符号同径）：小窗里再点 = 还原；
   /// 不在小窗 = 进小窗（成功后收起抽屉——300pt 抽屉比小窗还宽）。
   Future<void> _togglePictureInPicture() async {
@@ -3178,6 +3209,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 音量增强百分比（0 = 不增强）。会话内状态：契约里没有对应偏好键
   /// （`contract_111/pref_keys.txt` 无 boost 键，原版面板右侧 `+0%` 重启后复位）。
   int _volumeBoostPercent = 0;
+
+  /// 播放器窗口是否原生全屏（状态机见 [PlayerFullscreenController]）。
+  ///
+  /// 之前这里只切 `AppState.theaterMode`（那是主窗口隐藏侧栏的剧场模式），
+  /// 播放器窗口从未真正全屏 —— 所以「全屏按钮点了没反应」（P23 修）。
+  bool _fullscreen = false;
+  PlayerFullscreenController? _fullscreenCtl;
 
   /// 字幕「原始字幕样式」开关（1.2.0 `player_subtitle_ass_override`）：
   /// 契约里没有对应偏好键（`pref_keys.txt` 无 assOverride），随播放器会话。

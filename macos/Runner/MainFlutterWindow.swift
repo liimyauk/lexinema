@@ -255,6 +255,17 @@ class MainFlutterWindow: NSWindow {
       if args["editMenu"] as? Bool == true { main.addItem(standardEditMenu()) }
       if args["viewMenu"] as? Bool == true {
         let view = NSMenu(title: "View")
+        // 原版 AX 实测 View 菜单只有一项：`Enter Full Screen`（⌃⌘F，
+        // selector `toggleFullScreen:`）。之前这里建了空菜单 —— 菜单里既没有
+        // 全屏入口，也让「进全屏」只能靠播放器自绘按钮。
+        // target 留 nil 走响应链：按住的窗口自己响应 toggleFullScreen。
+        let fullScreen = NSMenuItem(
+          title: "Enter Full Screen",
+          action: #selector(NSWindow.toggleFullScreen(_:)),
+          keyEquivalent: "f"
+        )
+        fullScreen.keyEquivalentModifierMask = [.control, .command]
+        view.addItem(fullScreen)
         let item = NSMenuItem(title: "View", action: nil, keyEquivalent: "")
         item.submenu = view
         main.addItem(item)

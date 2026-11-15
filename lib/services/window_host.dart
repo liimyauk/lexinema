@@ -38,6 +38,19 @@ abstract class WindowHost {
   /// 退出小窗模式，回到进入前的窗口几何。返回是否真的退出了。
   Future<bool> exitPictureInPicture();
 
+  /// 播放器窗口进入/退出原生全屏（macOS `toggleFullScreen`）。
+  ///
+  /// 返回**请求后的目标状态是否达成**：原生切换是异步动画，这里只保证
+  /// 「调用已下发且当前状态与请求一致或正在切换」，界面以
+  /// [playerFullscreen] 为准刷新图标。
+  Future<bool> setPlayerFullscreen(bool fullscreen);
+
+  /// 播放器窗口当前是否原生全屏（经 multiview `isFullScreen`/本地状态）。
+  bool get playerFullscreen;
+
+  /// 注册全屏终态回调（系统侧绿钮/⌃⌘F 进出全屏时也要刷新按钮图标）。
+  void setPlayerFullscreenListener(void Function(bool fullscreen)? listener);
+
   /// 打开更新窗口（已开则聚焦）。
   Future<void> openUpdateWindow();
 
@@ -81,10 +94,11 @@ class MultiviewWindowHost extends mvd.WindowObserver implements WindowHost {
     if (_settingsView == viewId) _settingsView = null;
     if (_playerView == viewId) {
       _playerView = null;
-      // 播放器窗口随红绿灯关闭：小窗态一并清掉。留着的话，重开的
+      // 播放器窗口随红绿灯关闭：小窗/全屏态一并清掉。留着的话，重开的
       // 播放器第一次点「小窗」会拿到脏 restore 被误判成还原（P19 实测）。
       _pipRestore = null;
       _pipActive = false;
+      _playerFullscreen = false;
     }
     if (_updateView == viewId) _updateView = null;
   }
@@ -228,6 +242,61 @@ class MultiviewWindowHost extends mvd.WindowObserver implements WindowHost {
     }
   }
 
+  /// 播放器窗口原生全屏状态（进/出都经 [setPlayerFullscreen] 维护）。
+  ///
+  /// 为什么本地记一份：macOS 的 `toggleFullScreen:` 是**异步动画**，
+  /// 切换瞬间 `styleMask` 还没变，`isFullScreen()` 会读到旧值导致图标不翻；
+  /// 而用户用绿钮/⌃⌘F 从系统侧进出全屏时我们也能在
+  /// `windowDidEnterFullScreen`/`Leave` 回调里同步（见 [onPlayerFullscreenChanged]）。
+  bool _playerFullscreen = false;
+
+  @override
+  bool get playerFullscreen => _playerFullscreen;
+
+  @override
+  Future<bool> setPlayerFullscreen(bool fullscreen) async {
+    final id = _playerView;
+    if (id == null) return false;
+    final win = mvd.MultiViewDesktop.fromId(id);
+    try {
+      if (win.isFullScreen() == fullscreen) {
+        _playerFullscreen = fullscreen;
+        return true;
+      }
+      win.setFullScreen(fullscreen);
+      _playerFullscreen = fullscreen;
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  /// 系统侧全屏变化（绿钮 / ⌃⌘F / 全屏动画结束）时同步本地状态。
+  ///
+  /// `multiview_desktop` 的 `WindowObserver.onWindowEvent` 会转发原生命名事件，
+  /// 全屏对应 `enter-full-screen` / `leave-full-screen`（见包内文档）。
+  /// 原生 `toggleFullScreen:` 是动画异步的，所以**只有这里**能拿到真实终态。
+  @override
+  void onWindowEvent(int viewId, String eventName) {
+    if (_playerView != viewId) return;
+    if (eventName == 'enter-full-screen') {
+      _playerFullscreen = true;
+      _onPlayerFullscreenChanged?.call(true);
+    } else if (eventName == 'leave-full-screen') {
+      _playerFullscreen = false;
+      _onPlayerFullscreenChanged?.call(false);
+    }
+  }
+
+  /// 全屏终态回调（UI 据此刷新按钮图标：系统侧进出全屏也要跟上）。
+  void Function(bool fullscreen)? _onPlayerFullscreenChanged;
+
+  /// 注册全屏终态回调（播放器窗口挂载时调用，dispose 时传 null 撤销）。
+  @override
+  void setPlayerFullscreenListener(void Function(bool fullscreen)? listener) {
+    _onPlayerFullscreenChanged = listener;
+  }
+
   @override
   Future<bool> resizePlayer(double width, double height) async {
     final id = _playerView;
@@ -289,6 +358,12 @@ class NoopWindowHost implements WindowHost {
   @override
   bool get inPictureInPicture => false;
   @override
+  Future<bool> setPlayerFullscreen(bool fullscreen) async => false;
+  @override
+  bool get playerFullscreen => false;
+  @override
+  void setPlayerFullscreenListener(void Function(bool fullscreen)? listener) {}
+  @override
   Future<void> openUpdateWindow() async {}
   @override
   void syncTitles() {}
@@ -323,6 +398,34 @@ class RecordingWindowHost implements WindowHost {
   Future<bool> exitPictureInPicture() async {
     calls.add('exitPictureInPicture');
     return true;
+  }
+
+  /// 记录宿主：全屏请求进 [calls]，状态供播放器按钮断言。
+  bool _fullscreen = false;
+
+  @override
+  bool get playerFullscreen => _fullscreen;
+
+  @override
+  Future<bool> setPlayerFullscreen(bool fullscreen) async {
+    calls.add('setPlayerFullscreen:$fullscreen');
+    _fullscreen = fullscreen;
+    return true;
+  }
+
+  /// 记录宿主：测试可直接调它模拟「用户用绿钮进出全屏」。
+  void Function(bool fullscreen)? fullscreenListener;
+
+  @override
+  void setPlayerFullscreenListener(void Function(bool fullscreen)? listener) {
+    fullscreenListener = listener;
+  }
+
+  /// 模拟系统侧全屏终态事件（绿钮 / ⌃⌘F）。
+  void emitSystemFullscreen(bool fullscreen) {
+    _fullscreen = fullscreen;
+    calls.add('systemFullscreen:$fullscreen');
+    fullscreenListener?.call(fullscreen);
   }
 
   @override

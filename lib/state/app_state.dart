@@ -361,7 +361,12 @@ class AppState extends ChangeNotifier {
   final List<QueueItem> queue = [];
   int queueIndex = -1;
   int playToken = 0; // 变化即触发播放器 open
-  bool theaterMode = false; // 全窗口播放(隐藏侧栏)
+  /// 剧场模式：**主窗口**内容区占满整宽（隐藏侧栏）。
+  ///
+  /// 不是播放器全屏。播放器窗口的真实全屏走
+  /// `WindowHost.setPlayerFullscreen`（原生 `toggleFullScreen`）——
+  /// 两者曾混用，导致「播放器全屏按钮点了没反应」（P23 修）。
+  bool theaterMode = false;
 
   void toggleTheater() {
     theaterMode = !theaterMode;
