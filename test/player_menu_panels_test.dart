@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexinema/models/app_settings.dart';
+import 'package:lexinema/playback/video_fit.dart';
 import 'package:lexinema/ui/widgets/player/player_menu_panels.dart';
 import 'package:lexinema/ui/widgets/player/player_popover.dart';
 
@@ -114,6 +115,96 @@ void main() {
     });
   });
 
+  group('1.2.0 面板补充（画面比例三片 / 锁定控制）', () {
+    Widget panel({
+      VideoFit fit = VideoFit.contain,
+      ValueChanged<VideoFit>? onFit,
+      bool locked = false,
+      VoidCallback? onToggleLock,
+    }) =>
+        host(SizedBox(
+          width: PlaybackSettingsPanel.panelWidth,
+          child: PlaybackSettingsPanel(
+            mode: PlaybackMode.sequential,
+            volumeBoostPercent: 0,
+            onTogglePictureInPicture: () {},
+            onVolumeBoostChanged: (_) {},
+            onOpenChapters: () {},
+            onSelectMode: (_) {},
+            videoFit: fit,
+            onSelectVideoFit: onFit,
+            controlsLocked: locked,
+            onToggleControlsLocked: onToggleLock,
+          ),
+        ));
+
+    testWidgets('画面比例行与三片按 适应/填满/拉伸 顺序对齐原版串', (tester) async {
+      await tester.pumpWidget(panel(onFit: (_) {}));
+      await tester.pumpAndSettle();
+
+      final texts = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((t) => t.data)
+          .whereType<String>()
+          .toList();
+      expect(texts, containsAllInOrder(<String>[
+        '画面比例',
+        '适应',
+        '填满',
+        '拉伸',
+      ]));
+      // 顺序与枚举一致。
+      expect(PlaybackSettingsPanel.fitOrder, <VideoFit>[
+        VideoFit.contain,
+        VideoFit.cover,
+        VideoFit.stretch,
+      ]);
+    });
+
+    testWidgets('三片可点选，按原版 wire 值回调', (tester) async {
+      final picked = <VideoFit>[];
+      await tester.pumpWidget(panel(fit: VideoFit.cover, onFit: picked.add));
+      await tester.pumpAndSettle();
+
+      for (final fit in PlaybackSettingsPanel.fitOrder) {
+        await tester.tap(
+            find.byKey(ValueKey<String>('player_settings_fit_${fit.wire}')));
+        await tester.pump();
+      }
+      expect(picked, PlaybackSettingsPanel.fitOrder);
+      // 键后缀就是枚举名（原版 `player_settings_fit_<wire>`）。
+      expect(PlaybackSettingsPanel.fitOrder.map((f) => f.wire),
+          <String>['contain', 'cover', 'stretch']);
+    });
+
+    testWidgets('未接回调时不渲染画面比例行（老四行面板不回归）', (tester) async {
+      await tester.pumpWidget(panel());
+      await tester.pumpAndSettle();
+      expect(find.text('画面比例'), findsNothing);
+      expect(find.text('锁定控制'), findsNothing);
+    });
+
+    testWidgets('锁定行随状态换文案（锁定控制 / 解除锁定）', (tester) async {
+      await tester.pumpWidget(
+          panel(locked: false, onToggleLock: () {}));
+      await tester.pumpAndSettle();
+      expect(find.text('锁定控制'), findsOneWidget);
+      expect(find.text('解除锁定'), findsNothing);
+
+      await tester.pumpWidget(panel(locked: true, onToggleLock: () {}));
+      await tester.pumpAndSettle();
+      expect(find.text('解除锁定'), findsOneWidget);
+      expect(find.text('锁定控制'), findsNothing);
+    });
+
+    test('VideoFit 到 BoxFit 的映射（适应/填满/拉伸）', () {
+      expect(VideoFit.contain.boxFit, BoxFit.contain);
+      expect(VideoFit.cover.boxFit, BoxFit.cover);
+      // 拉伸 = 非等比铺满，对应 Flutter 的 BoxFit.fill。
+      expect(VideoFit.stretch.boxFit, BoxFit.fill);
+    });
+  });
+
   group('速度菜单（原版 _RateMenu）', () {
     testWidgets('六档逐项对齐原版截图，当前档打勾', (tester) async {
       await tester.pumpWidget(host(SizedBox(
@@ -158,6 +249,7 @@ void main() {
       bool expandMore = false,
       VoidCallback? onAddLocal,
       VoidCallback? onOffset,
+      VoidCallback? onStyle,
     }) =>
         host(SizedBox(
           width: PlaybackSubtitleMenu.panelWidth,
@@ -170,6 +262,7 @@ void main() {
             onToggleMore: () {},
             onAddLocal: onAddLocal ?? () {},
             onSubtitleOffset: onOffset ?? () {},
+            onSubtitleStyle: onStyle,
           ),
         ));
 
@@ -211,6 +304,36 @@ void main() {
       await tester.pump();
       expect(added, 1);
       expect(offset, 1);
+    });
+
+    testWidgets('传了 onSubtitleStyle 时展开区多一行「字幕样式」（1.2.0 桌面新增）',
+        (tester) async {
+      var styles = 0;
+      await tester.pumpWidget(menu(
+        tracks: ['a.srt'],
+        expandMore: true,
+        onStyle: () => styles++,
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('字幕样式'), findsOneWidget);
+      // 排在「字幕偏移」之后（同属「更多设置」子项）。
+      final texts = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((t) => t.data)
+          .whereType<String>()
+          .toList();
+      expect(texts, containsAllInOrder(<String>['字幕偏移', '字幕样式']));
+      await tester.tap(find.byKey(
+          const ValueKey<String>('player_subtitle_style_entry')));
+      await tester.pumpAndSettle();
+      expect(styles, 1);
+    });
+
+    testWidgets('不传 onSubtitleStyle 时不渲染该行（老形态不回归）', (tester) async {
+      await tester.pumpWidget(menu(tracks: ['a.srt'], expandMore: true));
+      await tester.pumpAndSettle();
+      expect(find.text('字幕样式'), findsNothing);
     });
 
     testWidgets('没有字幕轨时不渲染「关闭字幕」行（原版首项即 搜索字幕）',

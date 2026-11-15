@@ -325,6 +325,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get bitDepth => '位深';
 
   @override
+  String get previousEpisode => '上一集';
+
+  @override
+  String get nextEpisode => '下一集';
+
+  @override
+  String get playerSubtitleStyle => '字幕样式';
+
+  @override
+  String get playerSubtitleFontColor => '字体颜色';
+
+  @override
+  String get playerSubtitleBackground => '背景颜色';
+
+  @override
+  String get playerSubtitleScale => '字号';
+
+  @override
+  String get playerSubtitlePosition => '字幕位置';
+
+  @override
+  String get playerSubtitleAssOverride => '原始字幕样式';
+
+  @override
+  String get playerSubtitleAssOverrideHint => '使用字幕文件自带的样式，忽略上面的设置';
+
+  @override
   String get subtitleOffset => '字幕偏移';
 
   @override
@@ -338,6 +365,72 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get videoFillWindow => '视频完全铺满窗口';
+
+  @override
+  String get videoFit => '画面比例';
+
+  @override
+  String get videoFitContain => '适应';
+
+  @override
+  String get videoFitCover => '填满';
+
+  @override
+  String get videoFitStretch => '拉伸';
+
+  @override
+  String get danmakuOffsetTitle => '时间偏移';
+
+  @override
+  String get danmakuEdit => '编辑弹幕';
+
+  @override
+  String get danmakuDelete => '删除弹幕';
+
+  @override
+  String get danmakuNotConfigured => '还没有配置弹幕';
+
+  @override
+  String get danmakuApiList => '弹幕接口';
+
+  @override
+  String get danmakuApiHint => '支持兼容弹弹Play协议的API';
+
+  @override
+  String get danmakuApiUrl => '接口地址';
+
+  @override
+  String get danmakuApiName => '名称';
+
+  @override
+  String get danmakuApiTest => '测试连接';
+
+  @override
+  String get danmakuApiTestOk => '连接成功';
+
+  @override
+  String get danmakuApiTestFailed => '连接失败：';
+
+  @override
+  String get danmakuNoApi => '还没有弹幕接口';
+
+  @override
+  String get danmakuSearchSeason => '季';
+
+  @override
+  String get danmakuSearchEpisode => '集';
+
+  @override
+  String get danmakuSearchAnime => '作品';
+
+  @override
+  String get danmakuSelectFailed => '弹幕选择失败';
+
+  @override
+  String get lockControls => '锁定控制';
+
+  @override
+  String get unlockControls => '解除锁定';
 
   @override
   String get volumeBoost => '音量增强';

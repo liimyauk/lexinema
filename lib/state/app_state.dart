@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../db/danmaku_selections_repository.dart';
 import '../db/database.dart';
 import '../db/external_subtitles_repository.dart';
 import '../db/learning_cache_repository.dart';
@@ -695,6 +696,7 @@ class AppState extends ChangeNotifier {
     );
     _sourcesRepository = SourcesRepository(database);
     _externalSubtitles = ExternalSubtitlesRepository(database);
+    _danmakuSelections = DanmakuSelectionsRepository(database);
     _trackSelections = TrackSelectionsRepository(database);
     _subtitleTrackLanguages = SubtitleTrackLanguagesRepository(database);
     mediaItemActions = MediaItemActions(
@@ -1388,6 +1390,43 @@ class AppState extends ChangeNotifier {
       language: language,
       title: title ?? path.split('/').last,
     );
+  }
+
+  // ---------- 弹幕选集（1.2.0 `danmaku_selections`） ----------
+
+  DanmakuSelectionsRepository? _danmakuSelections;
+  DanmakuSelectionsRepository get danmakuSelections => _danmakuSelections!;
+
+  /// 读某媒体文件记住的弹幕选集（`(source_id, remote_key)` 主键）。
+  DanmakuSelection? danmakuSelectionFor(int sourceId, String remoteKey) =>
+      _danmakuSelections?.forMedia(sourceId, remoteKey);
+
+  /// 记住选集（覆盖）；失败落原版契约日志
+  /// `Failed to save danmaku selection`。
+  void saveDanmakuSelection(DanmakuSelection selection) {
+    final repo = _danmakuSelections;
+    if (repo == null) return;
+    if (!repo.save(selection)) {
+      AppLog.w('lexinema.danmaku', 'Failed to save danmaku selection');
+    }
+  }
+
+  /// 改弹幕时间偏移；失败落 `Failed to save danmaku offset`。
+  void saveDanmakuOffset(int sourceId, String remoteKey, int offsetMs) {
+    final repo = _danmakuSelections;
+    if (repo == null) return;
+    if (!repo.saveOffset(sourceId, remoteKey, offsetMs)) {
+      AppLog.w('lexinema.danmaku', 'Failed to save danmaku offset');
+    }
+  }
+
+  /// 删除选集；失败落 `Failed to remove danmaku selection`。
+  void removeDanmakuSelection(int sourceId, String remoteKey) {
+    final repo = _danmakuSelections;
+    if (repo == null) return;
+    if (!repo.remove(sourceId, remoteKey)) {
+      AppLog.w('lexinema.danmaku', 'Failed to remove danmaku selection');
+    }
   }
 
   /// 某个媒体文件已登记的外挂字幕（字幕菜单可列）。

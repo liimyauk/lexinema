@@ -1,5 +1,5 @@
-/// 原版 主库数据模型契约（12 张表 + 8 个索引；1.1.1 起 sources 多一列
-/// `connections_json`，见 [lexinemaSchemaVersion]）。
+/// 原版 主库数据模型契约（13 张表 + 9 个索引；1.1.1 起 sources 多一列
+/// `connections_json`，1.2.0 起多 `danmaku_selections`，见 [lexinemaSchemaVersion]）。
 // ignore_for_file: constant_identifier_names
 //   常量名刻意保持与 SQL 里的表/索引名同形（`_media_entries`），
 //   这样 DDL 与常量一一对应、diff 时肉眼可查。
@@ -12,15 +12,15 @@
 /// 1. **最终 schema 文本是硬契约**：`sqlite3 <我们的库> .schema` 必须与原版
 ///    逐字节一致，因此 DDL 保留 `IF NOT EXISTS`、双引号包裹、`CHECK (...)` 写法，
 ///    且语句创建顺序与原版 `sqlite_master` 顺序一致。
-/// 2. **v1→v8 的分组是推断**：原版 drift 迁移链每一步的具体内容无法从 AOT 静态
-///    恢复（D5 不可知项；v8 例外——真机升级库证实是单条 ALTER）。分组可调整，
-///    但「拼接后的创建顺序」不可调整。
+/// 2. **v1→v9 的分组是推断**：原版 drift 迁移链每一步的具体内容无法从 AOT 静态
+///    恢复（D5 不可知项；v8/v9 例外——真机升级库证实分别是单条 ALTER 与
+///    单表+索引）。分组可调整，但「拼接后的创建顺序」不可调整。
 ///
 /// 验证：`dart run tool/build_contract_db.dart <out> && sqlite3 <out> .schema`
 /// 与原版快照做 diff（见 `tools/vzcontract/verify_db_schema.sh`）。
 library;
 
-/// 原版主库 schema 版本（`PRAGMA user_version` 实测 = 8，1.1.1 起）。
+/// 原版主库 schema 版本（`PRAGMA user_version` 实测：1.1.1 = 8，1.2.0 = 9）。
 ///
 /// v7→v8 的迁移形态取自真机升级库（2026-10-24，原版 1.0.0 → 1.1.1 热更新后）：
 /// `sqlite_master` 里对象**顺序不变**、`sources` 的 CREATE 文本被 SQLite 重写
@@ -28,7 +28,15 @@ library;
 /// `ALTER TABLE "sources" ADD COLUMN "connections_json" TEXT NULL` 的指纹，
 /// 不是 drift 的表重建。因此 v8 步骤就是这条 ALTER；全新建库沿用 v1 的
 /// `IF NOT EXISTS` DDL + v8 ALTER，最终 `.schema` 文本与真机升级库逐字节一致。
-const int lexinemaSchemaVersion = 8;
+///
+/// v8→v9 取自真机 1.2.0 库（2026-11-15，`~/Library/Application Support/
+/// app.vidzer.vidzer/vidzer.sqlite`，`PRAGMA user_version = 9`）：新增
+/// `danmaku_selections` 表 + `danmaku_selections_item` 索引，两者在
+/// `sqlite_master` 里排在全部既有对象**之后**，与 v9 迁移追加位置一致。
+const int lexinemaSchemaVersion = 9;
+
+/// 1.1.1 时代的库版本（升级路径测试用；1.2.0 起 [lexinemaSchemaVersion] = 9）。
+const int lexinemaSchemaVersion111 = 8;
 
 /// 原版图片缓存库 schema 版本（`lexinemaImageCache.db` 实测 = 3）。
 const int lexinemaImageCacheSchemaVersion = 3;
@@ -106,6 +114,14 @@ const String _idx_translation_cache_last_access = r'''CREATE INDEX translation_c
 const String _idx_external_subtitle_files_item = r'''CREATE INDEX external_subtitle_files_item ON external_subtitle_files (source_id, remote_key)''';
 
 
+/// v9 弹幕选集（1.2.0 `danmaku_selections`；DDL 取自本机真机 1.2.0 库
+/// `sqlite3 .schema` 逐字输出，列序/默认值/主键都与原版一致）。
+const String _danmaku_selections = r'''CREATE TABLE IF NOT EXISTS "danmaku_selections" ("source_id" INTEGER NOT NULL REFERENCES sources (id) ON DELETE CASCADE, "remote_key" TEXT NOT NULL, "kind" TEXT NOT NULL, "api_id" TEXT NULL, "episode_id" INTEGER NULL, "title" TEXT NOT NULL, "local_path" TEXT NULL, "offset_ms" INTEGER NOT NULL DEFAULT 0, "updated_at" TEXT NOT NULL DEFAULT (CURRENT_TIMESTAMP), PRIMARY KEY ("source_id", "remote_key"))''';
+
+
+const String _idx_danmaku_selections_item = r'''CREATE INDEX danmaku_selections_item ON danmaku_selections (source_id, remote_key)''';
+
+
 /// v1 → v8 迁移链：每一项是一个版本新增/变更的语句，索引 = 版本号 - 1。
 ///
 /// 拼接顺序（`lexinemaCreateStatements`）必须与原版 `sqlite_master` 顺序一致，
@@ -137,6 +153,9 @@ const List<List<String>> lexinemaMigrations = <List<String>>[
   // v8 源多地址连接候选（1.1.1；SQLite 会把 ALTER 重写进 CREATE 文本并剥掉
   // IF NOT EXISTS——真机升级库实证，见 [lexinemaSchemaVersion] 注释）。
   <String>['ALTER TABLE "sources" ADD COLUMN "connections_json" TEXT NULL'],
+  // v9 弹幕选集（1.2.0 新增；真机 1.2.0 库 `.schema` 里该表与索引排在
+  // `external_subtitle_files_item` 之后，即最后一版迁移的末尾）。
+  <String>[_danmaku_selections, _idx_danmaku_selections_item],
 ];
 
 /// 全新库按顺序建库所需的全部语句（user_version 0 → 最新）。

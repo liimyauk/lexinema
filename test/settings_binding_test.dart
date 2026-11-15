@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:lexinema/l10n/app_strings.dart';
 import 'package:lexinema/models/app_settings.dart';
+import 'package:lexinema/models/player_subtitle_style.dart';
 import 'package:lexinema/models/segment_skip_mode.dart';
 import 'package:lexinema/services/settings_store.dart';
 import 'package:lexinema/state/app_state.dart';
@@ -334,5 +335,29 @@ void main() {
     await tester.tap(find.byType(LexinemaSwitch).last);
     await tester.pumpAndSettle();
     expect(app.settings.raw(SettingsStore.keyTelemetryEnabled), false);
+  });
+
+  test('播放器字幕样式面板写入的两个键落到偏好域（P21 端到端）', () async {
+    final values = <String, Object?>{};
+    mockPrefs(values);
+    final app = await boot();
+
+    // 面板上的三个动作：改字体颜色、拖字号缩放、恢复默认。
+    await app.saveSetting((s) => s.setPlayerSubtitleStyleValue(
+        s.playerSubtitleStyleValue.copyWith(fontColor: 0xFFFFD60A)));
+    await app.saveSetting((s) => s.setPlayerSubtitleScale(1.35));
+
+    // 落的是真键（不是占位字符串名），且样式是单键 JSON。
+    final styleRaw = values[SettingsStore.keyPlayerSubtitleStyle] as String;
+    expect(styleRaw, contains('"fontColor":4294956554'));
+    expect(values[SettingsStore.keyPlayerSubtitleScale], 1.35);
+    // 读回：新 AppState 从同一份偏好域恢复。
+    final reopened = await boot();
+    expect(reopened.settings.playerSubtitleStyleValue.fontColor, 0xFFFFD60A);
+    expect(reopened.settings.playerSubtitleScale, 1.35);
+
+    await reopened.saveSetting((s) => s.resetPlayerSubtitleStyle());
+    expect(reopened.settings.playerSubtitleStyleValue.fontColor,
+        PlayerSubtitleStyle.fallback.fontColor);
   });
 }

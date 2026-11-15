@@ -18,6 +18,7 @@ class DanmakuSettings {
     this.showColored = true,
     this.conversion = false,
     this.blockRules = const [],
+    this.offsetMs = 0,
   });
 
   final bool enabled;
@@ -37,11 +38,48 @@ class DanmakuSettings {
   final bool showFixed;
   final bool showColored;
 
-  /// 简繁转换（0.2.0 走 dandanplay `chConvert` 服务端转换）。
+  /// 简繁转换（开 = 转成简体；本地字符表实现，见
+  /// `danmaku/chinese_converter.dart`）。远端源另外会把开关带给 dandanplay 的
+  /// `chConvert`，两条路径结果一致。
   final bool conversion;
 
   /// 屏蔽规则（每行一条：正则优先，解析失败按字面量）。
   final List<String> blockRules;
+
+  /// 弹幕时间偏移（毫秒；正数 = 弹幕整体延后）。落在
+  /// `danmaku_selections.offset_ms`，原版「弹幕偏移」面板同口径。
+  final int offsetMs;
+
+  DanmakuSettings copyWith({
+    bool? enabled,
+    int? fontSize,
+    int? opacity,
+    int? area,
+    double? speed,
+    bool? showScroll,
+    bool? showTop,
+    bool? showBottom,
+    bool? showFixed,
+    bool? showColored,
+    bool? conversion,
+    List<String>? blockRules,
+    int? offsetMs,
+  }) =>
+      DanmakuSettings(
+        enabled: enabled ?? this.enabled,
+        fontSize: fontSize ?? this.fontSize,
+        opacity: opacity ?? this.opacity,
+        area: area ?? this.area,
+        speed: speed ?? this.speed,
+        showScroll: showScroll ?? this.showScroll,
+        showTop: showTop ?? this.showTop,
+        showBottom: showBottom ?? this.showBottom,
+        showFixed: showFixed ?? this.showFixed,
+        showColored: showColored ?? this.showColored,
+        conversion: conversion ?? this.conversion,
+        blockRules: blockRules ?? this.blockRules,
+        offsetMs: offsetMs ?? this.offsetMs,
+      );
 }
 
 /// 弹幕过滤器 —— 对应原版 1.2.0 `danmaku/danmaku_filter.dart`。

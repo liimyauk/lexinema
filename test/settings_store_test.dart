@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexinema/models/app_settings.dart';
 import 'package:lexinema/services/device_identity_store.dart';
 import 'package:lexinema/services/main_window_placement.dart';
+import 'package:lexinema/models/player_subtitle_style.dart';
 import 'package:lexinema/services/settings_store.dart';
 
 /// 偏好契约测试：键名与 `contract/pref_keys.txt` 对齐，写入是惰性的。
@@ -221,5 +222,50 @@ void main() {
     expect('oeKxUluVXXxL1ZOrTuxB1QmQ', hasLength(DeviceIdentityStore.length));
     expect(RegExp(r'^[A-Za-z0-9_-]{24}$').hasMatch('oeKxUluVXXxL1ZOrTuxB1QmQ'),
         isTrue);
+  });
+
+  group('播放器字幕样式键（1.2.0 settings.player.subtitle*）', () {
+    test('两个键都在契约全集里，且不再是占位字符串', () {
+      expect(SettingsStore.keys, contains(SettingsStore.keyPlayerSubtitleScale));
+      expect(SettingsStore.keys, contains(SettingsStore.keyPlayerSubtitleStyle));
+      expect(SettingsStore.keyPlayerSubtitleScale,
+          'settings.player.subtitleScale');
+      expect(SettingsStore.keyPlayerSubtitleStyle,
+          'settings.player.subtitleStyle');
+      // 全集里不应再有重复项（占位改成常量后容易双写）。
+      expect(SettingsStore.keys.toSet(), hasLength(SettingsStore.keys.length));
+    });
+
+    test('与学习模式字幕样式是两个独立键（原版：互不影响）', () {
+      expect(SettingsStore.keyPlayerSubtitleStyle,
+          isNot(SettingsStore.keySubtitleStyle));
+      expect(SettingsStore.keySubtitleStyle,
+          'settings.learning.subtitleStyle');
+    });
+
+    test('字号缩放落 double，越界夹到 0.5–2.0', () async {
+      final store = SettingsStore(MemoryPrefs());
+      await store.load();
+      expect(store.playerSubtitleScale, 1.0);
+      await store.setPlayerSubtitleScale(1.5);
+      expect(store.playerSubtitleScale, 1.5);
+      await store.setPlayerSubtitleScale(9);
+      expect(store.playerSubtitleScale, 2.0);
+      await store.setPlayerSubtitleScale(0.1);
+      expect(store.playerSubtitleScale, 0.5);
+    });
+
+    test('样式落单键 JSON；恢复默认回到 fallback', () async {
+      final store = SettingsStore(MemoryPrefs());
+      await store.load();
+      expect(store.playerSubtitleStyleValue, PlayerSubtitleStyle.fallback);
+      await store.setPlayerSubtitleStyleValue(
+          PlayerSubtitleStyle.fallback.copyWith(fontColor: 0xFFFFD60A));
+      expect(store.playerSubtitleStyleValue.fontColor, 0xFFFFD60A);
+      // 落盘的是一条 JSON 字符串，不是多键。
+      expect(store.playerSubtitleStyle.startsWith('{'), isTrue);
+      await store.resetPlayerSubtitleStyle();
+      expect(store.playerSubtitleStyleValue, PlayerSubtitleStyle.fallback);
+    });
   });
 }

@@ -24,6 +24,7 @@ void main() {
   String path([String name = 'lexinema.sqlite']) => '${dir.path}/$name';
 
   /// 原版 `sqlite_master` 的创建顺序（= `sqlite3 .schema` 的输出顺序）。
+  /// v1..v6 建的表（真机 1.2.0 `.schema` 顺序）。
   const expectedTables = <String>[
     'sources',
     'media_entries',
@@ -38,6 +39,8 @@ void main() {
     'track_selections',
     'subtitle_track_languages',
   ];
+
+  /// v7 建的索引（原版把索引整体放在那一版，1.2.0 仍在其后追加）。
   const expectedIndexes = <String>[
     'media_entries_tmdb',
     'media_entries_imdb',
@@ -49,21 +52,26 @@ void main() {
     'external_subtitle_files_item',
   ];
 
-  test('新建库：user_version=8、journal_mode=delete、12 表 8 索引、顺序与原版一致', () {
+  /// v9 追加的弹幕选集（真机 1.2.0 库里排在全部既有对象之后）。
+  const expectedDanmakuTable = 'danmaku_selections';
+  const expectedDanmakuIndex = 'danmaku_selections_item';
+
+  test('新建库：user_version=9、journal_mode=delete、13 表 9 索引、顺序与原版一致', () {
     final logs = <String>[];
     final db = LexinemaDatabase.open(path(),
         log: (subsystem, message, event) =>
             logs.add('${event.name}|$subsystem|$message'));
 
     expect(db.userVersion, lexinemaSchemaVersion);
-    expect(db.userVersion, 8);
+    expect(db.userVersion, 9);
     expect(db.journalMode, 'delete');
     expect(db.foreignKeysEnabled, isTrue);
-    expect(db.tableNames, hasLength(12));
-    expect(db.tableNames, containsAll(expectedTables));
+    expect(db.tableNames, hasLength(13));
+    expect(db.tableNames,
+        containsAll([...expectedTables, expectedDanmakuTable]));
     expect(
       logs.join('\n'),
-      contains('Created library at v8 tables=12'),
+      contains('Created library at v9 tables=13'),
     );
 
     final objects = db
@@ -75,6 +83,8 @@ void main() {
       <String>[
         ...expectedTables.map((name) => 'table:$name'),
         ...expectedIndexes.map((name) => 'index:$name'),
+        'table:$expectedDanmakuTable',
+        'index:$expectedDanmakuIndex',
       ],
     );
     // AUTOINCREMENT 会建出 sqlite_sequence（原版 .schema 里也有这一行）。
@@ -87,7 +97,7 @@ void main() {
     db.close();
   });
 
-  test('重复打开：不重建、不迁移，保持 8 与既有数据', () {
+  test('重复打开：不重建、不迁移，保持 9 与既有数据', () {
     final first = LexinemaDatabase.open(path());
     first.execute(
         "INSERT INTO sources (type, name, base_url) VALUES ('emby', '客厅', 'http://srv:8096')");
@@ -96,14 +106,14 @@ void main() {
     final logs = <String>[];
     final second = LexinemaDatabase.open(path(),
         log: (subsystem, message, event) => logs.add(message));
-    expect(second.userVersion, 8);
+    expect(second.userVersion, 9);
     expect(second.recreated, isFalse);
     expect(second.select('SELECT * FROM sources'), hasLength(1));
-    expect(logs.join('\n'), contains('Opened library at v8'));
+    expect(logs.join('\n'), contains('Opened library at v9'));
     second.close();
   });
 
-  test('旧版本库按迁移链补齐到 8，且已有数据保留', () {
+  test('旧版本库按迁移链补齐到 9，且已有数据保留', () {
     final legacyPath = path();
     final raw = sqlite3.open(legacyPath);
     for (final statement in lexinemaMigrations[0]) {
@@ -120,11 +130,12 @@ void main() {
     final logs = <String>[];
     final db = LexinemaDatabase.open(legacyPath,
         log: (subsystem, message, event) => logs.add(message));
-    expect(db.userVersion, 8);
+    expect(db.userVersion, 9);
     expect(db.recreated, isFalse);
-    expect(logs.join('\n'), contains('Migrated library v2 -> v8'));
-    // v3..v8 的表/索引/列都补齐了
-    expect(db.tableNames, containsAll(expectedTables));
+    expect(logs.join('\n'), contains('Migrated library v2 -> v9'));
+    // v3..v9 的表/索引/列都补齐了
+    expect(db.tableNames,
+        containsAll([...expectedTables, expectedDanmakuTable]));
     expect(db.select('SELECT name FROM sources').first['name'], '电影');
     expect(db.select('PRAGMA table_info(sources)'), hasLength(14));
     db.close();
@@ -145,7 +156,7 @@ void main() {
     raw.dispose();
 
     final db = LexinemaDatabase.open(legacyPath);
-    expect(db.userVersion, 8);
+    expect(db.userVersion, 9);
     // SQLite 的 ALTER 会重写 CREATE 文本：剥 IF NOT EXISTS、列追加在 created_at 后。
     // 证据：analysis/evidence/original_db_111_sources_altered.sql（1.1.1 热更新后真机库）。
     final altered = db
@@ -159,6 +170,49 @@ void main() {
     // 旧数据未被迁移破坏。
     expect(
         db.select('SELECT name FROM sources').first['name'], 'Plex');
+    db.close();
+  });
+
+  test('v8 → v9 升级：只追加 danmaku_selections 与索引，既有表与数据不动', () {
+    // 复刻 1.1.1 库（v8）→ 走 v9 迁移 → 与真机 1.2.0 库的尾部两条语句逐字一致。
+    final legacyPath = path();
+    final raw = sqlite3.open(legacyPath);
+    for (var v = 0; v < 8; v++) {
+      for (final statement in lexinemaMigrations[v]) {
+        raw.execute(statement);
+      }
+    }
+    raw.execute('PRAGMA user_version = 8');
+    raw.execute(
+        "INSERT INTO sources (type, name) VALUES ('local', '老库源')");
+    final before = raw
+        .select(
+            "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
+        .map((row) => '${row['type']}:${row['name']}')
+        .toList();
+    raw.dispose();
+
+    final db = LexinemaDatabase.open(legacyPath);
+    expect(db.userVersion, 9);
+    final after = db
+        .select(
+            "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")
+        .map((row) => '${row['type']}:${row['name']}')
+        .toList();
+    // 既有对象顺序不变，只在末尾追加两条。
+    expect(after.sublist(0, before.length), before);
+    expect(after.sublist(before.length),
+        <String>['table:danmaku_selections', 'index:danmaku_selections_item']);
+    // 旧数据完好。
+    expect(db.select('SELECT name FROM sources').first['name'], '老库源');
+    // 新表的 DDL 与真机 1.2.0 库逐字一致：sqlite_master 里存的是**去掉
+    // `IF NOT EXISTS` 后**的文本（`.schema` 输出才会把它补回来），因此这里
+    // 拿常量剥掉该子句后对拍。
+    final ddl = db
+        .select("SELECT sql FROM sqlite_master WHERE name = 'danmaku_selections'")
+        .first['sql'] as String;
+    expect(ddl, lexinemaMigrations[8].first.replaceFirst('IF NOT EXISTS ', ''));
+    expect(ddl, contains('"offset_ms" INTEGER NOT NULL DEFAULT 0'));
     db.close();
   });
 
@@ -177,8 +231,9 @@ void main() {
       contains(
           'Legacy database migration failed; starting with an empty library'),
     );
-    expect(db.userVersion, 8);
-    expect(db.tableNames, containsAll(expectedTables));
+    expect(db.userVersion, 9);
+    expect(db.tableNames,
+        containsAll([...expectedTables, expectedDanmakuTable]));
     expect(db.tableNames, isNot(contains('legacy_stuff')));
     db.close();
   });
@@ -192,7 +247,7 @@ void main() {
 
     final db = LexinemaDatabase.open(futurePath);
     expect(db.recreated, isTrue);
-    expect(db.userVersion, 8);
+    expect(db.userVersion, 9);
     db.close();
   });
 
@@ -225,7 +280,8 @@ void main() {
 
   test('DDL 常量逐字等于原版快照（防手改漂移）', () {
     // 从原版快照读出纯 SQL 文本，和 tables.dart 里的常量对拍。
-    // 1.0.0 快照覆盖 v1..v7 的全部语句；v8 是 1.1.1 的 ALTER（单独断言）。
+    // 1.0.0 快照覆盖 v1..v7 的全部语句；v8 是 1.1.1 的 ALTER、v9 是 1.2.0 的
+    // 弹幕选集表 + 索引（各自单独断言，并各自有真机快照）。
     final snapshot = File('test/fixtures/snapshots/orig/db/vidzer.sqlite.schema.sql')
         .readAsStringSync();
     final statements = snapshot
@@ -247,6 +303,19 @@ void main() {
     // v8：真机 1.1.1 升级库的唯一迁移语句（1.1.1 池里的 `addColumn` token 印证）。
     expect(lexinemaMigrations[7],
         <String>['ALTER TABLE "sources" ADD COLUMN "connections_json" TEXT NULL']);
+    // v9：真机 1.2.0 库（`PRAGMA user_version = 9`）新增的两条语句，
+    // 与本机 1.2.0 `.schema` 尾部逐字一致。
+    final snapshot120 = File(
+            'test/fixtures/snapshots/orig120/db/vidzer.sqlite.schema.sql')
+        .readAsStringSync();
+    final tail = snapshot120
+        .split(';\n')
+        .map((line) => line.trim())
+        .where((line) => line.contains('danmaku_selections'))
+        .toList();
+    expect(lexinemaMigrations[8], hasLength(2));
+    expect(tail, hasLength(2));
+    expect(lexinemaMigrations[8], tail);
 
     final cacheSnapshot =
         File('test/fixtures/snapshots/orig/db/vidzerImageCache.db.schema.sql')

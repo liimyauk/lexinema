@@ -5,11 +5,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 
 /// 图标对形探针:flutter test --update-goldens 渲染候选图标网格。
+/// Flutter SDK 里 material 字体的绝对路径。
+///
+/// `flutter test` 会把自己导出的 `FLUTTER_ROOT` 传进测试进程；缺该变量时按
+/// `Platform.resolvedExecutable`（引擎 dart）回退两级。**不写死绝对路径**：
+/// 目录搬家/换机器时路径失效，golden 会整块花成黑块（P21 本机实测）。
+String _materialFontPath(String fileName) {
+  final root = Platform.environment['FLUTTER_ROOT'];
+  final sdkRoot = (root != null && root.isNotEmpty)
+      ? root
+      : File(Platform.resolvedExecutable).parent.parent.parent.parent.parent.path;
+  return '$sdkRoot/bin/cache/artifacts/material_fonts/$fileName';
+}
+
 void main() {
   const iconFontDir =
       '/Users/liimyauk/.pub-cache/hosted/pub.dev/iconsax_plus-1.0.0/fonts';
-  const roboto =
-      '/Users/liimyauk/Documents/vidzer/sdk/flutter/bin/cache/artifacts/material_fonts/Roboto-Regular.ttf';
+  // 字体路径按 **SDK 相对**求（不写死机器上的绝对路径：目录搬过家
+  // 就找不到文件，golden 会整块花掉——P21 本机实测踩坑）。
+  final roboto = _materialFontPath('Roboto-Regular.ttf');
 
   const candidates = <String, IconData>{
       // 视频 图标候选

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../models/app_settings.dart';
+import '../models/player_subtitle_style.dart';
 import '../models/segment_skip_mode.dart';
 import '../store/secure_store.dart';
 
@@ -205,6 +206,18 @@ class SettingsStore {
   static const String keySubtitleStyle = 'settings.learning.subtitleStyle';
   static const String keyTranslationLanguage = 'settings.learning.translationLanguage';
 
+  // ---------- 播放器字幕样式（原版 1.2.0 `settings.player.subtitle*`） ----------
+  //
+  // 与学习模式的 `settings.learning.subtitleStyle` 是两套独立样式（原版串池说明
+  // 「播放器字幕的外观；和学习模式的字幕样式互不影响」）。
+
+  /// 播放器字幕字号缩放（`player_subtitle_scale_slider`，0.5–2.0）。
+  static const String keyPlayerSubtitleScale = 'settings.player.subtitleScale';
+
+  /// 播放器字幕样式（单键 JSON：颜色/背景/位置），见
+  /// `models/player_subtitle_style.dart`。
+  static const String keyPlayerSubtitleStyle = 'settings.player.subtitleStyle';
+
   static const String keyPreferredSubtitleLanguage = 'settings.subtitles.preferredLanguage';
   static const String keySearchSubtitleLanguage = 'settings.subtitles.searchLanguage';
 
@@ -273,12 +286,13 @@ class SettingsStore {
     keyDanmakuSpeed,
     keyDanmakuApis,
 
-    // 1.2.0 新增契约键（contract_120；功能面对齐在后续轮，先占键位保证
-    // 偏好键全集与原版对账完整）。
+    // 1.2.0 新增契约键（contract_120）。`settings.player.subtitleScale` 与
+    // `settings.player.subtitleStyle` 已接播放器字幕样式面板（见
+    // [keyPlayerSubtitleScale] / [keyPlayerSubtitleStyle]）。
     'settings.learning.subtitleBottomPercent',
     'settings.player.orientation',
-    'settings.player.subtitleScale',
-    'settings.player.subtitleStyle',
+    keyPlayerSubtitleScale,
+    keyPlayerSubtitleStyle,
     keyLearningEnabled,
     keyHoverLookup,
     keySentenceNavigation,
@@ -529,6 +543,32 @@ class SettingsStore {
   /// 原版「扩展 → 字幕样式 → 恢复默认」。
   Future<void> resetSubtitleStyle() =>
       setSubtitleStyleValue(SubtitleStyle.fallback);
+
+  // ---------- 播放器字幕样式（1.2.0） ----------
+
+  static const double defaultPlayerSubtitleScale = 1.0;
+
+  /// 播放器字幕字号缩放（0.5–2.0）。
+  double get playerSubtitleScale => _double(
+        keyPlayerSubtitleScale,
+        defaultPlayerSubtitleScale,
+      ).clamp(PlayerSubtitleStyle.minScale, PlayerSubtitleStyle.maxScale);
+  Future<void> setPlayerSubtitleScale(double value) => setValue(
+        keyPlayerSubtitleScale,
+        value.clamp(PlayerSubtitleStyle.minScale, PlayerSubtitleStyle.maxScale),
+      );
+
+  String get playerSubtitleStyle => _string(keyPlayerSubtitleStyle, '');
+
+  /// 播放器字幕样式（单键 JSON）。
+  PlayerSubtitleStyle get playerSubtitleStyleValue =>
+      PlayerSubtitleStyle.decode(playerSubtitleStyle);
+  Future<void> setPlayerSubtitleStyleValue(PlayerSubtitleStyle value) =>
+      setValue(keyPlayerSubtitleStyle, value.encode());
+
+  /// 播放器「字幕样式 → 恢复默认」（`player_subtitle_style_reset`）。
+  Future<void> resetPlayerSubtitleStyle() =>
+      setPlayerSubtitleStyleValue(PlayerSubtitleStyle.fallback);
 
   String get translationLanguage =>
       _string(keyTranslationLanguage, defaultTranslationLanguage);

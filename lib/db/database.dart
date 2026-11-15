@@ -30,7 +30,7 @@ typedef DbLog = void Function(String subsystem, String message, DbEvent event);
 ///
 /// 与原版的一致性口径：
 /// * 文件名、位置：`<Application Support>/lexinema.sqlite`（原版实测）。
-/// * `PRAGMA user_version = 7`（原版实测）。
+/// * `PRAGMA user_version = 9`（原版 1.2.0 实测；1.1.1 为 8）。
 /// * `journal_mode = delete`（原版实测；不是 WAL）。
 /// * `foreign_keys = ON`（原版字符串池里的 `PRAGMA foreign_keys = `）。
 /// * `.schema` 文本与语句创建顺序逐字节等于原版（见 [lexinemaMigrations]）。

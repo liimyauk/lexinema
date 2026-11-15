@@ -331,6 +331,34 @@ class AppLocalizationsEn extends AppLocalizations {
   String get bitDepth => 'Bit depth';
 
   @override
+  String get previousEpisode => 'Previous episode';
+
+  @override
+  String get nextEpisode => 'Next episode';
+
+  @override
+  String get playerSubtitleStyle => 'Subtitle style';
+
+  @override
+  String get playerSubtitleFontColor => 'Font color';
+
+  @override
+  String get playerSubtitleBackground => 'Background';
+
+  @override
+  String get playerSubtitleScale => 'Size';
+
+  @override
+  String get playerSubtitlePosition => 'Position';
+
+  @override
+  String get playerSubtitleAssOverride => 'Original subtitle style';
+
+  @override
+  String get playerSubtitleAssOverrideHint =>
+      'Use the style embedded in the subtitle file and ignore the settings above';
+
+  @override
   String get subtitleOffset => 'Subtitle offset';
 
   @override
@@ -344,6 +372,73 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get videoFillWindow => 'Video fills the window';
+
+  @override
+  String get videoFit => 'Video fit';
+
+  @override
+  String get videoFitContain => 'Fit';
+
+  @override
+  String get videoFitCover => 'Fill';
+
+  @override
+  String get videoFitStretch => 'Stretch';
+
+  @override
+  String get danmakuOffsetTitle => 'Time offset';
+
+  @override
+  String get danmakuEdit => 'Edit danmaku';
+
+  @override
+  String get danmakuDelete => 'Remove danmaku';
+
+  @override
+  String get danmakuNotConfigured => 'No danmaku API yet';
+
+  @override
+  String get danmakuApiList => 'Danmaku APIs';
+
+  @override
+  String get danmakuApiHint =>
+      'Supports APIs compatible with the dandanplay protocol';
+
+  @override
+  String get danmakuApiUrl => 'API URL';
+
+  @override
+  String get danmakuApiName => 'Name';
+
+  @override
+  String get danmakuApiTest => 'Test';
+
+  @override
+  String get danmakuApiTestOk => 'Connected';
+
+  @override
+  String get danmakuApiTestFailed => 'Connection failed: ';
+
+  @override
+  String get danmakuNoApi => 'No danmaku API configured';
+
+  @override
+  String get danmakuSearchSeason => 'Season';
+
+  @override
+  String get danmakuSearchEpisode => 'Episode';
+
+  @override
+  String get danmakuSearchAnime => 'Title';
+
+  @override
+  String get danmakuSelectFailed => 'Danmaku select failed';
+
+  @override
+  String get lockControls => 'Lock controls';
+
+  @override
+  String get unlockControls => 'Unlock controls';
 
   @override
   String get volumeBoost => 'Volume boost';

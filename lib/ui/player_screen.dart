@@ -26,12 +26,17 @@ import '../danmaku/danmaku_comment.dart';
 import '../danmaku/danmaku_file_parser.dart';
 import '../danmaku/danmaku_filter.dart';
 import '../danmaku/dandanplay_client.dart';
+import '../db/danmaku_selections_repository.dart';
 import '../playback/bif_file.dart';
 import '../playback/danmaku_session.dart';
 import '../playback/mpv_chapters.dart';
 import '../playback/mpv_configuration.dart';
 import '../playback/mpv_log_bridge.dart';
 import '../playback/playback_playlist.dart';
+import '../models/player_subtitle_style.dart';
+import '../services/settings_store.dart';
+import '../playback/episode_neighbour.dart';
+import '../playback/video_fit.dart';
 import '../playback/playback_preview.dart';
 import '../playback/playback_reporter.dart';
 import '../playback/seek_preview_source.dart';
@@ -51,6 +56,7 @@ import '../services/player_window_service.dart';
 import 'widgets/player/danmaku_layer.dart';
 import 'widgets/player/learning_subtitle_list.dart';
 import 'widgets/player/player_keyboard_shortcuts.dart';
+import 'widgets/player/playback_subtitle_style_panel.dart';
 import 'widgets/player/player_menu_panels.dart';
 import 'widgets/player/player_popover.dart';
 import 'widgets/player/word_hover_card.dart';
@@ -141,6 +147,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
   String _danmakuKey = '';
   bool _danmakuLoading = false;
   bool _danmakuFailed = false;
+
+  /// 当前媒体的弹幕选集（`danmaku_selections`；null = 还没选过）。
+  DanmakuSelection? _danmakuSelection;
+
+  /// 弹幕时间偏移（毫秒；正数 = 整体延后）。取自选集 `offset_ms`，
+  /// 面板改动即写回（原版「弹幕偏移」面板）。
+  int _danmakuOffsetMs = 0;
 
   /// 本地库条目（键 `db:<versionId>`）的进度落库（`user_data` 续播）。
   /// dispose 里也要写，因此缓存 AppState 引用。
@@ -238,6 +251,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     required String tooltip,
     required IconData icon,
     required VoidCallback onTap,
+    String? svg,
   }) {
     return IconButton(
       key: key,
@@ -246,7 +260,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-      icon: Icon(icon, size: 15, color: Colors.white),
+      icon: svg != null
+          ? _svg(svg, 15)
+          : Icon(icon, size: 15, color: Colors.white),
     );
   }
 
@@ -1458,6 +1474,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
             _hideTimer?.cancel();
             return;
           }
+          // 锁定控制（1.2.0 `player_lock`）：锁后鼠标移动不唤出任何控件，
+          // 已显示的也留在原状直到解锁（防误触）。
+          if (_controlsLocked) return;
           if (!context.read<AppState>().settings.autoHideControls) {
             // 关：任意移动显示全部控件且不自动隐藏（原版说明文案）。
             _pokeControls();
@@ -1495,7 +1514,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
               Positioned.fill(
                 child: Video(
                   controller: _controller,
-                  fit: app.playerFillWindow ? BoxFit.cover : BoxFit.contain,
+                  // 画面比例：面板三选优先；「适应」时若开着
+                  // `settings.player.adaptAspectRatio`（播放器大小自适应 =
+                  // 窗口贴合视频）仍按原版语义铺满窗口。
+                  fit: _videoFit == VideoFit.contain && app.playerFillWindow
+                      ? BoxFit.cover
+                      : _videoFit.boxFit,
                   controls: NoVideoControls,
                 ),
               ),
@@ -1532,16 +1556,29 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 ),
 
               // 学习字幕层（原文词组 + 译文行，P4 学习层接线）
+              //
+              // 1.2.0：字号/颜色/背景/位置来自播放器字幕样式
+              // （`settings.player.subtitleStyle` + `subtitleScale`，面板
+              // `player_subtitle_style_panel`）。「原始字幕样式」开着时
+              // 忽略这些设置（用字幕文件自带 ASS 样式，由 mpv 侧渲染）。
               if (_learningBar && _cues.isNotEmpty && cue != null)
                 Positioned(
                   left: 0,
                   // 字幕列表展开时让出右侧面板宽度，学习条不被遮住。
                   right: showSubtitleList ? subtitlePanelWidth + 16 : 0,
-                  bottom: _controlsVisible ? 120 : 28,
+                  // 控制层出现时上抬；「字幕位置」再把字幕按画面高度百分比抬高。
+                  bottom: (_controlsVisible ? 120 : 28) +
+                      MediaQuery.sizeOf(context).height *
+                          (app.settings.playerSubtitleStyleValue.positionPercent /
+                              100),
                   child: KeyedSubtree(
                     key: _learningBarKey,
                     child: _LearningBar(
                       cue: cue,
+                      style: _subtitleAssOverride
+                          ? null
+                          : app.settings.playerSubtitleStyleValue,
+                      scale: app.settings.playerSubtitleScale,
                       onWordTap: (w) => _onWordTap(w, cue.plainText),
                       onWordHover: _onWordHover,
                       onWordHoverExit: _onWordHoverExit,
@@ -1639,10 +1676,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 // 弹幕入口（1.2.0）：设置里「启用弹幕」关闭
                                 // 时整个按钮不渲染（原版说明文案）。
                                 if (app.settings.danmakuEnabled)
+                                  // 图标用原版资产 `assets/player/danmaku.svg`
+                                  // （1.2.0 flutter_assets 里逐字节可对照），
+                                  // 不再用 Material 的 comment_outlined 近似。
                                   _headerIcon(
                                     key: _danmakuAnchorKey,
                                     tooltip: S.danmaku,
                                     icon: Icons.comment_outlined,
+                                    svg: 'danmaku',
                                     onTap: () => _danmakuMenu(context),
                                   ),
                                 _headerIcon(
@@ -1737,6 +1778,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                       : () => _seekToSentence(nextSentence),
                                   fallbackIcon: Icons.navigate_next,
                                 ),
+                              // 上一集/下一集（1.1.1 起桌面串池已有的
+                              // `player_previous_episode` / `player_next_episode`；
+                              // 队列里存在同剧集的相邻条目时才可用）。
+                              _ctrlBtn(
+                                S.previousEpisode,
+                                'skip-previous',
+                                _previousEpisodeIndex == null
+                                    ? null
+                                    : () => _jumpEpisode(_previousEpisodeIndex!),
+                              ),
+                              _ctrlBtn(
+                                S.nextEpisode,
+                                'skip-next',
+                                _nextEpisodeIndex == null
+                                    ? null
+                                    : () => _jumpEpisode(_nextEpisodeIndex!),
+                              ),
                               const SizedBox(width: 10),
                               Text('${_fmt(_position)} / ${_fmt(_duration)}',
                                   style: const TextStyle(
@@ -2044,6 +2102,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
             Navigator.of(ctx).pop();
             unawaited(_openSubtitleOffset());
           },
+          onSubtitleStyle: () {
+            Navigator.of(ctx).pop();
+            unawaited(_openSubtitleStyle());
+          },
         ),
       ),
     );
@@ -2127,6 +2189,49 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (platform is NativePlayer) {
       await platform.setProperty('sub-delay', (offsetMs / 1000).toString());
     }
+  }
+
+  /// 字幕样式面板（原版 1.2.0 `playback_subtitle_style_panel.dart`）。
+  ///
+  /// 改动即落两个偏好键（`settings.player.subtitleStyle` 单键 JSON +
+  /// `settings.player.subtitleScale`），播放器字幕层按它渲染；「原始字幕样式」
+  /// 只改会话状态（契约无对应键）。
+  Future<void> _openSubtitleStyle() async {
+    final app = context.read<AppState>();
+    await showPlayerPopover(
+      context: context,
+      anchor: _anchorOf(_subtitleButtonKey),
+      width: PlaybackSubtitleStylePanel.panelWidth,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setPanelState) => PlaybackSubtitleStylePanel(
+          style: app.settings.playerSubtitleStyleValue,
+          scale: app.settings.playerSubtitleScale,
+          assOverride: _subtitleAssOverride,
+          onStyleChanged: (next) {
+            setPanelState(() {});
+            unawaited(
+                app.saveSetting((s) => s.setPlayerSubtitleStyleValue(next)));
+          },
+          onScaleChanged: (value) {
+            setPanelState(() {});
+            unawaited(
+                app.saveSetting((s) => s.setPlayerSubtitleScale(value)));
+          },
+          onAssOverrideChanged: (value) {
+            setPanelState(() => _subtitleAssOverride = value);
+            setState(() => _subtitleAssOverride = value);
+          },
+          onReset: () {
+            setPanelState(() {});
+            unawaited(app.saveSetting((s) => s.resetPlayerSubtitleStyle()));
+            unawaited(app.saveSetting((s) => s.setPlayerSubtitleScale(
+                SettingsStore.defaultPlayerSubtitleScale)));
+          },
+          onClose: () => Navigator.of(ctx).pop(),
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
   }
 
   /// 写 mpv `sub-delay`（秒，正数＝字幕延后）。
@@ -2459,6 +2564,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _settingsMenu(BuildContext context) async {
     final app = context.read<AppState>();
     var boostPercent = _volumeBoostPercent;
+    var fit = _videoFit;
+    var locked = _controlsLocked;
     await showPlayerPopover(
       context: context,
       anchor: _anchorOf(_settingsButtonKey),
@@ -2467,6 +2574,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
         builder: (ctx, setPanelState) => PlaybackSettingsPanel(
           mode: app.playbackMode,
           volumeBoostPercent: boostPercent,
+          videoFit: fit,
+          onSelectVideoFit: (next) {
+            setPanelState(() => fit = next);
+            setState(() => _videoFit = next);
+          },
+          controlsLocked: locked,
+          onToggleControlsLocked: () {
+            final next = !locked;
+            setPanelState(() => locked = next);
+            setState(() => _controlsLocked = next);
+            if (!next) _pokeControls();
+          },
           onTogglePictureInPicture: () {
             Navigator.of(ctx).pop();
             unawaited(_togglePictureInPicture());
@@ -2504,6 +2623,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         showColored: app.settings.danmakuShowColored,
         conversion: app.settings.danmakuConversion,
         blockRules: app.settings.danmakuBlockRules.split('\n'),
+        offsetMs: _danmakuOffsetMs,
       );
 
   /// 当前媒体的弹幕 API 基址（`settings.danmaku.apis` 第一行；空=官方源）。
@@ -2517,6 +2637,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   /// 自动匹配（原版口径：启用弹幕后随媒体自动匹配；关闭时不匹配也不显示按钮）。
+  ///
+  /// 1.2.0 起按 `danmaku_selections` 分三路（串池错误串
+  /// `Failed to read danmaku selection`）：
+  /// * 记住的是**本地文件**（`kind=local`）→ 重新解析该 XML 装载；
+  /// * 记住的是**远端选集**（`kind=episode`）→ 直接按 `episode_id` 重新拉取，
+  ///   不再匹配（原版 `Danmaku match failed` / `Danmaku fetched api=` 两条
+  ///   日志分别对应「匹配」与「按选集取」）；
+  /// * 没有选集 → 走文件名匹配（`matchMode=fileNameOnly`）。
   Future<void> _autoMatchDanmaku(AppState app, QueueItem it) async {
     if (!app.settings.danmakuEnabled) return;
     final key = it.key;
@@ -2524,21 +2652,52 @@ class _PlayerScreenState extends State<PlayerScreen> {
       return;
     }
     _danmakuKey = key;
+    // 换片：选集与偏移按 (源行, remote_key) 重新定位。
+    final rowId = _sourceRowId(app);
+    _danmakuSelection = (rowId == null || _memoryKey.isEmpty)
+        ? null
+        : app.danmakuSelectionFor(rowId, _memoryKey);
+    _danmakuOffsetMs = _danmakuSelection?.offsetMs ?? 0;
     if (mounted) {
       setState(() {
         _danmakuLoading = true;
         _danmakuFailed = false;
       });
     }
+    final remembered = _danmakuSelection;
+    final apiBase = _danmakuApiBase(app) ??
+        (remembered?.apiId?.isNotEmpty == true ? remembered!.apiId : null);
     try {
-      final client = DandanplayClient(apiBase: _danmakuApiBase(app));
+      if (remembered != null && remembered.kind == DanmakuSelectionKind.local) {
+        await _loadDanmakuFromLocalSelection(remembered);
+        return;
+      }
+      final client = DandanplayClient(apiBase: apiBase);
+      if (remembered != null &&
+          remembered.kind == DanmakuSelectionKind.episode &&
+          remembered.episodeId != null) {
+        final comments = await client.comments(
+          remembered.episodeId!,
+          chConvert: _danmakuSettings(app).conversion ? 1 : 0,
+        );
+        if (!mounted) return;
+        AppLog.i(DandanplayClient.subsystem,
+            'Danmaku fetched api=${client.apiBase} episode=${remembered.episodeId}');
+        setState(() {
+          _danmakuComments = comments;
+          _danmakuLoading = false;
+          _danmakuFailed = false;
+        });
+        return;
+      }
       final matches = await client.match(it.title);
       if (matches.isEmpty) {
         if (mounted) setState(() => _danmakuLoading = false);
         return;
       }
-      await _loadDanmakuComments(
-          client, matches.first, it.title);
+      AppLog.i(DandanplayClient.subsystem,
+          'Danmaku match api=${client.apiBase} matches=${matches.length}');
+      await _loadDanmakuComments(client, matches.first, it.title, it: it);
     } catch (_) {
       // 网络失败不打断播放；面板给「弹幕加载失败」+ 重试。
       AppLog.w(DandanplayClient.subsystem, 'Failed to load danmaku');
@@ -2551,15 +2710,88 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
+  /// 按记住的本地 XML 选集重新装载（文件被删/改坏 → 契约两条错误串）。
+  Future<void> _loadDanmakuFromLocalSelection(DanmakuSelection sel) async {
+    final path = sel.localPath;
+    final file = (path == null || path.isEmpty) ? null : File(path);
+    if (file == null || !await file.exists()) {
+      AppLog.w('lexinema.danmaku', 'Failed to read danmaku selection');
+      if (mounted) {
+        setState(() {
+          _danmakuLoading = false;
+          _danmakuFailed = true;
+        });
+      }
+      return;
+    }
+    try {
+      final comments = _parseDanmakuBytes(await file.readAsBytes());
+      if (!mounted) return;
+      setState(() {
+        _danmakuComments = comments;
+        _danmakuLoading = false;
+        _danmakuFailed = false;
+      });
+    } on DanmakuFileParseException {
+      AppLog.w('lexinema.danmaku', 'Failed to read danmaku selection');
+      if (mounted) {
+        setState(() {
+          _danmakuLoading = false;
+          _danmakuFailed = true;
+        });
+      }
+    }
+  }
+
+  /// 解析 XML 弹幕字节（UTF-8 优先，非法序列退 latin1 —— 与字幕解码同口径）。
+  static List<DanmakuComment> _parseDanmakuBytes(List<int> bytes) {
+    String text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException {
+      text = latin1.decode(bytes, allowInvalid: true);
+    }
+    return DanmakuFileParser().parse(text);
+  }
+
+  /// 记住当前媒体的弹幕选集（`danmaku_selections`，幂等覆盖）。
+  void _rememberDanmakuSelection(
+    AppState app, {
+    required DanmakuSelectionKind kind,
+    required String title,
+    String? apiId,
+    int? episodeId,
+    String? localPath,
+  }) {
+    final rowId = _sourceRowId(app);
+    if (rowId == null || _memoryKey.isEmpty) return;
+    final selection = DanmakuSelection(
+      sourceId: rowId,
+      remoteKey: _memoryKey,
+      kind: kind,
+      title: title,
+      apiId: apiId,
+      episodeId: episodeId,
+      localPath: localPath,
+      offsetMs: _danmakuOffsetMs,
+    );
+    app.saveDanmakuSelection(selection);
+    _danmakuSelection = selection;
+  }
+
   /// 拉取并装载某集弹幕。
+  ///
+  /// 简繁转换走两条路，结果一致：请求侧把开关带给 dandanplay 的 `chConvert`
+  /// （0 原始 / 1 简体），渲染侧 `DanmakuSession` 再用本地字符表兜一次
+  /// （自建/镜像源可能忽略 `chConvert`）。[it] 非空时顺带落 `danmaku_selections`
+  /// 选集，下次开片直接按选集取。
   Future<void> _loadDanmakuComments(
     DandanplayClient client,
     DanmakuMatch match,
-    String title,
-  ) async {
+    String title, {
+    QueueItem? it,
+  }) async {
     final app = context.read<AppState>();
-    // 简繁转换走 dandanplay 的 chConvert（0 原始 / 1 简体 / 2 繁体；
-    // 方向未取证 D5，开=1）。
     final settings = _danmakuSettings(app);
     final comments = await client.comments(
       match.episodeId,
@@ -2571,6 +2803,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _danmakuLoading = false;
       _danmakuFailed = false;
     });
+    _rememberDanmakuSelection(
+      app,
+      kind: DanmakuSelectionKind.episode,
+      title: match.label.isEmpty ? title : match.label,
+      apiId: client.apiBase,
+      episodeId: match.episodeId,
+    );
   }
 
   /// 弹幕面板（信息栏 💬 下方弹出，形态同播放详情）。
@@ -2601,8 +2840,116 @@ class _PlayerScreenState extends State<PlayerScreen> {
           Navigator.of(ctx).pop();
           unawaited(_danmakuImport(context));
         },
+        offsetLabel: _danmakuComments.isEmpty ? null : _danmakuOffsetLabel(),
+        onOffset: _danmakuComments.isEmpty
+            ? null
+            : () {
+                Navigator.of(ctx).pop();
+                unawaited(_openDanmakuOffset());
+              },
+        onDelete: _danmakuSelection == null
+            ? null
+            : () {
+                Navigator.of(ctx).pop();
+                _deleteDanmakuSelection(app);
+              },
       ),
     );
+  }
+
+  /// 弹幕偏移的显示文本（`+0.5s` / `-1.2s`，与原版偏移面板同口径）。
+  String _danmakuOffsetLabel() {
+    final seconds = _danmakuOffsetMs / 1000;
+    final sign = seconds > 0 ? '+' : '';
+    return '$sign${seconds.toStringAsFixed(1)}s';
+  }
+
+  /// 弹幕偏移面板（原版 `player_danmaku_offset_panel`）：±0.1s 步进 + 直接输入，
+  /// 落 `danmaku_selections.offset_ms`（失败落 `Failed to save danmaku offset`）。
+  Future<void> _openDanmakuOffset() async {
+    var offsetMs = _danmakuOffsetMs;
+    final controller = TextEditingController(
+        text: (offsetMs / 1000).toStringAsFixed(1));
+    void apply(int next, StateSetter setPanelState) {
+      offsetMs = next.clamp(-60000, 60000);
+      controller.text = (offsetMs / 1000).toStringAsFixed(1);
+      setPanelState(() {});
+      _applyDanmakuOffset(offsetMs);
+    }
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        key: const ValueKey('player_danmaku_offset_panel'),
+        backgroundColor: LexinemaColors.overlayCard,
+        title: Text(S.danmakuOffsetTitle,
+            style: const TextStyle(fontSize: 15, color: Colors.white)),
+        content: StatefulBuilder(
+          builder: (ctx, setPanelState) => Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.remove, color: Colors.white),
+                onPressed: () => apply(offsetMs - 100, setPanelState),
+              ),
+              SizedBox(
+                width: 76,
+                child: TextField(
+                  controller: controller,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(isDense: true),
+                  onSubmitted: (v) {
+                    final parsed = double.tryParse(v.trim());
+                    if (parsed == null) return;
+                    apply((parsed * 1000).round(), setPanelState);
+                  },
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.add, color: Colors.white),
+                onPressed: () => apply(offsetMs + 100, setPanelState),
+              ),
+              TextButton(
+                onPressed: () => apply(0, setPanelState),
+                child: Text(S.resetDefaults,
+                    style: const TextStyle(color: LexinemaColors.overlayAccent)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    controller.dispose();
+  }
+
+  /// 写弹幕偏移：只改渲染快照（`DanmakuSession` 的整体平移）+ 落选集行。
+  void _applyDanmakuOffset(int milliseconds) {
+    if (!mounted) return;
+    setState(() => _danmakuOffsetMs = milliseconds);
+    final app = _app;
+    final rowId = app == null ? null : _sourceRowId(app);
+    if (app == null || rowId == null || _memoryKey.isEmpty) return;
+    app.saveDanmakuOffset(rowId, _memoryKey, milliseconds);
+    final current = _danmakuSelection;
+    if (current != null) {
+      _danmakuSelection = current.copyWith(offsetMs: milliseconds);
+    }
+  }
+
+  /// 删除当前弹幕选集（列表清空 + 落库删除；下次开片重新匹配）。
+  void _deleteDanmakuSelection(AppState app) {
+    final rowId = _sourceRowId(app);
+    if (rowId != null && _memoryKey.isNotEmpty) {
+      app.removeDanmakuSelection(rowId, _memoryKey);
+    }
+    setState(() {
+      _danmakuSelection = null;
+      _danmakuComments = const [];
+      _danmakuOffsetMs = 0;
+      _danmakuFailed = false;
+      _danmakuKey = '';
+    });
   }
 
   String _danmakuStatusText(AppState app) {
@@ -2619,7 +2966,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         app.queueIndex >= 0 && app.queueIndex < app.queue.length
             ? app.queue[app.queueIndex]
             : null;
-    final result = await showDialog<List<DanmakuComment>>(
+    final picked = await showDialog<_DanmakuPick>(
       context: context,
       builder: (ctx) => _DanmakuSearchDialog(
         apiBase: _danmakuApiBase(app),
@@ -2627,16 +2974,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
         chConvert: _danmakuSettings(app).conversion ? 1 : 0,
       ),
     );
-    if (result == null || !mounted) return;
+    if (picked == null || !mounted) return;
     setState(() {
-      _danmakuComments = result;
+      _danmakuComments = picked.comments;
       _danmakuLoading = false;
       _danmakuFailed = false;
     });
+    _rememberDanmakuSelection(
+      app,
+      kind: DanmakuSelectionKind.episode,
+      title: picked.match.label.isEmpty
+          ? (current?.title ?? '')
+          : picked.match.label,
+      apiId: picked.apiBase,
+      episodeId: picked.match.episodeId,
+    );
   }
 
   /// 添加弹幕（导入本地 XML 文件；解析失败落契约文案）。
   Future<void> _danmakuImport(BuildContext context) async {
+    final app = context.read<AppState>();
     const typeGroup = XTypeGroup(label: 'danmaku', extensions: ['xml']);
     final file = await openFile(acceptedTypeGroups: [typeGroup]);
     if (file == null) {
@@ -2644,13 +3001,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
       return;
     }
     try {
-      final comments = DanmakuFileParser().parse(await file.readAsString());
+      final comments = _parseDanmakuBytes(await file.readAsBytes());
       if (!mounted) return;
       setState(() {
         _danmakuComments = comments;
         _danmakuLoading = false;
         _danmakuFailed = false;
       });
+      _rememberDanmakuSelection(
+        app,
+        kind: DanmakuSelectionKind.local,
+        title: file.name,
+        localPath: file.path,
+      );
     } on DanmakuFileParseException {
       AppLog.w(DanmakuFileParser.subsystem, 'Failed to import a danmaku file');
       if (context.mounted) {
@@ -2815,6 +3178,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 音量增强百分比（0 = 不增强）。会话内状态：契约里没有对应偏好键
   /// （`contract_111/pref_keys.txt` 无 boost 键，原版面板右侧 `+0%` 重启后复位）。
   int _volumeBoostPercent = 0;
+
+  /// 字幕「原始字幕样式」开关（1.2.0 `player_subtitle_ass_override`）：
+  /// 契约里没有对应偏好键（`pref_keys.txt` 无 assOverride），随播放器会话。
+  bool _subtitleAssOverride = false;
+
+  /// 画面比例（1.2.0 `playback/video_fit.dart`；原版无偏好键，随播放器会话，
+  /// 与 `settings.player.adaptAspectRatio`（窗口跟随视频）互不影响）。
+  VideoFit _videoFit = VideoFit.contain;
+
+  /// 控制层锁定（1.2.0 `player_lock`）：锁后鼠标移动到边缘不再唤出控件与
+  /// 信息栏，只有再次点齿轮面板解锁才恢复。原版是移动端手势锁的桌面同位实现，
+  /// 桌面语义为「防误触显隐」（D5：桌面触发路径未取证）。
+  bool _controlsLocked = false;
 
   /// 应用音量增强：`0%` 回到偏好音量，`100%` 为两倍（`_normalVolumeForBoost`）。
   void _applyVolumeBoost(int percent) {
@@ -3046,6 +3422,27 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  /// 队列里同剧集的上一集下标（判定逻辑见 [episodeNeighbourIndex]）。
+  int? get _previousEpisodeIndex {
+    final app = _app;
+    if (app == null) return null;
+    return previousEpisodeIndex(app.queue, app.queueIndex);
+  }
+
+  /// 队列里同剧集的下一集下标。
+  int? get _nextEpisodeIndex {
+    final app = _app;
+    if (app == null) return null;
+    return nextEpisodeIndex(app.queue, app.queueIndex);
+  }
+
+  /// 跳到队列里的某集（复用 `jumpTo`：bump playToken → 播放器重开该条）。
+  void _jumpEpisode(int index) {
+    final app = _app;
+    if (app == null) return;
+    app.jumpTo(index);
+  }
+
   static String _fmt(Duration d) {
     final h = d.inHours;
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
@@ -3198,9 +3595,18 @@ class _LearningBar extends StatelessWidget {
     this.onSpeakSentence,
     this.onSpeakTranslation,
     this.translate,
+    this.style,
+    this.scale = 1.0,
   });
 
   final SubtitleCue cue;
+
+  /// 播放器字幕样式（1.2.0 `settings.player.subtitleStyle`）；null = 使用字幕
+  /// 文件自带样式（「原始字幕样式」开着），此时只按默认外观画。
+  final PlayerSubtitleStyle? style;
+
+  /// 字号缩放（1.2.0 `settings.player.subtitleScale`）。
+  final double scale;
   final void Function(String word) onWordTap;
 
   /// 鼠标进入单词（携带全局坐标）；[onWordHoverExit] 离开时回调。
@@ -3219,11 +3625,21 @@ class _LearningBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final words =
         cue.plainText.split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
+    final effective = style;
+    // 原版字幕样式生效范围：字体颜色、背景色 + 不透明度、字号缩放。
+    final rawFontSize = effective == null ? 20.0 : 20.0 * scale;
+    final fontColor = effective == null
+        ? Colors.white
+        : Color(effective.fontColor);
+    final background = effective == null
+        ? Colors.black54
+        : Color(effective.backgroundColor)
+            .withValues(alpha: effective.backgroundOpacity.clamp(0.0, 1.0));
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 40),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
-        color: Colors.black54,
+        color: background,
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -3251,9 +3667,9 @@ class _LearningBar extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 2, vertical: 1),
                             child: Text(w,
-                                style: const TextStyle(
-                                    fontSize: 20,
-                                    color: Colors.white,
+                                style: TextStyle(
+                                    fontSize: rawFontSize,
+                                    color: fontColor,
                                     height: 1.3)),
                           ),
                         ),
@@ -3526,6 +3942,9 @@ class _DanmakuPanel extends StatelessWidget {
     required this.onAdd,
     this.statusFailed = false,
     this.onRetry,
+    this.offsetLabel,
+    this.onOffset,
+    this.onDelete,
   });
 
   final String status;
@@ -3533,6 +3952,15 @@ class _DanmakuPanel extends StatelessWidget {
   final VoidCallback? onRetry;
   final VoidCallback onSearch;
   final VoidCallback onAdd;
+
+  /// 当前偏移的显示文本（`+0.5s` / `-1.2s`）；null = 没有可偏移的弹幕。
+  final String? offsetLabel;
+
+  /// 打开「时间偏移」面板（原版 `player_danmaku_offset_panel`）。
+  final VoidCallback? onOffset;
+
+  /// 删除当前选集（原版「删除弹幕」）。
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -3580,10 +4008,42 @@ class _DanmakuPanel extends StatelessWidget {
           title: S.danmakuAdd,
           onTap: onAdd,
         ),
+        if (onOffset != null)
+          PlayerPopoverRow(
+            key: const ValueKey('player_danmaku_offset'),
+            icon: Icons.timer_outlined,
+            title: S.danmakuOffsetTitle,
+            trailing: Text(
+              offsetLabel ?? '0.0s',
+              style: TextStyle(
+                  fontSize: 12.5, color: LexinemaColors.overlayTextSecondary),
+            ),
+            onTap: onOffset,
+          ),
+        if (onDelete != null)
+          PlayerPopoverRow(
+            icon: Icons.delete_outline,
+            title: S.danmakuDelete,
+            onTap: onDelete,
+          ),
         const SizedBox(height: 10),
       ],
     );
   }
+}
+
+/// 搜索弹幕的结果：选中的匹配项 + 已拉到的弹幕 + 实际使用的 API 基址
+/// （落 `danmaku_selections.api_id`，下次开片直接按选集取）。
+class _DanmakuPick {
+  const _DanmakuPick({
+    required this.match,
+    required this.comments,
+    required this.apiBase,
+  });
+
+  final DanmakuMatch match;
+  final List<DanmakuComment> comments;
+  final String apiBase;
 }
 
 /// 搜索弹幕对话框：关键词 → dandanplay 文件名匹配 → 选集装载。
@@ -3648,11 +4108,16 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
   Future<void> _pick(DanmakuMatch match) async {
     if (_busy) return;
     setState(() => _busy = true);
+    final client = DandanplayClient(apiBase: widget.apiBase);
     try {
-      final comments = await DandanplayClient(apiBase: widget.apiBase)
-          .comments(match.episodeId, chConvert: widget.chConvert);
+      final comments = await client.comments(match.episodeId,
+          chConvert: widget.chConvert);
       if (!mounted) return;
-      Navigator.of(context).pop(comments);
+      Navigator.of(context).pop(_DanmakuPick(
+        match: match,
+        comments: comments,
+        apiBase: client.apiBase,
+      ));
     } catch (_) {
       if (!mounted) return;
       setState(() {

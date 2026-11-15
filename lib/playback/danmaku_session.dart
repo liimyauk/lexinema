@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../danmaku/chinese_converter.dart';
 import '../danmaku/danmaku_comment.dart';
 import '../danmaku/danmaku_filter.dart';
 
@@ -9,10 +10,41 @@ import '../danmaku/danmaku_filter.dart';
 /// * 滚动弹幕：从右缘进场、匀速滚出（寿命 = 8s / 速度倍率）；
 /// * 顶部/底部弹幕：居中固定显示 5s；固定（精确）弹幕按顶部处理；
 /// * 轨道分配：同一竖带里上一条**完全进入画面**后才放下一条（防叠字）；
-/// * 显示区域/字号/不透明度/类型过滤全部来自 [DanmakuSettings] 快照。
+/// * 显示区域/字号/不透明度/类型过滤全部来自 [DanmakuSettings] 快照；
+/// * 简繁转换：设置开时用本地字符表转换（原版 `chinese_converter.dart`
+///   的裁剪表口径），不再依赖服务端 `chConvert`。
 class DanmakuSession {
   DanmakuSession({required this.settings, required List<DanmakuComment> comments})
-      : _filtered = DanmakuFilter(settings).apply(comments);
+      : _filtered = DanmakuFilter(settings).apply(
+          _prepare(comments, settings),
+        );
+
+  /// 按设置做简繁转换 + 时间偏移（两者都为默认值时原样返回，不复制列表）。
+  ///
+  /// 偏移为**弹幕整体平移**（正数 = 弹幕延后出现），等价于原版「弹幕偏移」
+  /// 面板对 `danmaku_selections.offset_ms` 的语义；负偏移把开头的弹幕挤到
+  /// 0 之前，直接丢掉（《0 的弹幕永远不会进场）。
+  static List<DanmakuComment> _prepare(
+      List<DanmakuComment> comments, DanmakuSettings settings) {
+    final needsConversion = settings.conversion;
+    final offset = settings.offsetMs;
+    if ((!needsConversion && offset == 0) || comments.isEmpty) return comments;
+    final direction = DanmakuConversion.fromEnabled(needsConversion);
+    final out = <DanmakuComment>[];
+    for (final c in comments) {
+      final shiftedMs = c.time.inMilliseconds + offset;
+      if (shiftedMs < 0) continue;
+      final text =
+          needsConversion ? ChineseConverter.convert(c.text, direction) : c.text;
+      out.add(DanmakuComment(
+        time: Duration(milliseconds: shiftedMs),
+        mode: c.mode,
+        color: c.color,
+        text: text,
+      ));
+    }
+    return out;
+  }
 
   final DanmakuSettings settings;
 

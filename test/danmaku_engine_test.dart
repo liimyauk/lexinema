@@ -56,6 +56,63 @@ void main() {
     });
   });
 
+  group('时间偏移与简繁转换（danmaku_selections.offset_ms / conversion）', () {
+    test('offsetMs 正值整体延后：所有条目的时间同步平移', () {
+      final session = DanmakuSession(
+        settings: const DanmakuSettings(offsetMs: 500),
+        comments: [c(1000, 1), c(2000, 4)],
+      );
+      final times = session
+          .commentsIn(0, 99999)
+          .map((x) => x.time.inMilliseconds)
+          .toList();
+      expect(times, [1500, 2500]);
+      expect(session.count, 2);
+    });
+
+    test('offsetMs 负值整体提前；平移后落到 0 之前的条目被丢弃', () {
+      final session = DanmakuSession(
+        settings: const DanmakuSettings(offsetMs: -1200),
+        comments: [c(1000, 1), c(2000, 1), c(3000, 1)],
+      );
+      // 1000-1200 = -200 丢弃；其余前移 1200ms。
+      expect(session.count, 2);
+      expect(session.commentsIn(0, 99999).map((x) => x.time.inMilliseconds),
+          [800, 1800]);
+    });
+
+    test('conversion 开启后弹幕文本转成简体，关闭时原样', () {
+      final comments = [c(1000, 1, text: '這個彈幕很長')];
+      final on = DanmakuSession(
+          settings: const DanmakuSettings(conversion: true),
+          comments: comments);
+      expect(on.commentsIn(0, 99999).first.text, '这个弹幕很长');
+      final off = DanmakuSession(
+          settings: const DanmakuSettings(conversion: false),
+          comments: comments);
+      expect(off.commentsIn(0, 99999).first.text, '這個彈幕很長');
+    });
+
+    test('偏移与转换同时生效', () {
+      final session = DanmakuSession(
+        settings: const DanmakuSettings(conversion: true, offsetMs: 300),
+        comments: [c(1000, 1, text: '彈幕')],
+      );
+      final first = session.commentsIn(0, 99999).first;
+      expect(first.text, '弹幕');
+      expect(first.time.inMilliseconds, 1300);
+    });
+
+    test('复制设置时只换一个字段，其余保持', () {
+      const base = DanmakuSettings(fontSize: 30, blockRules: ['广告']);
+      final next = base.copyWith(offsetMs: -800);
+      expect(next.offsetMs, -800);
+      expect(next.fontSize, 30);
+      expect(next.blockRules, ['广告']);
+      expect(base.offsetMs, 0);
+    });
+  });
+
   group('轨道分配', () {
     test('滚动弹幕：占用未满 55% 寿命的轨道可复用', () {
       const settings = DanmakuSettings();

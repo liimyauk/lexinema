@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/app_strings.dart';
 import '../../../models/app_settings.dart';
+import '../../../playback/video_fit.dart';
 import '../../../theme/lexinema_colors.dart';
 import 'player_popover.dart';
 
@@ -25,6 +26,22 @@ import 'player_popover.dart';
 /// [播放] 播放模式
 ///        [顺序播放] [单个播放] [单个循环] [列表循环]   （四方块图标 + 文字）
 /// ```
+///
+/// 1.2.0 新增（AOT 键证据 `player_settings_video_fit` + 逐项
+/// `player_settings_fit_<wire>`，两者都**只在桌面串池**出现；文案取自 1.2.0
+/// 串池「画面比例 / 适应 / 填满 / 拉伸」）：
+///
+/// ```
+/// [比例] 画面比例      [适应] [填满] [拉伸]
+/// ```
+/// 画面比例插在「音量增强」之后、「章节」之前（插入位置属 D5：按「显示类在上、
+/// 控制类在下」的分组推断；三片自身文案与顺序有串池证据）。
+///
+/// **锁定控制不在桌面面板里**：`player_lock` 在 1.2.0 串池里只以
+/// `mobile_player_lock` 形式出现（`player_lock` 独立串 0 次 / `mobile_` 前缀 1 次，
+/// 同一份池校准过去重口径），`player_osd` / `player_orientation` 同理 → 那是
+/// 移动端手势锁。桌面这行仍以可选参数保留，但**默认不传**（下面 `_lockRow` 的
+/// 说明），避免把移动端控件硬塞进桌面面板。
 class PlaybackSettingsPanel extends StatelessWidget {
   const PlaybackSettingsPanel({
     super.key,
@@ -34,6 +51,10 @@ class PlaybackSettingsPanel extends StatelessWidget {
     required this.onVolumeBoostChanged,
     required this.onOpenChapters,
     required this.onSelectMode,
+    this.videoFit = VideoFit.contain,
+    this.onSelectVideoFit,
+    this.controlsLocked = false,
+    this.onToggleControlsLocked,
   });
 
   /// 当前播放模式（决定四个方块哪个高亮）。
@@ -46,6 +67,31 @@ class PlaybackSettingsPanel extends StatelessWidget {
   final ValueChanged<int> onVolumeBoostChanged;
   final VoidCallback onOpenChapters;
   final ValueChanged<PlaybackMode> onSelectMode;
+
+  /// 当前画面比例（1.2.0 `VideoFit`；不落偏好键，随播放器会话）。
+  final VideoFit videoFit;
+
+  /// 选画面比例；null = 该行不显示（老调用点/测试构造仍按四行面板）。
+  final ValueChanged<VideoFit>? onSelectVideoFit;
+
+  /// 控制层是否锁定（1.2.0 `player_lock`：锁定后鼠标移动不再唤出控件）。
+  final bool controlsLocked;
+
+  /// 切换锁定；null = 该行不显示。
+  final VoidCallback? onToggleControlsLocked;
+
+  /// 画面比例三片的显示顺序与文案（原版「适应 / 填满 / 拉伸」）。
+  static const List<VideoFit> fitOrder = <VideoFit>[
+    VideoFit.contain,
+    VideoFit.cover,
+    VideoFit.stretch,
+  ];
+
+  static String fitLabel(VideoFit fit) => switch (fit) {
+        VideoFit.contain => S.videoFitContain,
+        VideoFit.cover => S.videoFitCover,
+        VideoFit.stretch => S.videoFitStretch,
+      };
 
   /// 四个模式方块（原版顺序：顺序播放 / 单个播放 / 单个循环 / 列表循环）。
   static const List<PlaybackMode> modeOrder = <PlaybackMode>[
@@ -118,6 +164,27 @@ class PlaybackSettingsPanel extends StatelessWidget {
             ),
           ),
         ),
+        if (onSelectVideoFit != null) ...[
+          PlayerPopoverRow(
+            icon: Icons.aspect_ratio,
+            title: S.videoFit,
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 2, 12, 8),
+            child: Row(
+              children: [
+                for (final fit in fitOrder)
+                  Expanded(
+                    child: _FitChip(
+                      fit: fit,
+                      selected: fit == videoFit,
+                      onTap: () => onSelectVideoFit!(fit),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         PlayerPopoverRow(
           icon: Icons.bookmark_border,
           title: S.chapters,
@@ -145,7 +212,60 @@ class PlaybackSettingsPanel extends StatelessWidget {
             ],
           ),
         ),
+        if (onToggleControlsLocked != null) ...[
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 10),
+            child: PlayerPopoverDivider(),
+          ),
+          PlayerPopoverRow(
+            icon: controlsLocked ? Icons.lock : Icons.lock_open,
+            title: controlsLocked ? S.unlockControls : S.lockControls,
+            selected: controlsLocked,
+            onTap: onToggleControlsLocked,
+          ),
+          const SizedBox(height: 6),
+        ],
       ],
+    );
+  }
+}
+
+/// 画面比例三片（原版 `player_settings_fit_<wire>` 的三个可点片；形态同
+/// 播放模式方块：选中片底色 `#3E4040` + 强调蓝文字）。
+class _FitChip extends StatelessWidget {
+  const _FitChip({
+    required this.fit,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final VideoFit fit;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = selected
+        ? LexinemaColors.overlayAccent
+        : LexinemaColors.overlayTextSecondary;
+    return InkWell(
+      key: ValueKey<String>('player_settings_fit_${fit.wire}'),
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        margin: const EdgeInsets.symmetric(horizontal: 2),
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        decoration: BoxDecoration(
+          color: selected ? LexinemaColors.overlayChip : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Center(
+          child: Text(
+            PlaybackSettingsPanel.fitLabel(fit),
+            style: TextStyle(fontSize: 12, color: color),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -289,6 +409,7 @@ class PlaybackSubtitleMenu extends StatelessWidget {
     required this.onToggleMore,
     required this.onAddLocal,
     required this.onSubtitleOffset,
+    this.onSubtitleStyle,
   });
 
   /// 字幕轨标签（下标即轨序号）。
@@ -303,6 +424,10 @@ class PlaybackSubtitleMenu extends StatelessWidget {
   final VoidCallback onToggleMore;
   final VoidCallback onAddLocal;
   final VoidCallback onSubtitleOffset;
+
+  /// 打开「字幕样式」面板（原版 `player_subtitle_style_panel`，1.2.0 桌面新增；
+  /// null 时不渲染这一行）。
+  final VoidCallback? onSubtitleStyle;
 
   /// 面板宽度：原版 2x 截图实测 166.5pt（够放 `lexinema_sample.srt` 这类文件名）。
   static const double panelWidth = 167;
@@ -373,6 +498,16 @@ class PlaybackSubtitleMenu extends StatelessWidget {
             height: 32,
             onTap: onSubtitleOffset,
           ),
+          // 1.2.0 桌面新增：字幕样式（字体颜色/背景/字号/位置/ASS 覆盖）。
+          if (onSubtitleStyle != null)
+            PlayerPopoverRow(
+              key: const ValueKey('player_subtitle_style_entry'),
+              title: S.playerSubtitleStyle,
+              reserveIconGutter: true,
+              fontSize: 12.5,
+              height: 32,
+              onTap: onSubtitleStyle,
+            ),
         ],
         const SizedBox(height: 10),
       ],

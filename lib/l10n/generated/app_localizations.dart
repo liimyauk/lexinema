@@ -728,6 +728,60 @@ abstract class AppLocalizations {
   /// **'位深'**
   String get bitDepth;
 
+  /// No description provided for @previousEpisode.
+  ///
+  /// In zh, this message translates to:
+  /// **'上一集'**
+  String get previousEpisode;
+
+  /// No description provided for @nextEpisode.
+  ///
+  /// In zh, this message translates to:
+  /// **'下一集'**
+  String get nextEpisode;
+
+  /// No description provided for @playerSubtitleStyle.
+  ///
+  /// In zh, this message translates to:
+  /// **'字幕样式'**
+  String get playerSubtitleStyle;
+
+  /// No description provided for @playerSubtitleFontColor.
+  ///
+  /// In zh, this message translates to:
+  /// **'字体颜色'**
+  String get playerSubtitleFontColor;
+
+  /// No description provided for @playerSubtitleBackground.
+  ///
+  /// In zh, this message translates to:
+  /// **'背景颜色'**
+  String get playerSubtitleBackground;
+
+  /// No description provided for @playerSubtitleScale.
+  ///
+  /// In zh, this message translates to:
+  /// **'字号'**
+  String get playerSubtitleScale;
+
+  /// No description provided for @playerSubtitlePosition.
+  ///
+  /// In zh, this message translates to:
+  /// **'字幕位置'**
+  String get playerSubtitlePosition;
+
+  /// No description provided for @playerSubtitleAssOverride.
+  ///
+  /// In zh, this message translates to:
+  /// **'原始字幕样式'**
+  String get playerSubtitleAssOverride;
+
+  /// No description provided for @playerSubtitleAssOverrideHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'使用字幕文件自带的样式，忽略上面的设置'**
+  String get playerSubtitleAssOverrideHint;
+
   /// No description provided for @subtitleOffset.
   ///
   /// In zh, this message translates to:
@@ -757,6 +811,138 @@ abstract class AppLocalizations {
   /// In zh, this message translates to:
   /// **'视频完全铺满窗口'**
   String get videoFillWindow;
+
+  /// No description provided for @videoFit.
+  ///
+  /// In zh, this message translates to:
+  /// **'画面比例'**
+  String get videoFit;
+
+  /// No description provided for @videoFitContain.
+  ///
+  /// In zh, this message translates to:
+  /// **'适应'**
+  String get videoFitContain;
+
+  /// No description provided for @videoFitCover.
+  ///
+  /// In zh, this message translates to:
+  /// **'填满'**
+  String get videoFitCover;
+
+  /// No description provided for @videoFitStretch.
+  ///
+  /// In zh, this message translates to:
+  /// **'拉伸'**
+  String get videoFitStretch;
+
+  /// No description provided for @danmakuOffsetTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'时间偏移'**
+  String get danmakuOffsetTitle;
+
+  /// No description provided for @danmakuEdit.
+  ///
+  /// In zh, this message translates to:
+  /// **'编辑弹幕'**
+  String get danmakuEdit;
+
+  /// No description provided for @danmakuDelete.
+  ///
+  /// In zh, this message translates to:
+  /// **'删除弹幕'**
+  String get danmakuDelete;
+
+  /// No description provided for @danmakuNotConfigured.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有配置弹幕'**
+  String get danmakuNotConfigured;
+
+  /// No description provided for @danmakuApiList.
+  ///
+  /// In zh, this message translates to:
+  /// **'弹幕接口'**
+  String get danmakuApiList;
+
+  /// No description provided for @danmakuApiHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'支持兼容弹弹Play协议的API'**
+  String get danmakuApiHint;
+
+  /// No description provided for @danmakuApiUrl.
+  ///
+  /// In zh, this message translates to:
+  /// **'接口地址'**
+  String get danmakuApiUrl;
+
+  /// No description provided for @danmakuApiName.
+  ///
+  /// In zh, this message translates to:
+  /// **'名称'**
+  String get danmakuApiName;
+
+  /// No description provided for @danmakuApiTest.
+  ///
+  /// In zh, this message translates to:
+  /// **'测试连接'**
+  String get danmakuApiTest;
+
+  /// No description provided for @danmakuApiTestOk.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接成功'**
+  String get danmakuApiTestOk;
+
+  /// No description provided for @danmakuApiTestFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'连接失败：'**
+  String get danmakuApiTestFailed;
+
+  /// No description provided for @danmakuNoApi.
+  ///
+  /// In zh, this message translates to:
+  /// **'还没有弹幕接口'**
+  String get danmakuNoApi;
+
+  /// No description provided for @danmakuSearchSeason.
+  ///
+  /// In zh, this message translates to:
+  /// **'季'**
+  String get danmakuSearchSeason;
+
+  /// No description provided for @danmakuSearchEpisode.
+  ///
+  /// In zh, this message translates to:
+  /// **'集'**
+  String get danmakuSearchEpisode;
+
+  /// No description provided for @danmakuSearchAnime.
+  ///
+  /// In zh, this message translates to:
+  /// **'作品'**
+  String get danmakuSearchAnime;
+
+  /// No description provided for @danmakuSelectFailed.
+  ///
+  /// In zh, this message translates to:
+  /// **'弹幕选择失败'**
+  String get danmakuSelectFailed;
+
+  /// No description provided for @lockControls.
+  ///
+  /// In zh, this message translates to:
+  /// **'锁定控制'**
+  String get lockControls;
+
+  /// No description provided for @unlockControls.
+  ///
+  /// In zh, this message translates to:
+  /// **'解除锁定'**
+  String get unlockControls;
 
   /// No description provided for @volumeBoost.
   ///

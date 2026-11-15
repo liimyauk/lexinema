@@ -861,4 +861,70 @@ class S {
 
   static String get danmakuBlockRulesHint => _l.danmakuBlockRulesHint;
 
+  // ---------- 1.2.0 播放器面补充（画面比例 / 弹幕偏移与接口 / 锁定控制） ----------
+
+  static String get videoFit => _l.videoFit;
+
+  static String get videoFitContain => _l.videoFitContain;
+
+  static String get videoFitCover => _l.videoFitCover;
+
+  static String get videoFitStretch => _l.videoFitStretch;
+
+  static String get danmakuOffsetTitle => _l.danmakuOffsetTitle;
+
+  static String get danmakuEdit => _l.danmakuEdit;
+
+  static String get danmakuDelete => _l.danmakuDelete;
+
+  static String get danmakuNotConfigured => _l.danmakuNotConfigured;
+
+  static String get danmakuApiList => _l.danmakuApiList;
+
+  static String get danmakuApiHint => _l.danmakuApiHint;
+
+  static String get danmakuApiUrl => _l.danmakuApiUrl;
+
+  static String get danmakuApiName => _l.danmakuApiName;
+
+  static String get danmakuApiTest => _l.danmakuApiTest;
+
+  static String get danmakuApiTestOk => _l.danmakuApiTestOk;
+
+  static String get danmakuApiTestFailed => _l.danmakuApiTestFailed;
+
+  static String get danmakuNoApi => _l.danmakuNoApi;
+
+  static String get danmakuSearchSeason => _l.danmakuSearchSeason;
+
+  static String get danmakuSearchEpisode => _l.danmakuSearchEpisode;
+
+  static String get danmakuSearchAnime => _l.danmakuSearchAnime;
+
+  static String get danmakuSelectFailed => _l.danmakuSelectFailed;
+
+  static String get lockControls => _l.lockControls;
+
+  static String get unlockControls => _l.unlockControls;
+
+  // ---------- 播放器字幕样式（1.2.0 player_subtitle_style_*） ----------
+
+  static String get previousEpisode => _l.previousEpisode;
+
+  static String get nextEpisode => _l.nextEpisode;
+
+  static String get playerSubtitleStyle => _l.playerSubtitleStyle;
+
+  static String get playerSubtitleFontColor => _l.playerSubtitleFontColor;
+
+  static String get playerSubtitleBackground => _l.playerSubtitleBackground;
+
+  static String get playerSubtitleScale => _l.playerSubtitleScale;
+
+  static String get playerSubtitlePosition => _l.playerSubtitlePosition;
+
+  static String get playerSubtitleAssOverride => _l.playerSubtitleAssOverride;
+
+  static String get playerSubtitleAssOverrideHint =>
+      _l.playerSubtitleAssOverrideHint;
 }
