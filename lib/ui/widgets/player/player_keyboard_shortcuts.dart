@@ -26,6 +26,7 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
     required this.onToggleMute,
     required this.onToggleFullscreen,
     required this.onExitFullscreen,
+    this.onEscape,
     this.theaterMode = false,
   });
 
@@ -41,6 +42,11 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
   final VoidCallback onToggleMute;
   final VoidCallback onToggleFullscreen;
   final VoidCallback onExitFullscreen;
+
+  /// Esc 的统一处理（优先于「仅全屏时退出全屏」）：播放器在 Esc 上还要收
+  /// 抽屉/小窗/取词浮层，这些状态下也要能按 Esc 退出。为 null 时按键集与
+  /// 旧行为一致（只在 [theaterMode] 时绑定 onExitFullscreen）。
+  final VoidCallback? onEscape;
 
   /// 是否处于全屏（theaterMode）：决定 Esc 是否绑定。
   final bool theaterMode;
@@ -59,7 +65,9 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
             onVolume(-5),
         const SingleActivator(LogicalKeyboardKey.keyM): onToggleMute,
         const SingleActivator(LogicalKeyboardKey.keyF): onToggleFullscreen,
-        if (theaterMode)
+        if (onEscape != null)
+          const SingleActivator(LogicalKeyboardKey.escape): onEscape!
+        else if (theaterMode)
           const SingleActivator(LogicalKeyboardKey.escape): onExitFullscreen,
       };
 

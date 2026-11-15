@@ -104,14 +104,17 @@ void main() {
       );
     });
 
-    test('音量增强百分比 → 音量值（0% = 偏好音量，100% = 两倍）', () {
+    test('音量增强百分比 → 音量值（0% = 基准音量，100% = 两倍）', () {
       expect(PlaybackSettingsPanel.volumeForBoost(0, 80), 80);
       expect(PlaybackSettingsPanel.volumeForBoost(100, 80), 160);
       expect(PlaybackSettingsPanel.volumeForBoost(50, 100), 150);
-      // 越界夹到 0..100，偏好音量 0 时按 100 计（与旧实现的静音语义解耦）。
+      // 百分比越界夹到 0..100。
       expect(PlaybackSettingsPanel.volumeForBoost(-10, 80), 80);
       expect(PlaybackSettingsPanel.volumeForBoost(500, 100), 200);
-      expect(PlaybackSettingsPanel.volumeForBoost(0, 0), 100);
+      // 基准 0 **就是 0**：此前把「0 音量」当静音、按 100 计再乘倍数，
+      // 结果是拖动声音到 0 之后一碰增强就突然有声（P24 修）。
+      expect(PlaybackSettingsPanel.volumeForBoost(0, 0), 0);
+      expect(PlaybackSettingsPanel.volumeForBoost(100, 0), 0);
     });
   });
 

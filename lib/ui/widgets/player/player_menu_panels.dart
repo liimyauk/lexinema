@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../l10n/app_strings.dart';
 import '../../../models/app_settings.dart';
 import '../../../playback/video_fit.dart';
+import '../../../playback/volume_model.dart'
+    show effectiveVolume, volumeModelMaxBoostPercent;
 import '../../../theme/lexinema_colors.dart';
 import 'player_popover.dart';
 
@@ -105,15 +107,15 @@ class PlaybackSettingsPanel extends StatelessWidget {
   static const double panelWidth = 300;
 
   /// 音量增强上限（原版 UI 只取证到 `+0%`；上限按播放器常规增益取 100%，
-  /// 即音量滑块的 1.0→2.0 倍，见 `_boostVolumeFor`）。
-  static const int maxVolumeBoostPercent = 100;
+  /// 即音量滑块的 1.0→2.0 倍）。真源在 `playback/volume_model.dart`。
+  static const int maxVolumeBoostPercent = volumeModelMaxBoostPercent;
 
-  /// 增强百分比 → 交给播放器的音量值（0% = 偏好音量，100% = 2 倍）。
-  static double volumeForBoost(int percent, double normalVolume) {
-    final p = percent.clamp(0, maxVolumeBoostPercent);
-    final base = normalVolume <= 0 ? 100.0 : normalVolume.clamp(0.0, 100.0);
-    return base * (1 + p / 100);
-  }
+  /// 增强百分比 → 交给播放器的音量值（0% = 基准音量，100% = 2 倍）。
+  ///
+  /// 只是 [effectiveVolume] 的便捷封装（不带静音）；播放器内一律用
+  /// `effectiveVolume(base:, boostPercent:, muted:)`，避免增强与静音互相覆盖。
+  static double volumeForBoost(int percent, double normalVolume) =>
+      effectiveVolume(base: normalVolume, boostPercent: percent, muted: false);
 
   @override
   Widget build(BuildContext context) {

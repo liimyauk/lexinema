@@ -37,6 +37,7 @@ import '../models/player_subtitle_style.dart';
 import '../services/settings_store.dart';
 import '../playback/episode_neighbour.dart';
 import '../playback/player_fullscreen.dart';
+import '../playback/volume_model.dart';
 import '../playback/video_fit.dart';
 import '../playback/playback_preview.dart';
 import '../playback/playback_reporter.dart';
@@ -104,10 +105,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   int _lastToken = -1;
   bool _showPlaylist = false;
+
   /// 章节抽屉（原版右侧全高，与播放列表/字幕列表互斥）。
   bool _showChapters = false;
   final bool _learningBar = true;
   SubtitleCue? _lastPrefetchCue;
+
   /// 控制栏（底部）与信息栏（顶部）**分开显隐**：原版「仅在鼠标移动到边缘时
   /// 显示播放器控件」的语义是底边出控制栏、顶边出信息栏（设置说明文案，
   /// `settings.player.autoHideControls`）。
@@ -309,6 +312,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       pipActive: () => app.windowHost.inPictureInPicture,
     );
     _volume = app.settings.volume.toDouble();
+    _baseVolume = _volume.clamp(0.0, 100.0);
     _subs.addAll([
       _player.stream.position.listen((p) {
         final sentenceIndex = sentenceIndexAt(_cues, p);
@@ -331,7 +335,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
         }
       }),
       _player.stream.rate.listen((r) => setState(() => _rate = r)),
-      _player.stream.volume.listen((v) => setState(() => _volume = v)),
+      // mpv 实际音量（含音量增强，可能 >100）。滑块和「基准音量」都按
+      // 0–100 记：增强状态下来的是增强后的值，不能反向覆盖基准。
+      _player.stream.volume.listen((v) => setState(() {
+            _volume = v;
+            // 增强/静音状态下 mpv 回来的不是用户意图值，不能反向覆盖基准。
+            final base = baseVolumeFromMpv(
+              mpvVolume: v,
+              boostPercent: _volumeBoostPercent,
+              muted: _muted,
+            );
+            if (base != null) _baseVolume = base;
+          })),
       _player.stream.duration.listen((d) {
         setState(() => _duration = d);
         // mpv 把章节表挂在内层 demuxer 上：时长就绪才读得到。
@@ -545,7 +560,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   /// 进度落库：失败落契约文案（1.1.1 `Failed to persist playback progress`）。
-  void _recordProgress(String key, Duration position, {required bool finished}) {
+  void _recordProgress(String key, Duration position,
+      {required bool finished}) {
     try {
       _app?.recordLocalPosition(key, position, finished: finished);
     } catch (_) {
@@ -577,22 +593,35 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 静音/取消静音（M 键与音量按钮同径）。
   void _toggleMute() {
     setState(() {
-      _muted = !_muted;
-      if (_muted) {
-        _volumeBeforeMute = _volume > 0 ? _volume : 100;
-        _player.setVolume(0);
-      } else {
-        _player.setVolume(_volumeBeforeMute);
-      }
+      final next = toggleMute(
+        muted: _muted,
+        currentBase: _baseVolume,
+        previousBase: _volumeBeforeMute,
+      );
+      _muted = next.muted;
+      _baseVolume = next.base;
+      _volumeBeforeMute = next.base;
+      _player.setVolume(effectiveVolume(
+        base: _baseVolume,
+        boostPercent: _volumeBoostPercent,
+        muted: _muted,
+      ));
     });
   }
 
   /// 键盘音量微调（↑/↓ ±5；拖滑杆松手才落盘，键盘逐次落盘无妨——
   /// SettingsStore 值未变化时不写）。
   void _nudgeVolume(double delta) {
-    final next = (_volume + delta).clamp(0.0, 100.0);
+    final next = (_baseVolume + delta).clamp(0.0, 100.0);
     _muted = false;
-    _player.setVolume(next);
+    _baseVolume = next;
+    _volumeBeforeMute = next > 0 ? next : 100;
+    // 增强开着时键盘调音量也要按增强倍数换算给 mpv。
+    _player.setVolume(effectiveVolume(
+      base: next,
+      boostPercent: _volumeBoostPercent,
+      muted: false,
+    ));
     _persistVolume(next);
   }
 
@@ -706,11 +735,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
           final bytes = await app.playbackCache.fetchThroughCache(url);
           if (bytes == null) continue;
           final name = Uri.parse(url).pathSegments.last;
-          final cues =
-              parseSubtitleFile(name, _decodeSubtitleBytes(bytes));
+          final cues = parseSubtitleFile(name, _decodeSubtitleBytes(bytes));
           if (cues.isEmpty) continue;
-          AppLog.i(
-              'lexinema.playback', 'Reading subtitle cues from the playback cache');
+          AppLog.i('lexinema.playback',
+              'Reading subtitle cues from the playback cache');
           if (_cues.isEmpty && mounted) {
             final title = (stream['DisplayTitle'] ?? name).toString();
             setState(() {
@@ -843,7 +871,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (audio.isNotEmpty && !_lateAudioDone) {
         _lateAudioDone = true;
         await _applyAudioPreference(audio);
-        AppLog.i('lexinema.playback', 'Selected audio track after late track probe');
+        AppLog.i(
+            'lexinema.playback', 'Selected audio track after late track probe');
       }
       return;
     }
@@ -1007,9 +1036,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final rep = PlaybackReporter.tryCreate(src, it.remoteItemId ?? '');
     _reporter = rep;
     // 退出握手（P6-2 修复）：应用退出前把当前进度以 Stopped 落网。
-    app.onQuitFlush = rep == null
-        ? null
-        : () => rep.stop(position: _position);
+    app.onQuitFlush = rep == null ? null : () => rep.stop(position: _position);
     await rep?.start();
   }
 
@@ -1171,6 +1198,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     });
   }
 
+  /// 信息栏（顶部）高度：与 build 里的 padding + 按钮尺寸保持一致。
+  ///
+  /// 抽成常量是因为右侧抽屉/字幕列表的 `top` 必须让开它，否则会盖住
+  /// 信息栏按钮导致点不动（P24）。
+  static const double _headerBarHeight = 72;
+
+  /// 字幕列表当前是否**真的**显示（学习模式 + 开关 + 已载入字幕三者同时成立）。
+  ///
+  /// 与 build 里 `showSubtitleList` 同口径；抽成 getter 是为了让 Esc 处理
+  /// 和测试都能复用同一判断，避免两处条件漂移。
+  bool get _subtitleListPanelVisible {
+    final app = _app;
+    if (app == null) return false;
+    return app.learningMode &&
+        app.settings.subtitleList &&
+        _cues.isNotEmpty &&
+        _subtitleListOpen;
+  }
+
   void _toggleSubtitleList() {
     setState(() => _subtitleListOpen = !_subtitleListOpen);
     if (_subtitleListOpen) _scrollSubtitleListTo(_subtitleIndex);
@@ -1194,8 +1240,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// 外挂字幕落地的唯一入口（手动选择 / 下载 / 后续其他通道共用）：
   /// 解析 cue → 交给 mpv（sid）→ 记轨记忆 → 登记 `external_subtitle_files`。
-  Future<void> _applyExternalSubtitle(
-      AppState app, String path, String content,
+  Future<void> _applyExternalSubtitle(AppState app, String path, String content,
       {required String origin}) async {
     final rowId = _sourceRowId(app);
     _cues
@@ -1472,450 +1517,455 @@ class _PlayerScreenState extends State<PlayerScreen> {
       body: PlayerKeyboardShortcuts(
         theaterMode: _fullscreen,
         onPlayPause: _togglePlayPause,
-        onSeek: (seconds) =>
-            _seekTo(_position + Duration(seconds: seconds)),
+        onSeek: (seconds) => _seekTo(_position + Duration(seconds: seconds)),
         onVolume: _nudgeVolume,
         onToggleMute: _toggleMute,
         onToggleFullscreen: _toggleFullscreen,
         onExitFullscreen: _exitFullscreen,
+        onEscape: _handleEscape,
         child: MouseRegion(
-        onHover: (e) {
-          final overBar = _isOverLearningBar(e.position);
-          _pointerOverLearningBar = overBar;
-          if (overBar) {
-            _hideTimer?.cancel();
-            return;
-          }
-          // 锁定控制（1.2.0 `player_lock`）：锁后鼠标移动不唤出任何控件，
-          // 已显示的也留在原状直到解锁（防误触）。
-          if (_controlsLocked) return;
-          if (!context.read<AppState>().settings.autoHideControls) {
-            // 关：任意移动显示全部控件且不自动隐藏（原版说明文案）。
-            _pokeControls();
-            return;
-          }
-          // 开（默认）：仅**底部边缘**显示控制栏、**顶部边缘**显示信息栏
-          // （原版说明文案）；已显示时任何移动续期，3s 无操作隐藏。
-          final height = MediaQuery.sizeOf(context).height;
-          final atBottom = e.localPosition.dy >= height - _edgeZone;
-          final atTop = e.localPosition.dy <= _edgeZone;
-          var revealed = false;
-          if (atBottom && !_controlsVisible) {
-            _controlsVisible = true;
-            revealed = true;
-          }
-          if (atTop && !_infoVisible) {
-            _infoVisible = true;
-            revealed = true;
-          }
-          if (revealed) setState(() {});
-          if (_controlsVisible || _infoVisible) _armHideTimer();
-        },
-        onExit: (_) {
-          _pointerOverLearningBar = false;
-          _armHideTimer();
-        },
-        child: GestureDetector(
-          onTap: _pokeControls,
-          child: Stack(
-            children: [
-              // 视频层:黑色背景 + 居中 letterbox(对齐原版)
-              const Positioned.fill(
-                child: ColoredBox(color: Colors.black),
-              ),
-              Positioned.fill(
-                child: Video(
-                  controller: _controller,
-                  // 画面比例：面板三选优先；「适应」时若开着
-                  // `settings.player.adaptAspectRatio`（播放器大小自适应 =
-                  // 窗口贴合视频）仍按原版语义铺满窗口。
-                  fit: _videoFit == VideoFit.contain && app.playerFillWindow
-                      ? BoxFit.cover
-                      : _videoFit.boxFit,
-                  controls: NoVideoControls,
+          onHover: (e) {
+            final overBar = _isOverLearningBar(e.position);
+            _pointerOverLearningBar = overBar;
+            if (overBar) {
+              _hideTimer?.cancel();
+              return;
+            }
+            // 锁定控制（1.2.0 `player_lock`）：锁后鼠标移动不唤出任何控件，
+            // 已显示的也留在原状直到解锁（防误触）。
+            if (_controlsLocked) return;
+            if (!context.read<AppState>().settings.autoHideControls) {
+              // 关：任意移动显示全部控件且不自动隐藏（原版说明文案）。
+              _pokeControls();
+              return;
+            }
+            // 开（默认）：仅**底部边缘**显示控制栏、**顶部边缘**显示信息栏
+            // （原版说明文案）；已显示时任何移动续期，3s 无操作隐藏。
+            final height = MediaQuery.sizeOf(context).height;
+            final atBottom = e.localPosition.dy >= height - _edgeZone;
+            final atTop = e.localPosition.dy <= _edgeZone;
+            var revealed = false;
+            if (atBottom && !_controlsVisible) {
+              _controlsVisible = true;
+              revealed = true;
+            }
+            if (atTop && !_infoVisible) {
+              _infoVisible = true;
+              revealed = true;
+            }
+            if (revealed) setState(() {});
+            if (_controlsVisible || _infoVisible) _armHideTimer();
+          },
+          onExit: (_) {
+            _pointerOverLearningBar = false;
+            _armHideTimer();
+          },
+          child: GestureDetector(
+            onTap: _pokeControls,
+            child: Stack(
+              children: [
+                // 视频层:黑色背景 + 居中 letterbox(对齐原版)
+                const Positioned.fill(
+                  child: ColoredBox(color: Colors.black),
                 ),
-              ),
-
-              // 播放器错误态（原版文案「播放器遇到意外错误，播放已停止。」；
-              // error 流 → 契约日志 + 居中提示，控件仍可操作）。
-              if (_playerError)
                 Positioned.fill(
-                  child: ColoredBox(
-                    color: Colors.black54,
-                    child: Center(
-                      child: Text(
-                        S.unexpectedPlayerError,
-                        style: const TextStyle(
-                            fontSize: 14, color: Colors.white),
+                  child: Video(
+                    controller: _controller,
+                    // 画面比例：面板三选优先；「适应」时若开着
+                    // `settings.player.adaptAspectRatio`（播放器大小自适应 =
+                    // 窗口贴合视频）仍按原版语义铺满窗口。
+                    fit: _videoFit == VideoFit.contain && app.playerFillWindow
+                        ? BoxFit.cover
+                        : _videoFit.boxFit,
+                    controls: NoVideoControls,
+                  ),
+                ),
+
+                // 播放器错误态（原版文案「播放器遇到意外错误，播放已停止。」；
+                // error 流 → 契约日志 + 居中提示，控件仍可操作）。
+                if (_playerError)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: Colors.black54,
+                      child: Center(
+                        child: Text(
+                          S.unexpectedPlayerError,
+                          style: const TextStyle(
+                              fontSize: 14, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // 弹幕画面层（1.2.0 _DanmakuLayer 同位；设置过滤在层内做）
+                if (app.settings.danmakuEnabled && _danmakuComments.isNotEmpty)
+                  Positioned.fill(
+                    child: DanmakuLayer(
+                      key: ValueKey(
+                          'danmaku-$_danmakuKey-${_danmakuComments.length}'),
+                      session: DanmakuSession(
+                        settings: _danmakuSettings(app),
+                        comments: _danmakuComments,
+                      ),
+                      settings: _danmakuSettings(app),
+                      position: _position,
+                    ),
+                  ),
+
+                // 学习字幕层（原文词组 + 译文行，P4 学习层接线）
+                //
+                // 1.2.0：字号/颜色/背景/位置来自播放器字幕样式
+                // （`settings.player.subtitleStyle` + `subtitleScale`，面板
+                // `player_subtitle_style_panel`）。「原始字幕样式」开着时
+                // 忽略这些设置（用字幕文件自带 ASS 样式，由 mpv 侧渲染）。
+                if (_learningBar && _cues.isNotEmpty && cue != null)
+                  Positioned(
+                    left: 0,
+                    // 字幕列表展开时让出右侧面板宽度，学习条不被遮住。
+                    right: showSubtitleList ? subtitlePanelWidth + 16 : 0,
+                    // 控制层出现时上抬；「字幕位置」再把字幕按画面高度百分比抬高。
+                    bottom: (_controlsVisible ? 120 : 28) +
+                        MediaQuery.sizeOf(context).height *
+                            (app.settings.playerSubtitleStyleValue
+                                    .positionPercent /
+                                100),
+                    child: KeyedSubtree(
+                      key: _learningBarKey,
+                      child: _LearningBar(
+                        cue: cue,
+                        style: _subtitleAssOverride
+                            ? null
+                            : app.settings.playerSubtitleStyleValue,
+                        scale: app.settings.playerSubtitleScale,
+                        onWordTap: (w) => _onWordTap(w, cue.plainText),
+                        onWordHover: _onWordHover,
+                        onWordHoverExit: _onWordHoverExit,
+                        onSpeakSentence: () => app.tts
+                            .speak(cue.plainText, chinese: false)
+                            .catchError((_) {}),
+                        onSpeakTranslation: () async {
+                          final text = await _translateCue(cue.plainText);
+                          if (text.isNotEmpty) {
+                            await app.tts
+                                .speak(text, chinese: true)
+                                .catchError((_) {});
+                          }
+                        },
+                        translate: () => _translateCue(cue.plainText),
+                      ),
+                    ),
+                  ),
+
+                // 跳过片段按钮（1.1.1）：条目带片段数据且模式为「显示按钮/自动检测」
+                // 时，进入片头/片尾区间显示对应按钮（Netflix 式右下角浮层）。
+                if (_segmentButtonTarget() case final segment?)
+                  Positioned(
+                    right: showSubtitleList ? subtitlePanelWidth + 24 : 24,
+                    // 字幕列表展开时学习条左移，这里再抬高一层，避免两个浮层叠在一起。
+                    bottom: _controlsVisible
+                        ? (showSubtitleList ? 225 : 130)
+                        : (showSubtitleList ? 145 : 40),
+                    child: FilledButton.tonal(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.white24,
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed: () =>
+                          _player.seek(Duration(milliseconds: segment.endMs)),
+                      child:
+                          Text(segment.isIntro ? S.skipIntro : S.skipCredits),
+                    ),
+                  ),
+
+                // 顶部标题行(信息栏;边缘显隐独立于控制栏,见 _edgeZone)
+                //
+                // 注意：`Positioned` 必须是 `Stack` 的**直接子项**。早前把它包在
+                // `AnimatedOpacity` 里，Positioned 的 parent 就不是 RenderStack，
+                // 结果是这些"非定位子项"反过来决定了 Stack 的高度（真机实测 96），
+                // 视频区和控件层一起被压扁。正确写法是 Positioned 在外、透明度在内。
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  // 隐藏时必须忽略指针：透明层仍参与命中测试，会吞掉学习条的点击。
+                  child: IgnorePointer(
+                    ignoring: !_infoVisible,
+                    child: AnimatedOpacity(
+                      opacity: _infoVisible ? 1 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(70, 14, 16, 10),
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [Colors.black54, Colors.transparent],
+                          ),
+                        ),
+                        // 原版信息栏（真机取证 2026-10-25）：标题**居中**，
+                        // 右侧依次是 网速 / ⓘ（播放详情）/ ☰（播放列表抽屉）。
+                        // 旧实现的「关闭」按钮与原版不符——播放器窗口靠红绿灯关。
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
+                              child: Text(
+                                title,
+                                maxLines: 1,
+                                textAlign: TextAlign.center,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                    fontSize: 13, color: Colors.white),
+                              ),
+                            ),
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  // 网速（1.1.1「显示网速」：远端播放时信息栏显示）。
+                                  if (_speedText.isNotEmpty) ...[
+                                    Text(_speedText,
+                                        style: const TextStyle(
+                                            fontSize: 12,
+                                            color: Colors.white70)),
+                                    const SizedBox(width: 10),
+                                  ],
+                                  // 弹幕入口（1.2.0）：设置里「启用弹幕」关闭
+                                  // 时整个按钮不渲染（原版说明文案）。
+                                  if (app.settings.danmakuEnabled)
+                                    // 图标用原版资产 `assets/player/danmaku.svg`
+                                    // （1.2.0 flutter_assets 里逐字节可对照），
+                                    // 不再用 Material 的 comment_outlined 近似。
+                                    _headerIcon(
+                                      key: _danmakuAnchorKey,
+                                      tooltip: S.danmaku,
+                                      icon: Icons.comment_outlined,
+                                      svg: 'danmaku',
+                                      onTap: () => _danmakuMenu(context),
+                                    ),
+                                  _headerIcon(
+                                    key: _infoButtonKey,
+                                    tooltip: S.playbackDetails,
+                                    icon: Icons.info_outline,
+                                    onTap: () => _detailsMenu(context),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _headerIcon(
+                                    key: _playlistButtonKey,
+                                    tooltip: S.playlist,
+                                    icon: Icons.menu,
+                                    onTap: () => setState(
+                                        () => _showPlaylist = !_showPlaylist),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
 
-              // 弹幕画面层（1.2.0 _DanmakuLayer 同位；设置过滤在层内做）
-              if (app.settings.danmakuEnabled && _danmakuComments.isNotEmpty)
-                Positioned.fill(
-                  child: DanmakuLayer(
-                    key: ValueKey(
-                        'danmaku-$_danmakuKey-${_danmakuComments.length}'),
-                    session: DanmakuSession(
-                      settings: _danmakuSettings(app),
-                      comments: _danmakuComments,
-                    ),
-                    settings: _danmakuSettings(app),
-                    position: _position,
-                  ),
-                ),
-
-              // 学习字幕层（原文词组 + 译文行，P4 学习层接线）
-              //
-              // 1.2.0：字号/颜色/背景/位置来自播放器字幕样式
-              // （`settings.player.subtitleStyle` + `subtitleScale`，面板
-              // `player_subtitle_style_panel`）。「原始字幕样式」开着时
-              // 忽略这些设置（用字幕文件自带 ASS 样式，由 mpv 侧渲染）。
-              if (_learningBar && _cues.isNotEmpty && cue != null)
+                // 底部控制层:进度条贴边 + 按钮行（Positioned 必须是 Stack 直接子项）
                 Positioned(
                   left: 0,
-                  // 字幕列表展开时让出右侧面板宽度，学习条不被遮住。
-                  right: showSubtitleList ? subtitlePanelWidth + 16 : 0,
-                  // 控制层出现时上抬；「字幕位置」再把字幕按画面高度百分比抬高。
-                  bottom: (_controlsVisible ? 120 : 28) +
-                      MediaQuery.sizeOf(context).height *
-                          (app.settings.playerSubtitleStyleValue.positionPercent /
-                              100),
-                  child: KeyedSubtree(
-                    key: _learningBarKey,
-                    child: _LearningBar(
-                      cue: cue,
-                      style: _subtitleAssOverride
-                          ? null
-                          : app.settings.playerSubtitleStyleValue,
-                      scale: app.settings.playerSubtitleScale,
-                      onWordTap: (w) => _onWordTap(w, cue.plainText),
-                      onWordHover: _onWordHover,
-                      onWordHoverExit: _onWordHoverExit,
-                      onSpeakSentence: () => app.tts
-                          .speak(cue.plainText, chinese: false)
-                          .catchError((_) {}),
-                      onSpeakTranslation: () async {
-                        final text = await _translateCue(cue.plainText);
-                        if (text.isNotEmpty) {
-                          await app.tts
-                              .speak(text, chinese: true)
-                              .catchError((_) {});
-                        }
-                      },
-                      translate: () => _translateCue(cue.plainText),
-                    ),
-                  ),
-                ),
-
-              // 跳过片段按钮（1.1.1）：条目带片段数据且模式为「显示按钮/自动检测」
-              // 时，进入片头/片尾区间显示对应按钮（Netflix 式右下角浮层）。
-              if (_segmentButtonTarget() case final segment?)
-                Positioned(
-                  right: showSubtitleList ? subtitlePanelWidth + 24 : 24,
-                  // 字幕列表展开时学习条左移，这里再抬高一层，避免两个浮层叠在一起。
-                  bottom: _controlsVisible
-                      ? (showSubtitleList ? 225 : 130)
-                      : (showSubtitleList ? 145 : 40),
-                  child: FilledButton.tonal(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white24,
-                      foregroundColor: Colors.white,
-                    ),
-                    onPressed: () => _player.seek(
-                        Duration(milliseconds: segment.endMs)),
-                    child: Text(segment.isIntro ? S.skipIntro : S.skipCredits),
-                  ),
-                ),
-
-              // 顶部标题行(信息栏;边缘显隐独立于控制栏,见 _edgeZone)
-              //
-              // 注意：`Positioned` 必须是 `Stack` 的**直接子项**。早前把它包在
-              // `AnimatedOpacity` 里，Positioned 的 parent 就不是 RenderStack，
-              // 结果是这些"非定位子项"反过来决定了 Stack 的高度（真机实测 96），
-              // 视频区和控件层一起被压扁。正确写法是 Positioned 在外、透明度在内。
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                // 隐藏时必须忽略指针：透明层仍参与命中测试，会吞掉学习条的点击。
-                child: IgnorePointer(
-                  ignoring: !_infoVisible,
-                  child: AnimatedOpacity(
-                    opacity: _infoVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 200),
-                    child: Container(
-                      padding: const EdgeInsets.fromLTRB(70, 14, 16, 10),
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [Colors.black54, Colors.transparent],
-                        ),
-                      ),
-                      // 原版信息栏（真机取证 2026-10-25）：标题**居中**，
-                      // 右侧依次是 网速 / ⓘ（播放详情）/ ☰（播放列表抽屉）。
-                      // 旧实现的「关闭」按钮与原版不符——播放器窗口靠红绿灯关。
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 12),
-                            child: Text(
-                              title,
-                              maxLines: 1,
-                              textAlign: TextAlign.center,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                  fontSize: 13, color: Colors.white),
-                            ),
+                  right: 0,
+                  bottom: 0,
+                  // 隐藏时忽略指针：透明层仍参与命中测试，会吞掉学习条的点击。
+                  child: IgnorePointer(
+                    ignoring: !_controlsVisible,
+                    child: AnimatedOpacity(
+                      opacity: _controlsVisible ? 1 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      child: Container(
+                        decoration: const BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.bottomCenter,
+                            end: Alignment.topCenter,
+                            colors: [Colors.black87, Colors.transparent],
                           ),
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
+                        ),
+                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _trickSlider(),
+                            Row(
                               children: [
-                                // 网速（1.1.1「显示网速」：远端播放时信息栏显示）。
-                                if (_speedText.isNotEmpty) ...[
-                                  Text(_speedText,
-                                      style: const TextStyle(
-                                          fontSize: 12,
-                                          color: Colors.white70)),
-                                  const SizedBox(width: 10),
-                                ],
-                                // 弹幕入口（1.2.0）：设置里「启用弹幕」关闭
-                                // 时整个按钮不渲染（原版说明文案）。
-                                if (app.settings.danmakuEnabled)
-                                  // 图标用原版资产 `assets/player/danmaku.svg`
-                                  // （1.2.0 flutter_assets 里逐字节可对照），
-                                  // 不再用 Material 的 comment_outlined 近似。
-                                  _headerIcon(
-                                    key: _danmakuAnchorKey,
-                                    tooltip: S.danmaku,
-                                    icon: Icons.comment_outlined,
-                                    svg: 'danmaku',
-                                    onTap: () => _danmakuMenu(context),
+                                // 左组（原版取证：快退15 / 播放 / 快进15 / 时间）。
+                                // 队列跳转不在控制栏——原版收在播放列表抽屉里点击跳转。
+                                if (sentenceNav)
+                                  _ctrlBtn(
+                                    S.previousSentence,
+                                    null,
+                                    previousSentence == null
+                                        ? null
+                                        : () =>
+                                            _seekToSentence(previousSentence),
+                                    fallbackIcon: Icons.navigate_before,
                                   ),
-                                _headerIcon(
-                                  key: _infoButtonKey,
-                                  tooltip: S.playbackDetails,
-                                  icon: Icons.info_outline,
-                                  onTap: () => _detailsMenu(context),
-                                ),
-                                const SizedBox(width: 6),
-                                _headerIcon(
-                                  key: _playlistButtonKey,
-                                  tooltip: S.playlist,
-                                  icon: Icons.menu,
-                                  onTap: () => setState(
-                                      () => _showPlaylist = !_showPlaylist),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-              // 底部控制层:进度条贴边 + 按钮行（Positioned 必须是 Stack 直接子项）
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                // 隐藏时忽略指针：透明层仍参与命中测试，会吞掉学习条的点击。
-                child: IgnorePointer(
-                  ignoring: !_controlsVisible,
-                  child: AnimatedOpacity(
-                    opacity: _controlsVisible ? 1 : 0,
-                    duration: const Duration(milliseconds: 200),
-                    child: Container(
-                      decoration: const BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                          colors: [Colors.black87, Colors.transparent],
-                        ),
-                      ),
-                      padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _trickSlider(),
-                          Row(
-                            children: [
-                              // 左组（原版取证：快退15 / 播放 / 快进15 / 时间）。
-                              // 队列跳转不在控制栏——原版收在播放列表抽屉里点击跳转。
-                              if (sentenceNav)
                                 _ctrlBtn(
-                                  S.previousSentence,
+                                  S.rewind,
                                   null,
-                                  previousSentence == null
-                                      ? null
-                                      : () => _seekToSentence(previousSentence),
-                                  fallbackIcon: Icons.navigate_before,
+                                  () => _player.seek(
+                                      _position - const Duration(seconds: 15)),
+                                  icon: const _SkipSecondsIcon(
+                                      seconds: 15, forward: false),
                                 ),
-                              _ctrlBtn(
-                                S.rewind,
-                                null,
-                                () => _player.seek(
-                                    _position - const Duration(seconds: 15)),
-                                icon: const _SkipSecondsIcon(
-                                    seconds: 15, forward: false),
-                              ),
-                              _ctrlBtn(
-                                _playing ? 'pause' : 'play',
-                                _playing ? 'pause' : 'play',
-                                _togglePlayPause,
-                                size: 34,
-                              ),
-                              _ctrlBtn(
-                                S.fastForward,
-                                null,
-                                () => _player.seek(
-                                    _position + const Duration(seconds: 15)),
-                                icon: const _SkipSecondsIcon(
-                                    seconds: 15, forward: true),
-                              ),
-                              if (sentenceNav)
                                 _ctrlBtn(
-                                  S.nextSentence,
-                                  null,
-                                  nextSentence == null
-                                      ? null
-                                      : () => _seekToSentence(nextSentence),
-                                  fallbackIcon: Icons.navigate_next,
+                                  _playing ? 'pause' : 'play',
+                                  _playing ? 'pause' : 'play',
+                                  _togglePlayPause,
+                                  size: 34,
                                 ),
-                              // 上一集/下一集（1.1.1 起桌面串池已有的
-                              // `player_previous_episode` / `player_next_episode`；
-                              // 队列里存在同剧集的相邻条目时才可用）。
-                              _ctrlBtn(
-                                S.previousEpisode,
-                                'skip-previous',
-                                _previousEpisodeIndex == null
-                                    ? null
-                                    : () => _jumpEpisode(_previousEpisodeIndex!),
-                              ),
-                              _ctrlBtn(
-                                S.nextEpisode,
-                                'skip-next',
-                                _nextEpisodeIndex == null
-                                    ? null
-                                    : () => _jumpEpisode(_nextEpisodeIndex!),
-                              ),
-                              const SizedBox(width: 10),
-                              Text('${_fmt(_position)} / ${_fmt(_duration)}',
-                                  style: const TextStyle(
-                                      fontSize: 11, color: Colors.white70)),
-                              // 右组按钮较少但仍可能遇窄窗：放进横向滚动区，
-                              // 宽窗口靠 reverse 贴右，窄窗口可滚动而不溢出。
-                              Expanded(
-                                child: ScrollConfiguration(
-                                  behavior: ScrollConfiguration.of(context)
-                                      .copyWith(scrollbars: false),
-                                  child: SingleChildScrollView(
-                                    scrollDirection: Axis.horizontal,
-                                    reverse: true,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        if (subtitleListEnabled)
+                                _ctrlBtn(
+                                  S.fastForward,
+                                  null,
+                                  () => _player.seek(
+                                      _position + const Duration(seconds: 15)),
+                                  icon: const _SkipSecondsIcon(
+                                      seconds: 15, forward: true),
+                                ),
+                                if (sentenceNav)
+                                  _ctrlBtn(
+                                    S.nextSentence,
+                                    null,
+                                    nextSentence == null
+                                        ? null
+                                        : () => _seekToSentence(nextSentence),
+                                    fallbackIcon: Icons.navigate_next,
+                                  ),
+                                // 上一集/下一集（1.1.1 起桌面串池已有的
+                                // `player_previous_episode` / `player_next_episode`；
+                                // 队列里存在同剧集的相邻条目时才可用）。
+                                _ctrlBtn(
+                                  S.previousEpisode,
+                                  'skip-previous',
+                                  _previousEpisodeIndex == null
+                                      ? null
+                                      : () =>
+                                          _jumpEpisode(_previousEpisodeIndex!),
+                                ),
+                                _ctrlBtn(
+                                  S.nextEpisode,
+                                  'skip-next',
+                                  _nextEpisodeIndex == null
+                                      ? null
+                                      : () => _jumpEpisode(_nextEpisodeIndex!),
+                                ),
+                                const SizedBox(width: 10),
+                                Text('${_fmt(_position)} / ${_fmt(_duration)}',
+                                    style: const TextStyle(
+                                        fontSize: 11, color: Colors.white70)),
+                                // 右组按钮较少但仍可能遇窄窗：放进横向滚动区，
+                                // 宽窗口靠 reverse 贴右，窄窗口可滚动而不溢出。
+                                Expanded(
+                                  child: ScrollConfiguration(
+                                    behavior: ScrollConfiguration.of(context)
+                                        .copyWith(scrollbars: false),
+                                    child: SingleChildScrollView(
+                                      scrollDirection: Axis.horizontal,
+                                      reverse: true,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (subtitleListEnabled)
+                                            _ctrlBtn(
+                                              _subtitleListOpen
+                                                  ? S.hideSubtitleList
+                                                  : S.showSubtitleList,
+                                              null,
+                                              _toggleSubtitleList,
+                                              fallbackIcon: Icons.list_alt,
+                                            ),
                                           _ctrlBtn(
-                                            _subtitleListOpen
-                                                ? S.hideSubtitleList
-                                                : S.showSubtitleList,
-                                            null,
-                                            _toggleSubtitleList,
-                                            fallbackIcon: Icons.list_alt,
+                                            S.subtitles,
+                                            'subtitles',
+                                            () => _subtitleMenu(context),
+                                            anchorKey: _subtitleButtonKey,
                                           ),
-                                        _ctrlBtn(
-                                          S.subtitles,
-                                          'subtitles',
-                                          () => _subtitleMenu(context),
-                                          anchorKey: _subtitleButtonKey,
-                                        ),
-                                        _volumeControl(),
-                                        _ctrlBtn(
-                                          S.playSpeed,
-                                          null,
-                                          () => _rateMenu(context),
-                                          fallbackIcon: Icons.speed,
-                                          anchorKey: _rateButtonKey,
-                                        ),
-                                        // 原版齿轮开的是**锚定面板**（小窗/音量增强/
-                                        // 章节/播放模式），不是播放列表抽屉——
-                                        // 抽屉在信息栏的播放列表按钮（见 `_headerActions`）。
-                                        _ctrlBtn(
-                                          S.settings,
-                                          null,
-                                          () => _settingsMenu(context),
-                                          fallbackIcon: Icons.settings,
-                                          anchorKey: _settingsButtonKey,
-                                        ),
-                                        // 小窗态：全屏钮换**还原钮**（原版
-                                        // `_buildPictureInPicture` 在控制层里
-                                        // 构建小窗 UI；normalscreen 字形即
-                                        // 还原/退出语义，播放器资产无专属图标）。
-                                        app.windowHost.inPictureInPicture
-                                            ? _ctrlBtn(
-                                                S.smallWindow,
-                                                'normalscreen',
-                                                _togglePictureInPicture,
-                                              )
-                                            : _ctrlBtn(
-                                                _fullscreen
-                                                    ? S.exitFullscreen
-                                                    : S.fullscreen,
-                                                _fullscreen
-                                                    ? 'normalscreen'
-                                                    : 'fullscreen',
-                                                _toggleFullscreen,
-                                              ),
-                                      ],
+                                          _volumeControl(),
+                                          _ctrlBtn(
+                                            S.playSpeed,
+                                            null,
+                                            () => _rateMenu(context),
+                                            fallbackIcon: Icons.speed,
+                                            anchorKey: _rateButtonKey,
+                                          ),
+                                          // 原版齿轮开的是**锚定面板**（小窗/音量增强/
+                                          // 章节/播放模式），不是播放列表抽屉——
+                                          // 抽屉在信息栏的播放列表按钮（见 `_headerActions`）。
+                                          _ctrlBtn(
+                                            S.settings,
+                                            null,
+                                            () => _settingsMenu(context),
+                                            fallbackIcon: Icons.settings,
+                                            anchorKey: _settingsButtonKey,
+                                          ),
+                                          // 小窗态：全屏钮换**还原钮**（原版
+                                          // `_buildPictureInPicture` 在控制层里
+                                          // 构建小窗 UI；normalscreen 字形即
+                                          // 还原/退出语义，播放器资产无专属图标）。
+                                          app.windowHost.inPictureInPicture
+                                              ? _ctrlBtn(
+                                                  S.smallWindow,
+                                                  'normalscreen',
+                                                  _togglePictureInPicture,
+                                                )
+                                              : _ctrlBtn(
+                                                  _fullscreen
+                                                      ? S.exitFullscreen
+                                                      : S.fullscreen,
+                                                  _fullscreen
+                                                      ? 'normalscreen'
+                                                      : 'fullscreen',
+                                                  _toggleFullscreen,
+                                                ),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        ],
+                              ],
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
 
-              // 抽屉打开期间的全屏透明手势层：点击面板外任意处关闭。
-              // 右侧面板（300pt 全高）会盖住控制栏右端自己的开关按钮，
-              // 没有这层时抽屉打开后无法收起（P17.1 用户实测）。
-              if (_showPlaylist || showSubtitleList || _showChapters)
-                Positioned.fill(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => setState(() {
-                      _showPlaylist = false;
-                      _subtitleListOpen = false;
-                      _showChapters = false;
-                    }),
+                // 抽屉打开期间的全屏透明手势层：点击面板外任意处关闭。
+                // 右侧面板（300pt 全高）会盖住控制栏右端自己的开关按钮，
+                // 没有这层时抽屉打开后无法收起（P17.1 用户实测）。
+                if (_showPlaylist || showSubtitleList || _showChapters)
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() {
+                        _showPlaylist = false;
+                        _subtitleListOpen = false;
+                        _showChapters = false;
+                      }),
+                    ),
                   ),
-                ),
 
-              // 章节抽屉（原版：右侧 300pt 全高，三个抽屉互斥）
-              if (_showChapters) _chaptersPanel(),
+                // 章节抽屉（原版：右侧 300pt 全高，三个抽屉互斥）
+                if (_showChapters) _chaptersPanel(),
 
-              // 播放列表面板(右侧)
-              if (_showPlaylist) _playlistPanel(app),
+                // 播放列表面板(右侧)
+                if (_showPlaylist) _playlistPanel(app),
 
-              // 字幕列表(右侧，原 PRO 功能；学习模式 + settings.learning.subtitleList)
-              if (showSubtitleList) _subtitleListPanel(context),
-            ],
+                // 字幕列表(右侧，原 PRO 功能；学习模式 + settings.learning.subtitleList)
+                if (showSubtitleList) _subtitleListPanel(context),
+              ],
+            ),
           ),
         ),
-      ),
       ),
     );
   }
@@ -1998,7 +2048,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           bottom: 0,
           child: IgnorePointer(
             child: Align(
-              child: Container(height: 3, color: Colors.amber.withValues(alpha: 0.7)),
+              child: Container(
+                  height: 3, color: Colors.amber.withValues(alpha: 0.7)),
             ),
           ),
         ),
@@ -2035,10 +2086,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ),
         child: Slider(
           max: 100,
-          value: _volume.clamp(0, 100),
+          // 滑块位置跟**基准音量**（不含增强），否则增强后滑块会顶到最右。
+          value: _baseVolume.clamp(0, 100),
           onChanged: (v) {
             _muted = false;
-            _player.setVolume(v);
+            _baseVolume = v;
+            _volumeBeforeMute = v > 0 ? v : 100;
+            _player.setVolume(effectiveVolume(
+              base: v,
+              boostPercent: _volumeBoostPercent,
+              muted: false,
+            ));
           },
           // 松手才落盘（settings.player.volume，0–100 整数形态）。
           onChangeEnd: _persistVolume,
@@ -2051,8 +2109,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         IconButton(
           tooltip: _muted ? S.unmute : S.mute,
           onPressed: _toggleMute,
-          icon:
-              _svg(_muted || _volume == 0 ? 'volume-mute' : 'volume-high', 20),
+          icon: _svg(
+              _muted || _baseVolume == 0 ? 'volume-mute' : 'volume-high', 20),
         ),
         slider,
       ],
@@ -2075,9 +2133,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       // 外挂字幕（sidecar / 手动 / 下载）作为额外一行，标签用文件名
       // ——原版就是这个形态（`lexinema_sample.srt`）。
       if (_externalSubtitlePath.isNotEmpty && _cues.isNotEmpty)
-        _subName.isEmpty
-            ? _externalSubtitlePath.split('/').last
-            : _subName,
+        _subName.isEmpty ? _externalSubtitlePath.split('/').last : _subName,
     ];
     var expandMore = false;
 
@@ -2126,8 +2182,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 重新挂回已记住的外挂字幕（外挂行被点选时；mpv 侧可能被切走）。
   Future<void> _reselectExternalSubtitle() async {
     if (_externalSubtitlePath.isEmpty) return;
-    await _player
-        .setSubtitleTrack(SubtitleTrack.uri(_externalSubtitlePath));
+    await _player.setSubtitleTrack(SubtitleTrack.uri(_externalSubtitlePath));
     if (mounted) setState(() {});
   }
 
@@ -2136,8 +2191,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _openSubtitleOffset() async {
     final platform = _player.platform;
     var offsetMs = _subtitleOffsetMs;
-    final controller = TextEditingController(
-        text: (offsetMs / 1000).toStringAsFixed(1));
+    final controller =
+        TextEditingController(text: (offsetMs / 1000).toStringAsFixed(1));
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -2189,7 +2244,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   _applySubtitleOffset(0);
                 },
                 child: Text(S.resetDefaults,
-                    style: const TextStyle(color: LexinemaColors.overlayAccent)),
+                    style:
+                        const TextStyle(color: LexinemaColors.overlayAccent)),
               ),
             ],
           ),
@@ -2226,8 +2282,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           },
           onScaleChanged: (value) {
             setPanelState(() {});
-            unawaited(
-                app.saveSetting((s) => s.setPlayerSubtitleScale(value)));
+            unawaited(app.saveSetting((s) => s.setPlayerSubtitleScale(value)));
           },
           onAssOverrideChanged: (value) {
             setPanelState(() => _subtitleAssOverride = value);
@@ -2258,8 +2313,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 字幕搜索（原版 `subtitle_search_panel.dart`）：OpenSubtitles 关键词搜索。
   Future<void> _openSubtitleSearch() async {
     final app = context.read<AppState>();
-    final queryController = TextEditingController(
-        text: _currentMediaSearchQuery(app));
+    final queryController =
+        TextEditingController(text: _currentMediaSearchQuery(app));
     final results = <OsSubtitleHit>[];
     var loading = false;
     String? error;
@@ -2275,8 +2330,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
               error = null;
             });
             try {
-              final client = OpenSubtitlesClient(apiKey: app.osApiKey,
-                  username: app.osUsername, password: app.osPassword);
+              final client = OpenSubtitlesClient(
+                  apiKey: app.osApiKey,
+                  username: app.osUsername,
+                  password: app.osPassword);
               await client.login();
               // 原版按 moviehash + 文件名搜（`subtitles/opensubtitles_client.dart`
               // 的 `search(hash:, fileSize:, fileName:, languages:)`）；本地文件才
@@ -2397,7 +2454,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final raw = item?.title ?? '';
     final name = raw.isEmpty
         ? ''
-        : raw.split('/').last.replaceAll(RegExp(r'\.(mp4|mkv|avi|mov|webm)$'), '');
+        : raw
+            .split('/')
+            .last
+            .replaceAll(RegExp(r'\.(mp4|mkv|avi|mov|webm)$'), '');
     return name;
   }
 
@@ -2413,8 +2473,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 下载字幕到播放缓存目录并返回本地路径（失败返回 null，不弹二次错误）。
   Future<String?> _downloadSubtitle(AppState app, OsSubtitleHit hit) async {
     try {
-      final client = OpenSubtitlesClient(apiKey: app.osApiKey,
-          username: app.osUsername, password: app.osPassword);
+      final client = OpenSubtitlesClient(
+          apiKey: app.osApiKey,
+          username: app.osUsername,
+          password: app.osPassword);
       await client.login();
       // `/download` 返回的是临时下载直链（原版同样两步），再取文件体。
       final link = await client.downloadSubtitle(hit.fileId);
@@ -2423,10 +2485,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
       try {
         final res = await (await http.getUrl(Uri.parse(link))).close();
         if (res.statusCode != 200) return null;
-        final bytes = await res.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
+        final bytes =
+            await res.fold<List<int>>(<int>[], (a, b) => a..addAll(b));
         final dir = Directory('${app.playbackCacheDir}/subtitles');
         await dir.create(recursive: true);
-        final suffix = hit.release.isEmpty ? 'subtitle-${hit.fileId}' : hit.release;
+        final suffix =
+            hit.release.isEmpty ? 'subtitle-${hit.fileId}' : hit.release;
         final file = File('${dir.path}/$suffix.srt');
         await file.writeAsBytes(bytes, flush: true);
         return file.path;
@@ -2451,45 +2515,65 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// 音轨菜单：切 mpv audio track 并写 `track_selections.audio_ordinal`。
   Future<void> _audioMenu() async {
-    final audio = realAudioTracks(_tracks);
-    final selectedId = _activeTrack.audio.id;
+    // 轨道是**异步**到达的（真机日志 `Audio tracks not reported in time` 就是
+    // 迟到的情形）。此前在点开菜单那一刻把 `realAudioTracks(_tracks)` 抓成快照，
+    // 若轨道随后才到，菜单会一直显示「没有可用音轨」，用户以为坏了（P24）。
+    // 改成跟着播放器的 tracks/track 流重建，轨道迟到时列表自己长出来。
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: LexinemaColors.overlayCard,
-      builder: (ctx) => SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.graphic_eq, color: Colors.white70),
-                title: Text(S.audioTracks,
-                    style: TextStyle(fontSize: 14, color: Colors.white)),
+      // 用 StreamBuilder 跟着播放器的 `tracks` / `track` 流走（本 State 不是
+      // Listenable，不能直接当 AnimatedBuilder 的 animation）。
+      builder: (ctx) => StreamBuilder<Tracks>(
+        stream: _player.stream.tracks,
+        initialData: _tracks,
+        builder: (ctx, tracksSnap) => StreamBuilder<Track>(
+          stream: _player.stream.track,
+          initialData: _activeTrack,
+          builder: (ctx, trackSnap) {
+            final audio = realAudioTracks(tracksSnap.data ?? _tracks);
+            final selectedId = (trackSnap.data ?? _activeTrack).audio.id;
+            return SafeArea(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ListTile(
+                      leading:
+                          const Icon(Icons.graphic_eq, color: Colors.white70),
+                      title: Text(S.audioTracks,
+                          style: TextStyle(fontSize: 14, color: Colors.white)),
+                    ),
+                    for (var i = 0; i < audio.length; i++)
+                      ListTile(
+                        leading:
+                            const Icon(Icons.audiotrack, color: Colors.white70),
+                        title: Text(_audioTrackLabel(audio[i], i),
+                            style: const TextStyle(
+                                fontSize: 14, color: Colors.white)),
+                        trailing: selectedId == audio[i].id
+                            ? const Icon(Icons.check,
+                                size: 18, color: Colors.white70)
+                            : null,
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _selectAudioOrdinal(i);
+                        },
+                      ),
+                    if (audio.isEmpty)
+                      ListTile(
+                        leading: const Icon(Icons.info_outline,
+                            color: Colors.white38),
+                        title: Text(S.noAudioTracks,
+                            style:
+                                TextStyle(fontSize: 14, color: Colors.white54)),
+                      ),
+                    const SizedBox(height: 8),
+                  ],
+                ),
               ),
-              for (var i = 0; i < audio.length; i++)
-                ListTile(
-                  leading: const Icon(Icons.audiotrack, color: Colors.white70),
-                  title: Text(_audioTrackLabel(audio[i], i),
-                      style:
-                          const TextStyle(fontSize: 14, color: Colors.white)),
-                  trailing: selectedId == audio[i].id
-                      ? const Icon(Icons.check, size: 18, color: Colors.white70)
-                      : null,
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _selectAudioOrdinal(i);
-                  },
-                ),
-              if (audio.isEmpty)
-                ListTile(
-                  leading:
-                      const Icon(Icons.info_outline, color: Colors.white38),
-                  title: Text(S.noAudioTracks,
-                      style: TextStyle(fontSize: 14, color: Colors.white54)),
-                ),
-              const SizedBox(height: 8),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -2559,6 +2643,41 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _pokeControls();
   }
 
+  /// Esc 的统一出口（P24）：按「浮层 → 抽屉 → 小窗 → 全屏」的顺序收一层，
+  /// 每按一次只退一层。
+  ///
+  /// 此前 Esc 只在全屏时绑定「退出全屏」，于是：小窗里按 Esc 没反应、
+  /// 抽屉打开时按 Esc 也没反应（只能点画面外）。
+  Future<void> _handleEscape() async {
+    // 1) 取词/悬停浮层（最上层）。
+    if (_hoverWordOverlay != null || _hoverWord.isNotEmpty) {
+      _hideHoverWord();
+      return;
+    }
+    // 2) 右侧抽屉（三者互斥，关掉当前打开的那个）。
+    // 注意字幕列表的实际显示还取决于「学习模式 + 开关 + 已载入字幕」，
+    // 只看 `_subtitleListOpen` 会在没字幕时白吞一次 Esc。
+    final subtitleListShown = _subtitleListPanelVisible;
+    if (_showPlaylist || _showChapters || subtitleListShown) {
+      setState(() {
+        _showPlaylist = false;
+        _showChapters = false;
+        if (subtitleListShown) _subtitleListOpen = false;
+      });
+      return;
+    }
+    // 3) 小窗 → 还原。
+    final app = _app;
+    if (app != null && app.windowHost.inPictureInPicture) {
+      if (await app.windowHost.exitPictureInPicture() && mounted) {
+        setState(() {});
+      }
+      return;
+    }
+    // 4) 全屏 → 退出全屏。
+    await _exitFullscreen();
+  }
+
   /// 退出全屏（Esc）；已不在全屏则什么都不做。
   Future<void> _exitFullscreen() async {
     final ok = await _fullscreenCtl?.exit() ?? false;
@@ -2574,11 +2693,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (mounted) setState(() {});
       return;
     }
+    // 全屏态下先进小窗会得到两套几何冲突的窗口（原生全屏仍在，小窗就把窗口
+    // 缩到 250pt 高但仍在全屏 Space 里）。先退出全屏再进小窗（P24）。
+    if (_fullscreen) {
+      final exited = await _fullscreenCtl?.setFullscreen(false) ?? false;
+      if (!mounted) return;
+      if (exited) setState(() => _fullscreen = _fullscreenCtl!.isFullscreen);
+    }
     final ratio = _videoAspectRatio();
     if (await app.windowHost.enterPictureInPicture(ratio) && mounted) {
       setState(() {
         _showPlaylist = false;
         _showChapters = false;
+        _subtitleListOpen = false;
       });
     }
   }
@@ -2659,8 +2786,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// 当前媒体的弹幕 API 基址（`settings.danmaku.apis` 第一行；空=官方源）。
   String? _danmakuApiBase(AppState app) {
-    final line = app.settings
-        .danmakuApis
+    final line = app.settings.danmakuApis
         .split('\n')
         .map((l) => l.trim())
         .firstWhere((l) => l.isNotEmpty, orElse: () => '');
@@ -2679,7 +2805,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _autoMatchDanmaku(AppState app, QueueItem it) async {
     if (!app.settings.danmakuEnabled) return;
     final key = it.key;
-    if (_danmakuKey == key && (_danmakuComments.isNotEmpty || _danmakuLoading)) {
+    if (_danmakuKey == key &&
+        (_danmakuComments.isNotEmpty || _danmakuLoading)) {
       return;
     }
     _danmakuKey = key;
@@ -2857,9 +2984,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
         onRetry: _danmakuFailed
             ? () {
                 Navigator.of(ctx).pop();
-                final item = app.queueIndex >= 0 && app.queueIndex < app.queue.length
-                    ? app.queue[app.queueIndex]
-                    : null;
+                final item =
+                    app.queueIndex >= 0 && app.queueIndex < app.queue.length
+                        ? app.queue[app.queueIndex]
+                        : null;
                 if (item != null) unawaited(_autoMatchDanmaku(app, item));
               }
             : null,
@@ -2899,8 +3027,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 落 `danmaku_selections.offset_ms`（失败落 `Failed to save danmaku offset`）。
   Future<void> _openDanmakuOffset() async {
     var offsetMs = _danmakuOffsetMs;
-    final controller = TextEditingController(
-        text: (offsetMs / 1000).toStringAsFixed(1));
+    final controller =
+        TextEditingController(text: (offsetMs / 1000).toStringAsFixed(1));
     void apply(int next, StateSetter setPanelState) {
       offsetMs = next.clamp(-60000, 60000);
       controller.text = (offsetMs / 1000).toStringAsFixed(1);
@@ -2944,7 +3072,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
               TextButton(
                 onPressed: () => apply(0, setPanelState),
                 child: Text(S.resetDefaults,
-                    style: const TextStyle(color: LexinemaColors.overlayAccent)),
+                    style:
+                        const TextStyle(color: LexinemaColors.overlayAccent)),
               ),
             ],
           ),
@@ -2993,10 +3122,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 搜索弹幕（dandanplay 文件名匹配 → 选集装载）。
   Future<void> _danmakuSearchDialog(BuildContext context) async {
     final app = context.read<AppState>();
-    final current =
-        app.queueIndex >= 0 && app.queueIndex < app.queue.length
-            ? app.queue[app.queueIndex]
-            : null;
+    final current = app.queueIndex >= 0 && app.queueIndex < app.queue.length
+        ? app.queue[app.queueIndex]
+        : null;
     final picked = await showDialog<_DanmakuPick>(
       context: context,
       builder: (ctx) => _DanmakuSearchDialog(
@@ -3132,7 +3260,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
       (label: S.playerKernel, value: 'mpv'),
       (label: S.protocol, value: protocol),
       (label: S.format, value: dash(format.isNotEmpty ? format : (ext ?? ''))),
-      (label: S.fileSize, value: sizeBytes == null ? '—' : formatBytes(sizeBytes)),
+      (
+        label: S.fileSize,
+        value: sizeBytes == null ? '—' : formatBytes(sizeBytes)
+      ),
       (
         label: S.bitrate,
         value: bitrate > 0 ? '${(bitrate / 1e6).toStringAsFixed(1)} Mbps' : '—'
@@ -3230,19 +3361,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 桌面语义为「防误触显隐」（D5：桌面触发路径未取证）。
   bool _controlsLocked = false;
 
-  /// 应用音量增强：`0%` 回到偏好音量，`100%` 为两倍（`_normalVolumeForBoost`）。
+  /// 应用音量增强：`0%` = 当前音量不变，`100%` = 两倍。
+  ///
+  /// 两个修正（P24）：
+  /// * 基准取**当前滑块音量**（`_baseVolume`），此前取落盘偏好 —— 用户拖动
+  ///   滑块后偏好还没落盘（松手才写），增强会套在旧值上，音量跳变；
+  /// * 增强后 mpv 的 `volume` 超过 100，`stream.volume` 会把 `_volume` 改成
+  ///   150 之类的值，于是音量滑块（max=100）位置失真、再拖一下就抹掉增强。
+  ///   这里把「滑块基准」与「mpv 实际音量」分开记。
   void _applyVolumeBoost(int percent) {
-    _volumeBoostPercent = percent.clamp(
-        0, PlaybackSettingsPanel.maxVolumeBoostPercent);
-    final normal = context
-        .read<AppState>()
-        .settings
-        .volume
-        .clamp(0.0, 100.0);
-    final value = PlaybackSettingsPanel.volumeForBoost(_volumeBoostPercent, normal);
-    _player.setVolume(value);
+    _volumeBoostPercent = percent.clamp(0, volumeModelMaxBoostPercent);
+    _player.setVolume(effectiveVolume(
+      base: _baseVolume,
+      boostPercent: _volumeBoostPercent,
+      muted: _muted,
+    ));
     setState(() {});
   }
+
+  /// 音量滑块基准值（0–100，不含增强；静音时为 0 但基准保留）。
+  double _baseVolume = 100.0;
 
   /// 右侧「字幕列表」面板的宽度：随窗口自适应，并留出边距。
   double _subtitlePanelWidth(BuildContext context) =>
@@ -3251,7 +3389,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 右侧「字幕列表」面板（原版 `LearningSubtitleListPanel` 的等价物）。
   Widget _subtitleListPanel(BuildContext context) {
     return Positioned(
-      top: 64,
+      // 顶边必须让开信息栏：信息栏高约 60pt（padding 14+10 + 26 按钮 + 文字），
+      // 此前取 64 会**压住**右侧三个信息栏按钮（弹幕/播放详情/播放列表），
+      // 因为它在 Stack 里排在它们之后 → 命中测试先落到面板上，
+      // 于是「字幕列表开着时那几个按钮点不动」（P24 实测定位）。
+      top: _headerBarHeight,
       right: 12,
       bottom: 104,
       width: _subtitlePanelWidth(context),
@@ -3320,9 +3462,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           },
                           child: Container(
                             height: 34,
-                            color: selected ? Colors.white12 : Colors.transparent,
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 16),
+                            color:
+                                selected ? Colors.white12 : Colors.transparent,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
                             child: Row(
                               children: [
                                 SizedBox(
@@ -3424,7 +3566,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                fontSize: 13, color: LexinemaColors.overlayTextPrimary)),
+                                fontSize: 13,
+                                color: LexinemaColors.overlayTextPrimary)),
                         trailing: IconButton(
                           icon: const Icon(Icons.close, size: 16),
                           onPressed: () => app.removeFromQueue(i),
@@ -3666,9 +3809,8 @@ class _LearningBar extends StatelessWidget {
     final effective = style;
     // 原版字幕样式生效范围：字体颜色、背景色 + 不透明度、字号缩放。
     final rawFontSize = effective == null ? 20.0 : 20.0 * scale;
-    final fontColor = effective == null
-        ? Colors.white
-        : Color(effective.fontColor);
+    final fontColor =
+        effective == null ? Colors.white : Color(effective.fontColor);
     final background = effective == null
         ? Colors.black54
         : Color(effective.backgroundColor)
@@ -3907,7 +4049,6 @@ class _WordPopupState extends State<_WordPopup> {
   }
 }
 
-
 /// 播放详情面板（右侧固定宽，行高 22pt、标签灰、值白）。
 class _DetailsPanel extends StatelessWidget {
   const _DetailsPanel({required this.rows});
@@ -3936,7 +4077,8 @@ class _DetailsPanel extends StatelessWidget {
                 onPressed: () => Navigator.of(context).pop(),
                 visualDensity: VisualDensity.compact,
                 padding: EdgeInsets.zero,
-                constraints: const BoxConstraints.tightFor(width: 24, height: 24),
+                constraints:
+                    const BoxConstraints.tightFor(width: 24, height: 24),
                 icon: const Icon(Icons.close, size: 14, color: Colors.white70),
               ),
             ],
@@ -3970,7 +4112,6 @@ class _DetailsPanel extends StatelessWidget {
     );
   }
 }
-
 
 /// 弹幕面板（信息栏弹幕按钮下方弹出）：状态行 + 搜索弹幕 + 添加弹幕。
 class _DanmakuPanel extends StatelessWidget {
@@ -4026,8 +4167,7 @@ class _DanmakuPanel extends StatelessWidget {
               if (onRetry != null)
                 TextButton(
                   onPressed: onRetry,
-                  child: Text(S.retry,
-                      style: const TextStyle(fontSize: 12.5)),
+                  child: Text(S.retry, style: const TextStyle(fontSize: 12.5)),
                 ),
             ],
           ),
@@ -4126,8 +4266,8 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
       _error = null;
     });
     try {
-      final matches = await DandanplayClient(apiBase: widget.apiBase)
-          .match(query);
+      final matches =
+          await DandanplayClient(apiBase: widget.apiBase).match(query);
       if (!mounted) return;
       setState(() {
         _matches = matches;
@@ -4148,8 +4288,8 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
     setState(() => _busy = true);
     final client = DandanplayClient(apiBase: widget.apiBase);
     try {
-      final comments = await client.comments(match.episodeId,
-          chConvert: widget.chConvert);
+      final comments =
+          await client.comments(match.episodeId, chConvert: widget.chConvert);
       if (!mounted) return;
       Navigator.of(context).pop(_DanmakuPick(
         match: match,
@@ -4221,8 +4361,8 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
                     title: Text(_matches[i].label,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 13, color: Colors.white)),
+                        style:
+                            const TextStyle(fontSize: 13, color: Colors.white)),
                     onTap: () => _pick(_matches[i]),
                   ),
                 ),

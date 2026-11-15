@@ -71,4 +71,61 @@ void main() {
 
     expect(calls, ['exitFullscreen']);
   });
+
+  testWidgets('Esc 走统一出口时始终绑定（抽屉/小窗状态也要能按）', (tester) async {
+    // 传 onEscape 后，Esc 不再依赖 theaterMode —— 播放器要在 Esc 上收
+    // 抽屉/小窗/取词浮层，那些状态都不是「全屏」（P24）。
+    var escapes = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: PlayerKeyboardShortcuts(
+        theaterMode: false,
+        onEscape: () => escapes++,
+        onPlayPause: () {},
+        onSeek: (_) {},
+        onVolume: (_) {},
+        onToggleMute: () {},
+        onToggleFullscreen: () {},
+        onExitFullscreen: () {},
+        child: const SizedBox.expand(),
+      ),
+    ));
+    await tester.pump();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(escapes, 1);
+  });
+
+  testWidgets('未传 onEscape 时保持旧绑定：Esc 只在全屏时触发退出全屏', (tester) async {
+    await tester.pumpWidget(host(theaterMode: false));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(calls, isEmpty);
+
+    await tester.pumpWidget(host(theaterMode: true));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+    expect(calls, <String>['exitFullscreen']);
+  });
+
+  test('onEscape 优先于 theaterMode 分支（不会同时绑两个处理）', () {
+    PlayerKeyboardShortcuts build(VoidCallback? escape) => PlayerKeyboardShortcuts(
+          theaterMode: true,
+          onEscape: escape,
+          onPlayPause: () {},
+          onSeek: (_) {},
+          onVolume: (_) {},
+          onToggleMute: () {},
+          onToggleFullscreen: () {},
+          onExitFullscreen: () {},
+          child: const SizedBox(),
+        );
+    final withEscape = build(() {}).bindings();
+    final escKey = const SingleActivator(LogicalKeyboardKey.escape);
+    expect(withEscape[escKey], isNotNull);
+    // 只绑一条 Esc（有 onEscape 时不会再绑 onExitFullscreen）。
+    expect(withEscape.keys.where((k) => k == escKey), hasLength(1));
+  });
 }
