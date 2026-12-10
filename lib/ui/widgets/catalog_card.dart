@@ -144,7 +144,7 @@ class CatalogCard extends StatelessWidget {
           child: Icon(icon,
               size: 15,
               color:
-                  active ? LexinemaColors.accent : LexinemaColors.textPrimary),
+                  active ? LexinemaColors.accent : Colors.white),
         ),
       ),
     );

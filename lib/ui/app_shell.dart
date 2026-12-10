@@ -14,6 +14,7 @@ import 'server_home_screen.dart';
 import 'sources_screen.dart';
 import 'player_screen.dart';
 import 'videos_screen.dart';
+import 'vocab_screen.dart';
 import 'widgets/cached_remote_image.dart';
 import '../l10n/app_strings.dart';
 
@@ -23,7 +24,7 @@ import '../l10n/app_strings.dart';
 /// P17(G1):补「首页」页签并落地 openSourceBranch 语义——进入 Emby 服务器
 /// 不再切独立页签,而是把服务器分支叠加在「首页」内(原版 ServerBranchesRoute
 /// /AppBarHomeButton 符号证据);「服务器」分组头仍进管理页。
-enum NavTarget { home, videos, favorites, search, servers, files }
+enum NavTarget { home, videos, favorites, vocab, search, servers, files }
 
 /// 复刻原版 app_shell:自绘深色侧栏(220pt,选中块 #464545 36pt 高,
 /// iconsax 图标)+ fullSizeContentView 布局。
@@ -124,6 +125,8 @@ class _AppShellState extends State<AppShell> {
                         VideosScreen(collapsed: !_expanded),
                       NavTarget.favorites =>
                         FavoritesScreen(collapsed: !_expanded),
+                      NavTarget.vocab =>
+                        VocabScreen(collapsed: !_expanded),
                       NavTarget.search => const SearchScreen(),
                       // 服务器分组头:管理页(分支打开走「首页」,见 openSourceBranch)。
                       NavTarget.servers => SourcesScreen(
@@ -234,6 +237,12 @@ class _AppShellState extends State<AppShell> {
                     iconSelected: IconsaxPlusBold.heart,
                     label: S.favorites,
                     target: NavTarget.favorites,
+                  ),
+                  _navItem(
+                    icon: Icons.menu_book_outlined,
+                    iconSelected: Icons.menu_book,
+                    label: S.vocabBook,
+                    target: NavTarget.vocab,
                   ),
                   _navItem(
                     icon: IconsaxPlusLinear.search_normal,

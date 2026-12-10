@@ -102,7 +102,7 @@ class WordHoverCard extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                          fontSize: 13, color: Colors.lightBlueAccent),
+                          fontSize: 13, height: 1.35, color: Color(0xFFE5E5EA)),
                     ),
                   ),
             ],

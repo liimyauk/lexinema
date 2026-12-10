@@ -35,7 +35,7 @@ class LearningSubtitleListPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final accent = Theme.of(context).colorScheme.primary;
+    const accent = LexinemaColors.overlayAccent;
     return Material(
       color: LexinemaColors.overlaySidebar,
       elevation: 12,
@@ -93,7 +93,7 @@ class LearningSubtitleListPanel extends StatelessWidget {
                         child: Container(
                           decoration: BoxDecoration(
                             color: selected
-                                ? LexinemaColors.tabSelected
+                                ? LexinemaColors.overlaySelected
                                 : Colors.transparent,
                             border: Border(
                               left: BorderSide(
