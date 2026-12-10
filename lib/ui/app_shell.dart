@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:provider/provider.dart';
@@ -14,6 +16,7 @@ import 'server_home_screen.dart';
 import 'sources_screen.dart';
 import 'player_screen.dart';
 import 'videos_screen.dart';
+import 'vocab_screen.dart';
 import 'widgets/cached_remote_image.dart';
 import '../l10n/app_strings.dart';
 
@@ -23,7 +26,7 @@ import '../l10n/app_strings.dart';
 /// P17(G1):补「首页」页签并落地 openSourceBranch 语义——进入 Emby 服务器
 /// 不再切独立页签,而是把服务器分支叠加在「首页」内(原版 ServerBranchesRoute
 /// /AppBarHomeButton 符号证据);「服务器」分组头仍进管理页。
-enum NavTarget { home, videos, favorites, search, servers, files }
+enum NavTarget { home, videos, favorites, vocab, search, servers, files }
 
 /// 复刻原版 app_shell:自绘深色侧栏(220pt,选中块 #464545 36pt 高,
 /// iconsax 图标)+ fullSizeContentView 布局。
@@ -124,6 +127,8 @@ class _AppShellState extends State<AppShell> {
                         VideosScreen(collapsed: !_expanded),
                       NavTarget.favorites =>
                         FavoritesScreen(collapsed: !_expanded),
+                      NavTarget.vocab =>
+                        VocabScreen(collapsed: !_expanded),
                       NavTarget.search => const SearchScreen(),
                       // 服务器分组头:管理页(分支打开走「首页」,见 openSourceBranch)。
                       NavTarget.servers => SourcesScreen(
@@ -169,7 +174,9 @@ class _AppShellState extends State<AppShell> {
         .where((s) => _sidebarVisible(app, s, isServer: false))
         .toList();
 
-    return Container(
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
       width: width,
       color: LexinemaColors.sidebar,
       child: Column(
@@ -234,6 +241,12 @@ class _AppShellState extends State<AppShell> {
                     iconSelected: IconsaxPlusBold.heart,
                     label: S.favorites,
                     target: NavTarget.favorites,
+                  ),
+                  _navItem(
+                    icon: Icons.menu_book_outlined,
+                    iconSelected: Icons.menu_book,
+                    label: S.vocabBook,
+                    target: NavTarget.vocab,
                   ),
                   _navItem(
                     icon: IconsaxPlusLinear.search_normal,
@@ -664,66 +677,210 @@ class MediaGrid extends StatelessWidget {
   }
 }
 
-/// 海报卡(原版 media_card 风格:圆角海报 + 下方两行标题)。
-class PosterCard extends StatelessWidget {
+/// 海报卡（圆角海报 + 悬停微缩放与毛玻璃播放钮 + 标题/年份信息）。
+class PosterCard extends StatefulWidget {
   const PosterCard({super.key, required this.item});
   final QueueItem item;
 
   @override
+  State<PosterCard> createState() => _PosterCardState();
+}
+
+class _PosterCardState extends State<PosterCard> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: () async {
-        final app = context.read<AppState>();
-        // 剧集壳展开整剧集列表；历史卡片可能带着重启后失效的缓存 URL，
-        // 重放前按历史重建目标。
-        final queue = await app.playbackQueueFor(item);
-        if (queue.isEmpty) return;
-        app.playNow(queue);
-        if (context.mounted) openPlayerScreen(context);
-      },
-      borderRadius: BorderRadius.circular(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                color: LexinemaColors.card,
-                child: item.posterUrl != null
-                    ? CachedRemoteImage(url: item.posterUrl!)
-                    : Center(
-                        child: Icon(Icons.movie_outlined,
-                            size: 36, color: LexinemaColors.textSecondary)),
+    final item = widget.item;
+    final hasYear = item.year != null && item.year! > 0;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () async {
+          final app = context.read<AppState>();
+          // 剧集壳展开整剧集列表；历史卡片可能带着重启后失效的缓存 URL，
+          // 重放前按历史重建目标。
+          final queue = await app.playbackQueueFor(item);
+          if (queue.isEmpty) return;
+          app.playNow(queue);
+          if (context.mounted) openPlayerScreen(context);
+        },
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _hovered
+                        ? LexinemaColors.accent.withValues(alpha: 0.55)
+                        : LexinemaColors.divider,
+                    width: _hovered ? 1.5 : 1,
+                  ),
+                  boxShadow: _hovered
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: LexinemaColors.isLight ? 0.16 : 0.42,
+                            ),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ]
+                      : const [],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      AnimatedScale(
+                        scale: _hovered ? 1.04 : 1.0,
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        child: Container(
+                          color: LexinemaColors.card,
+                          child: item.posterUrl != null
+                              ? CachedRemoteImage(url: item.posterUrl!)
+                              : Center(
+                                  child: Icon(Icons.movie_outlined,
+                                      size: 36,
+                                      color: LexinemaColors.textSecondary)),
+                        ),
+                      ),
+                      IgnorePointer(
+                        child: AnimatedOpacity(
+                          opacity: _hovered ? 1 : 0,
+                          duration: const Duration(milliseconds: 160),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.20),
+                                  Colors.black.withValues(alpha: 0.42),
+                                ],
+                              ),
+                            ),
+                            child: Center(
+                              child: ClipOval(
+                                child: BackdropFilter(
+                                  filter:
+                                      ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                                  child: Container(
+                                    width: 42,
+                                    height: 42,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.45),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.25),
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.play_arrow_rounded,
+                                      color: Colors.white,
+                                      size: 24,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            item.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            const SizedBox(height: 8),
+            Text(
+              item.title,
+              maxLines: hasYear ? 1 : 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
                 fontSize: 13,
+                fontWeight: FontWeight.w500,
                 height: 1.25,
-                color: LexinemaColors.textPrimary),
-          ),
-        ],
+                color: LexinemaColors.textPrimary,
+              ),
+            ),
+            if (hasYear) ...[
+              const SizedBox(height: 2),
+              Text(
+                '${item.year}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: LexinemaColors.textSecondary,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
 }
 
-/// 空态提示(原版文案风格)。
+/// 空态提示（轻量化图标容器 + 提示文案 + 可选引导按钮）。
 class EmptyHint extends StatelessWidget {
-  const EmptyHint({super.key, required this.text});
+  const EmptyHint({
+    super.key,
+    required this.text,
+    this.icon = Icons.inbox_outlined,
+    this.action,
+  });
+
   final String text;
+  final IconData icon;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Text(text,
-          style: TextStyle(fontSize: 15, color: LexinemaColors.textSecondary)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: LexinemaColors.card,
+                shape: BoxShape.circle,
+                border: Border.all(color: LexinemaColors.divider),
+              ),
+              child: Icon(icon, size: 24, color: LexinemaColors.textSecondary),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              text,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14.5,
+                color: LexinemaColors.textSecondary,
+              ),
+            ),
+            if (action != null) ...[
+              const SizedBox(height: 14),
+              action!,
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

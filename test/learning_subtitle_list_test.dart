@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexinema/l10n/app_strings.dart';
 import 'package:lexinema/subtitles/subtitle_parsers.dart';
+import 'package:lexinema/theme/lexinema_colors.dart';
 import 'package:lexinema/ui/widgets/player/learning_subtitle_list.dart';
 
 /// 右侧字幕列表（原 PRO「字幕列表」，现为基础免费功能）。
@@ -65,5 +66,56 @@ void main() {
   testWidgets('没有字幕时显示空态', (tester) async {
     await pumpPanel(tester, onSeek: (_) {}, onClose: () {}, list: const []);
     expect(find.text(S.noSubtitles), findsOneWidget);
+  });
+
+  testWidgets('亮色主题下选中行仍使用暗色浮层高亮（避免浅灰底配白字）', (tester) async {
+    LexinemaColors.configure(
+      brightness: Brightness.light,
+      accent: LexinemaColors.accentFallback,
+    );
+    addTearDown(() => LexinemaColors.configure(
+          brightness: Brightness.dark,
+          accent: LexinemaColors.accentFallback,
+        ));
+
+    await pumpPanel(tester, onSeek: (_) {}, onClose: () {}, currentIndex: 1);
+
+    final containers = tester
+        .widgetList<Container>(find.byType(Container))
+        .where((c) => c.decoration is BoxDecoration)
+        .toList();
+    final highlighted = containers.where((c) =>
+        (c.decoration! as BoxDecoration).color ==
+        LexinemaColors.overlaySelected);
+    expect(highlighted, isNotEmpty);
+  });
+
+  testWidgets('支持台词实时搜索过滤与单句循环回调', (tester) async {
+    SubtitleCue? looped;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 340,
+            height: 480,
+            child: LearningSubtitleListPanel(
+              cues: cues,
+              currentIndex: 0,
+              onSeek: (_) {},
+              onClose: () {},
+              onLoopCue: (c) => looped = c,
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.enterText(find.byType(TextField), '第三');
+    await tester.pump();
+    expect(find.text('第三句'), findsOneWidget);
+    expect(find.text('第一句'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.repeat_one));
+    expect(looped?.text, '第三句');
   });
 }

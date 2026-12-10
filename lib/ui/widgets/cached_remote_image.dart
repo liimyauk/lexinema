@@ -14,11 +14,6 @@ abstract class CoverImageLoader {
 }
 
 /// 默认实现:经 [ImageCacheService] + 媒体服务器客户端链取图并落盘。
-///
-/// 原版会把封面落盘进 `lexinemaImageCache/<uuid v1>.<ext>` +
-/// `lexinemaImageCache.db(cacheObject)`（键 = URL，实测见快照
-/// `snapshots/orig/db/lexinemaImageCache.db.dump.sql`）。克隆此前用
-/// `Image.network` 直连导致缓存恒为 0 条——本组件收口该差异。
 class AppStateCoverImageLoader implements CoverImageLoader {
   AppStateCoverImageLoader(this._app);
 
@@ -26,15 +21,12 @@ class AppStateCoverImageLoader implements CoverImageLoader {
 
   @override
   Future<Uint8List?> load(String url) async {
-    // 本地海报（PosterStore 落盘的 `metadata/posters/<hash>.jpg` 绝对路径）。
     if (url.startsWith('/')) {
       final file = File(url);
       return file.existsSync() ? await file.readAsBytes() : null;
     }
     final cached = await _app.imageCache.get(url);
     if (cached != null) return cached.readAsBytes();
-    // 不挂脱敏日志（原版图片请求无 lexinema.source.* 请求行证据），
-    // 但走同一代理 + 陈旧重试链。
     final client =
         _app.mediaServerClients.create(subsystem: 'lexinema.media', logged: false);
     final response = await client.get(Uri.parse(url));
@@ -44,7 +36,7 @@ class AppStateCoverImageLoader implements CoverImageLoader {
   }
 }
 
-/// 走 `ImageCacheService` 的远程图片。
+/// 走 `ImageCacheService` 的远程图片（带柔和淡入过渡，减少网格加载闪烁）。
 class CachedRemoteImage extends StatefulWidget {
   const CachedRemoteImage({
     super.key,
@@ -68,8 +60,7 @@ class _CachedRemoteImageState extends State<CachedRemoteImage> {
   bool _failed = false;
 
   CoverImageLoader get _loader =>
-      widget.loader ??
-      AppStateCoverImageLoader(context.read<AppState>());
+      widget.loader ?? AppStateCoverImageLoader(context.read<AppState>());
 
   @override
   void didUpdateWidget(CachedRemoteImage oldWidget) {
@@ -105,24 +96,46 @@ class _CachedRemoteImageState extends State<CachedRemoteImage> {
 
   @override
   Widget build(BuildContext context) {
+    final Widget child;
     if (_bytes != null) {
-      return Image.memory(_bytes!, fit: widget.fit, gaplessPlayback: true);
-    }
-    if (_failed) {
-      return Center(
-        child: Icon(Icons.movie_outlined,
-            size: 36, color: LexinemaColors.textSecondary),
+      child = Image.memory(
+        _bytes!,
+        key: ValueKey(widget.url),
+        fit: widget.fit,
+        width: double.infinity,
+        height: double.infinity,
+        gaplessPlayback: true,
+      );
+    } else if (_failed) {
+      child = ColoredBox(
+        key: const ValueKey('failed'),
+        color: LexinemaColors.card,
+        child: Center(
+          child: Icon(
+            Icons.movie_outlined,
+            size: 36,
+            color: LexinemaColors.textSecondary,
+          ),
+        ),
+      );
+    } else {
+      child = ColoredBox(
+        key: const ValueKey('loading'),
+        color: LexinemaColors.card,
       );
     }
-    return ColoredBox(
-      color: LexinemaColors.card,
-      child: Center(
-        child: SizedBox(
-          width: 16,
-          height: 16,
-          child: CircularProgressIndicator(strokeWidth: 2),
-        ),
+
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      switchInCurve: Curves.easeOut,
+      layoutBuilder: (currentChild, previousChildren) => Stack(
+        fit: StackFit.expand,
+        children: [
+          ...previousChildren,
+          if (currentChild != null) currentChild,
+        ],
       ),
+      child: child,
     );
   }
 }

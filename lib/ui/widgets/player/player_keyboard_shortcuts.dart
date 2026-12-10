@@ -1,21 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-/// 播放器键盘快捷键（P19 轮落地，P19.4 抽成可测组件）。
+/// 播放器键盘快捷键。
 ///
-/// 原版证据：二进制符号 `_initKeyboard`/`_keyboard`/`_macShortcuts`
-/// /`_macDisablingTextShortcuts`（播放器确有键盘处理）；**具体绑定不可恢复
-/// （D5）**，按键集按 mpv/mac 播放器惯例重建：
-///
-/// * 空格 = 播放/暂停（播完态回 0 重播，与播放按钮同径）
+/// 基础播放：
+/// * 空格 = 播放/暂停
 /// * ← / → = 快退/快进 5 秒
 /// * ↑ / ↓ = 音量 ±5
 /// * M = 静音/取消静音
 /// * F = 全屏切换（theaterMode）
-/// * Esc = 退出全屏（仅全屏时绑定）
+/// * Esc = 退出全屏或收起浮层
 ///
-/// 独立成组件是为了让「按键 → 回调」的映射可以直接用
-/// `tester.sendKeyEvent` 做回归测试（PlayerScreen 挂着真 mpv 无法整屏注入）。
+/// 语言学习与倍速（可选绑定）：
+/// * A / Shift+← = 上一句；D / Shift+→ = 下一句
+/// * R = 单句循环/复读当前句
+/// * T = 切换译文遮罩（盲听模式）
+/// * [ / ] = 减速 / 加速；\ = 恢复 1.0x
 class PlayerKeyboardShortcuts extends StatelessWidget {
   const PlayerKeyboardShortcuts({
     super.key,
@@ -28,6 +28,13 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
     required this.onExitFullscreen,
     this.onEscape,
     this.theaterMode = false,
+    this.onPreviousSentence,
+    this.onNextSentence,
+    this.onRepeatSentence,
+    this.onToggleTranslation,
+    this.onSpeedDown,
+    this.onSpeedUp,
+    this.onSpeedReset,
   });
 
   final Widget child;
@@ -43,13 +50,19 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
   final VoidCallback onToggleFullscreen;
   final VoidCallback onExitFullscreen;
 
-  /// Esc 的统一处理（优先于「仅全屏时退出全屏」）：播放器在 Esc 上还要收
-  /// 抽屉/小窗/取词浮层，这些状态下也要能按 Esc 退出。为 null 时按键集与
-  /// 旧行为一致（只在 [theaterMode] 时绑定 onExitFullscreen）。
+  /// Esc 的统一处理（优先于「仅全屏时退出全屏」）。
   final VoidCallback? onEscape;
 
   /// 是否处于全屏（theaterMode）：决定 Esc 是否绑定。
   final bool theaterMode;
+
+  final VoidCallback? onPreviousSentence;
+  final VoidCallback? onNextSentence;
+  final VoidCallback? onRepeatSentence;
+  final VoidCallback? onToggleTranslation;
+  final VoidCallback? onSpeedDown;
+  final VoidCallback? onSpeedUp;
+  final VoidCallback? onSpeedReset;
 
   /// 按键 → 回调映射（测试也用它核对按键集）。
   Map<ShortcutActivator, VoidCallback> bindings() =>
@@ -69,14 +82,30 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
           const SingleActivator(LogicalKeyboardKey.escape): onEscape!
         else if (theaterMode)
           const SingleActivator(LogicalKeyboardKey.escape): onExitFullscreen,
+        if (onPreviousSentence != null) ...{
+          const SingleActivator(LogicalKeyboardKey.keyA): onPreviousSentence!,
+          const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true):
+              onPreviousSentence!,
+        },
+        if (onNextSentence != null) ...{
+          const SingleActivator(LogicalKeyboardKey.keyD): onNextSentence!,
+          const SingleActivator(LogicalKeyboardKey.arrowRight, shift: true):
+              onNextSentence!,
+        },
+        if (onRepeatSentence != null)
+          const SingleActivator(LogicalKeyboardKey.keyR): onRepeatSentence!,
+        if (onToggleTranslation != null)
+          const SingleActivator(LogicalKeyboardKey.keyT): onToggleTranslation!,
+        if (onSpeedDown != null)
+          const SingleActivator(LogicalKeyboardKey.bracketLeft): onSpeedDown!,
+        if (onSpeedUp != null)
+          const SingleActivator(LogicalKeyboardKey.bracketRight): onSpeedUp!,
+        if (onSpeedReset != null)
+          const SingleActivator(LogicalKeyboardKey.backslash): onSpeedReset!,
       };
 
   @override
   Widget build(BuildContext context) {
-    // 注意嵌套方向：按键事件从**主焦点节点向上**派发，CallbackShortcuts
-    // 的内部处理器挂在自己包裹的 Focus 上——Focus 必须在 CallbackShortcuts
-    // **之内**（Flutter 文档标准形态）。反过来包（Focus 在外）时快捷键
-    // 永远收不到按键（P19.4 实测：sendKeyEvent 全部不触发）。
     return CallbackShortcuts(
       bindings: bindings(),
       child: Focus(

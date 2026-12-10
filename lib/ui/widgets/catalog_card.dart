@@ -1,16 +1,15 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 
+import '../../l10n/app_strings.dart';
 import '../../sources/media_source.dart';
 import '../../theme/lexinema_colors.dart';
-import '../../l10n/app_strings.dart';
 import 'cached_remote_image.dart';
 
-/// 服务器条目海报卡（原版 media_card 风格：圆角海报 + 下方两行标题 +
-/// 已看/收藏角标 + 续播进度条）。
-///
-/// 自旧 `ServerCatalogScreen._ServerCard` 提取为公共件（P17）：服务器首页
-/// 横滑栏目、查看全部列表页、库详情页网格共用同一张卡。
-class CatalogCard extends StatelessWidget {
+/// 服务器条目海报卡（圆角海报 + 悬停微缩放与毛玻璃播放钮 + 按需显隐角标 +
+/// 续播进度条 + 标题/年份信息）。
+class CatalogCard extends StatefulWidget {
   const CatalogCard({
     super.key,
     required this.item,
@@ -25,90 +24,204 @@ class CatalogCard extends StatelessWidget {
   final VoidCallback onTogglePlayed;
 
   @override
+  State<CatalogCard> createState() => _CatalogCardState();
+}
+
+class _CatalogCardState extends State<CatalogCard> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onOpen,
-      borderRadius: BorderRadius.circular(12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: Stack(
-              children: [
-                Positioned.fill(
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      color: LexinemaColors.card,
-                      child: item.posterUrl != null
-                          ? CachedRemoteImage(url: item.posterUrl!)
-                          : Center(
-                              child: Icon(Icons.movie_outlined,
-                                  size: 36, color: LexinemaColors.textSecondary)),
-                    ),
+    final item = widget.item;
+    final showFav = _hovered || item.favorite;
+    final showPlayed = _hovered || item.played;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onOpen,
+        behavior: HitTestBehavior.opaque,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: _hovered
+                        ? LexinemaColors.accent.withValues(alpha: 0.55)
+                        : LexinemaColors.divider,
+                    width: _hovered ? 1.5 : 1,
                   ),
+                  boxShadow: _hovered
+                      ? [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: LexinemaColors.isLight ? 0.16 : 0.42,
+                            ),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ]
+                      : const [],
                 ),
-                // 已看 / 续播进度角标。
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: _progressBar(),
-                ),
-                Positioned(
-                  top: 4,
-                  right: 4,
-                  child: Row(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: Stack(
+                    fit: StackFit.expand,
                     children: [
-                      _badgeButton(
-                        icon: item.favorite
-                            ? Icons.favorite
-                            : Icons.favorite_border,
-                        active: item.favorite,
-                        tooltip: item.favorite
-                            ? S.unfavoriteAction
-                            : S.favoriteAction,
-                        onTap: onToggleFavorite,
+                      AnimatedScale(
+                        scale: _hovered ? 1.04 : 1.0,
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        child: Container(
+                          color: LexinemaColors.card,
+                          child: item.posterUrl != null
+                              ? CachedRemoteImage(url: item.posterUrl!)
+                              : Center(
+                                  child: Icon(
+                                    Icons.movie_outlined,
+                                    size: 36,
+                                    color: LexinemaColors.textSecondary,
+                                  ),
+                                ),
+                        ),
                       ),
-                      const SizedBox(width: 2),
-                      _badgeButton(
-                        icon: item.played
-                            ? Icons.check_circle
-                            : Icons.check_circle_outline,
-                        active: item.played,
-                        tooltip:
-                            item.played ? S.unwatchedAction : S.markWatched,
-                        onTap: onTogglePlayed,
+                      // 悬停柔暗遮罩 + 居中毛玻璃播放图标
+                      IgnorePointer(
+                        child: AnimatedOpacity(
+                          opacity: _hovered ? 1 : 0,
+                          duration: const Duration(milliseconds: 160),
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.black.withValues(alpha: 0.20),
+                                  Colors.black.withValues(alpha: 0.42),
+                                ],
+                              ),
+                            ),
+                            child: Center(
+                              child: ClipOval(
+                                child: BackdropFilter(
+                                  filter:
+                                      ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                                  child: Container(
+                                    width: 42,
+                                    height: 42,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.45),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.25),
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.play_arrow_rounded,
+                                      color: Colors.white,
+                                      size: 24,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      // 续播进度条
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: _progressBar(item),
+                      ),
+                      // 右上角收藏 / 已看：平时仅保留已激活项，悬停时全部显现
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (showFav)
+                              _badgeButton(
+                                icon: item.favorite
+                                    ? Icons.favorite
+                                    : Icons.favorite_border,
+                                active: item.favorite,
+                                tooltip: item.favorite
+                                    ? S.unfavoriteAction
+                                    : S.favoriteAction,
+                                onTap: widget.onToggleFavorite,
+                              ),
+                            if (showFav && showPlayed) const SizedBox(width: 4),
+                            if (showPlayed)
+                              _badgeButton(
+                                icon: item.played
+                                    ? Icons.check_circle
+                                    : Icons.check_circle_outline,
+                                active: item.played,
+                                tooltip: item.played
+                                    ? S.unwatchedAction
+                                    : S.markWatched,
+                                onTap: widget.onTogglePlayed,
+                              ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
                 ),
-              ],
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(item.title,
-              maxLines: 2,
+            const SizedBox(height: 8),
+            Text(
+              item.title,
+              maxLines: item.year != null && item.year! > 0 ? 1 : 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                  fontSize: 13,
-                  height: 1.25,
-                  color: LexinemaColors.textPrimary)),
-        ],
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                height: 1.25,
+                color: LexinemaColors.textPrimary,
+              ),
+            ),
+            if (item.year != null && item.year! > 0) ...[
+              const SizedBox(height: 2),
+              Text(
+                '${item.year}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: LexinemaColors.textSecondary,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
 
-  Widget _progressBar() {
+  Widget _progressBar(CatalogItem item) {
     final total = item.runTimeTicks ?? 0;
     final pos = item.positionTicks ?? 0;
     if (total <= 0 || pos <= 0) return const SizedBox.shrink();
     final fraction = (pos / total).clamp(0.0, 1.0);
     return Container(
-      height: 3,
-      margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      height: 3.5,
+      margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.black45,
+        color: Colors.black54,
         borderRadius: BorderRadius.circular(2),
       ),
       child: FractionallySizedBox(
@@ -136,15 +249,16 @@ class CatalogCard extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(20),
         child: Container(
-          padding: const EdgeInsets.all(4),
-          decoration: const BoxDecoration(
-            color: Colors.black45,
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.52),
             shape: BoxShape.circle,
           ),
-          child: Icon(icon,
-              size: 15,
-              color:
-                  active ? LexinemaColors.accent : LexinemaColors.textPrimary),
+          child: Icon(
+            icon,
+            size: 14,
+            color: active ? LexinemaColors.accent : Colors.white,
+          ),
         ),
       ),
     );
