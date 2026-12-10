@@ -89,4 +89,33 @@ void main() {
         LexinemaColors.overlaySelected);
     expect(highlighted, isNotEmpty);
   });
+
+  testWidgets('支持台词实时搜索过滤与单句循环回调', (tester) async {
+    SubtitleCue? looped;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SizedBox(
+            width: 340,
+            height: 480,
+            child: LearningSubtitleListPanel(
+              cues: cues,
+              currentIndex: 0,
+              onSeek: (_) {},
+              onClose: () {},
+              onLoopCue: (c) => looped = c,
+            ),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.enterText(find.byType(TextField), '第三');
+    await tester.pump();
+    expect(find.text('第三句'), findsOneWidget);
+    expect(find.text('第一句'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.repeat_one));
+    expect(looped?.text, '第三句');
+  });
 }

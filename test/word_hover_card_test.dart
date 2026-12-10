@@ -54,4 +54,24 @@ void main() {
     );
     expect(find.text(S.noDictionaryResult), findsOneWidget);
   });
+
+  testWidgets('交互模式下支持点击发音与一键收藏生词', (tester) async {
+    var spoken = false;
+    var toggled = false;
+    await pumpCard(
+      tester,
+      WordHoverCard(
+        word: 'quick',
+        entry: const DictionaryEntry(word: 'quick'),
+        saved: false,
+        onSpeak: () => spoken = true,
+        onToggleVocab: () => toggled = true,
+      ),
+    );
+
+    await tester.tap(find.byTooltip(S.speak));
+    await tester.tap(find.byTooltip(S.addToVocab));
+    expect(spoken, isTrue);
+    expect(toggled, isTrue);
+  });
 }

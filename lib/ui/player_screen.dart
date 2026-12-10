@@ -124,6 +124,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   /// 播放器错误态（原版文案「播放器遇到意外错误，播放已停止。」）。
   bool _playerError = false;
+  SubtitleCue? _loopingCue;
+  bool _hideTranslation = false;
   bool _muted = false;
 
   /// 静音前的音量（取消静音恢复到原值而不是硬编码 100）。
@@ -321,6 +323,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
         if (sentenceChanged) _subtitleIndex = sentenceIndex;
         setState(() => _position = p);
         if (sentenceChanged) _scrollSubtitleListTo(sentenceIndex);
+        final loopCue = _loopingCue;
+        if (loopCue != null && _playing && p >= loopCue.end) {
+          unawaited(_player.seek(loopCue.start));
+        }
         _reporter?.tick(position: p, duration: _duration, paused: !_playing);
         // 1.1.1 片段自动跳过（模式 = 自动跳过 且当前正在片头/片尾区间内）。
         _maybeAutoSkipSegment();
@@ -1328,7 +1334,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _hoverWordDelay?.cancel();
     _hoverWordHide?.cancel();
     // 单词间隙移动时给一点宽限，避免换词时浮卡闪断。
-    _hoverWordHide = Timer(const Duration(milliseconds: 100), () {
+    _hoverWordHide = Timer(const Duration(milliseconds: 180), () {
       if (mounted) _hideHoverWord();
     });
   }
@@ -1362,6 +1368,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
     overlay.markNeedsBuild();
   }
 
+  void _toggleLoopCue(SubtitleCue cue) {
+    setState(() {
+      if (_loopingCue?.start == cue.start) {
+        _loopingCue = null;
+      } else {
+        _loopingCue = cue;
+        unawaited(_player.seek(cue.start));
+      }
+    });
+  }
+
+  void _nudgeRate(double delta) {
+    final next = ((_rate + delta) * 4).round() / 4.0;
+    unawaited(_setRate(next.clamp(0.5, 3.0)));
+  }
+
   Widget _buildHoverOverlay(BuildContext overlayContext) {
     final size = MediaQuery.sizeOf(overlayContext);
     const cardWidth = 300.0;
@@ -1371,14 +1393,49 @@ class _PlayerScreenState extends State<PlayerScreen> {
     var top = _hoverWordAnchor.dy - 180;
     if (top < margin) top = _hoverWordAnchor.dy + 26;
     if (top + 180 > size.height) top = size.height - 192;
+    final cleanWord = _hoverWord.replaceAll(RegExp(r"[^A-Za-z'-]"), '');
+    final vocab = context.read<VocabStore>();
+    final app = context.read<AppState>();
+    final saved = cleanWord.isNotEmpty && vocab.contains(cleanWord);
     return Positioned(
       left: left,
       top: top,
-      width: cardWidth,
+      width: 310.0,
       child: WordHoverCard(
         word: _hoverWord,
         entry: _hoverWordEntry,
         loading: _hoverWordLoading,
+        saved: saved,
+        onHoverEnter: () => _hoverWordHide?.cancel(),
+        onHoverExit: _onWordHoverExit,
+        onSpeak: cleanWord.isEmpty
+            ? null
+            : () => app.tts.speak(cleanWord).catchError((_) {}),
+        onToggleVocab: cleanWord.isEmpty
+            ? null
+            : () async {
+                if (vocab.contains(cleanWord)) {
+                  await vocab.remove(cleanWord);
+                } else {
+                  final def = _hoverWordEntry?.definitions.firstOrNull;
+                  final trans = def == null ? '' : def.meanings.join('；');
+                  final mediaTitle = app.queueIndex >= 0 &&
+                          app.queueIndex < app.queue.length
+                      ? app.queue[app.queueIndex].title
+                      : '';
+                  await vocab.add(VocabEntry(
+                    word: cleanWord,
+                    translation: trans,
+                    context: _hoverCue?.plainText ?? '',
+                    mediaTitle: mediaTitle,
+                    addedAt: DateTime.now(),
+                  ));
+                }
+                if (mounted) {
+                  _hoverWordOverlay?.markNeedsBuild();
+                  setState(() {});
+                }
+              },
       ),
     );
   }
@@ -1524,6 +1581,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
         onToggleFullscreen: _toggleFullscreen,
         onExitFullscreen: _exitFullscreen,
         onEscape: _handleEscape,
+        onPreviousSentence: previousSentence == null
+            ? null
+            : () => _seekToSentence(previousSentence),
+        onNextSentence:
+            nextSentence == null ? null : () => _seekToSentence(nextSentence),
+        onRepeatSentence: cue == null ? null : () => _toggleLoopCue(cue),
+        onToggleTranslation: () =>
+            setState(() => _hideTranslation = !_hideTranslation),
+        onSpeedDown: () => _nudgeRate(-0.25),
+        onSpeedUp: () => _nudgeRate(0.25),
+        onSpeedReset: () => unawaited(_setRate(1.0)),
         child: MouseRegion(
           onHover: (e) {
             final overBar = _isOverLearningBar(e.position);
@@ -1653,6 +1721,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           }
                         },
                         translate: () => _translateCue(cue.plainText),
+                        hideTranslation: _hideTranslation,
+                        onToggleTranslation: () => setState(
+                            () => _hideTranslation = !_hideTranslation),
+                        looping: _loopingCue?.start == cue.start,
+                        onToggleLoop: () => _toggleLoopCue(cue),
+                        isWordSaved: (w) {
+                          final clean = w.replaceAll(RegExp(r"[^A-Za-z'-]"), '');
+                          return clean.isNotEmpty &&
+                              context.read<VocabStore>().contains(clean);
+                        },
                       ),
                     ),
                   ),
@@ -3404,6 +3482,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         onSeek: _seekToSentence,
         onClose: () => setState(() => _subtitleListOpen = false),
         scrollController: _subtitleScroll,
+        loopingCueStart: _loopingCue?.start,
+        onLoopCue: _toggleLoopCue,
       ),
     );
   }
@@ -3779,9 +3859,19 @@ class _LearningBar extends StatelessWidget {
     this.translate,
     this.style,
     this.scale = 1.0,
+    this.hideTranslation = false,
+    this.onToggleTranslation,
+    this.looping = false,
+    this.onToggleLoop,
+    this.isWordSaved,
   });
 
   final SubtitleCue cue;
+  final bool hideTranslation;
+  final VoidCallback? onToggleTranslation;
+  final bool looping;
+  final VoidCallback? onToggleLoop;
+  final bool Function(String word)? isWordSaved;
 
   /// 播放器字幕样式（1.2.0 `settings.player.subtitleStyle`）；null = 使用字幕
   /// 文件自带样式（「原始字幕样式」开着），此时只按默认外观画。
@@ -3855,11 +3945,19 @@ class _LearningBar extends StatelessWidget {
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 2, vertical: 1),
-                            child: Text(w,
-                                style: TextStyle(
-                                    fontSize: rawFontSize,
-                                    color: fontColor,
-                                    height: 1.3)),
+                            child: Text(
+                              w,
+                              style: TextStyle(
+                                fontSize: rawFontSize,
+                                color: fontColor,
+                                height: 1.3,
+                                decoration: (isWordSaved?.call(w) ?? false)
+                                    ? TextDecoration.underline
+                                    : TextDecoration.none,
+                                decorationColor: LexinemaColors.overlayAccent,
+                                decorationThickness: 1.8,
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -3883,10 +3981,66 @@ class _LearningBar extends StatelessWidget {
                   icon: const Icon(Icons.record_voice_over,
                       size: 18, color: Colors.white70),
                 ),
+              if (onToggleLoop != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: S.locale.languageCode == 'zh'
+                      ? (looping ? '取消单句循环 (R)' : '单句循环 (R)')
+                      : (looping ? 'Stop loop (R)' : 'Loop sentence (R)'),
+                  onPressed: onToggleLoop,
+                  icon: Icon(
+                    Icons.repeat_one,
+                    size: 18,
+                    color: looping
+                        ? LexinemaColors.overlayAccent
+                        : Colors.white70,
+                  ),
+                ),
+              if (onToggleTranslation != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  tooltip: S.locale.languageCode == 'zh'
+                      ? (hideTranslation ? '显示译文 (T)' : '隐藏译文 (T)')
+                      : (hideTranslation
+                          ? 'Show translation (T)'
+                          : 'Hide translation (T)'),
+                  onPressed: onToggleTranslation,
+                  icon: Icon(
+                    hideTranslation
+                        ? Icons.visibility_off_outlined
+                        : Icons.visibility_outlined,
+                    size: 18,
+                    color: hideTranslation
+                        ? LexinemaColors.overlayAccent
+                        : Colors.white70,
+                  ),
+                ),
             ],
           ),
-          // 译文行（SubtitleTranslator：缓存命中即时，未命中显示「翻译中…」）。
-          if (translate != null)
+          // 译文行（支持盲听遮罩：隐藏时显示轻提示，按 T 或点击揭晓）。
+          if (translate != null && hideTranslation)
+            Padding(
+              padding: const EdgeInsets.only(top: 3),
+              child: InkWell(
+                onTap: onToggleTranslation,
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    S.locale.languageCode == 'zh'
+                        ? '译文已隐藏（按 T 或点击显示）'
+                        : 'Translation hidden (press T or click to reveal)',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: Colors.white54,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+              ),
+            )
+          else if (translate != null)
             FutureBuilder<String>(
               future: translate!(),
               builder: (context, snap) {

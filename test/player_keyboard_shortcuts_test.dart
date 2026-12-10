@@ -128,4 +128,38 @@ void main() {
     // 只绑一条 Esc（有 onEscape 时不会再绑 onExitFullscreen）。
     expect(withEscape.keys.where((k) => k == escKey), hasLength(1));
   });
+
+  testWidgets('学习与倍速快捷键：A/D 上下句、R 复读、T 译文遮罩、[/]/\\ 倍速',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: PlayerKeyboardShortcuts(
+        onPlayPause: () {},
+        onSeek: (_) {},
+        onVolume: (_) {},
+        onToggleMute: () {},
+        onToggleFullscreen: () {},
+        onExitFullscreen: () {},
+        onPreviousSentence: () => calls.add('prev'),
+        onNextSentence: () => calls.add('next'),
+        onRepeatSentence: () => calls.add('repeat'),
+        onToggleTranslation: () => calls.add('mask'),
+        onSpeedDown: () => calls.add('slow'),
+        onSpeedUp: () => calls.add('fast'),
+        onSpeedReset: () => calls.add('reset'),
+        child: const SizedBox.expand(),
+      ),
+    ));
+    await tester.pump();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyD);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyR);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyT);
+    await tester.sendKeyEvent(LogicalKeyboardKey.bracketLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.bracketRight);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backslash);
+    await tester.pump();
+
+    expect(calls, ['prev', 'next', 'repeat', 'mask', 'slow', 'fast', 'reset']);
+  });
 }
