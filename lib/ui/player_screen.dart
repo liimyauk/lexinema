@@ -126,6 +126,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
   bool _playerError = false;
   SubtitleCue? _loopingCue;
   bool _hideTranslation = false;
+  bool _sliderHovered = false;
+  String? _osdMessage;
+  IconData? _osdIcon;
+  Timer? _osdTimer;
   bool _muted = false;
 
   /// 静音前的音量（取消静音恢复到原值而不是硬编码 100）。
@@ -264,9 +268,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       key: key,
       tooltip: tooltip,
       onPressed: onTap,
+      hoverColor: Colors.white.withValues(alpha: 0.16),
+      highlightColor: Colors.white.withValues(alpha: 0.22),
       visualDensity: VisualDensity.compact,
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
       icon: svg != null
           ? _svg(svg, 15)
           : Icon(icon, size: 15, color: Colors.white),
@@ -468,6 +474,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       s.cancel();
     }
     _hideTimer?.cancel();
+    _osdTimer?.cancel();
     _speedTimer?.cancel();
     _lateAudioTimer?.cancel();
     _app?.onQuitFlush = null;
@@ -1369,19 +1376,45 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _toggleLoopCue(SubtitleCue cue) {
+    final isZh = S.locale.languageCode == 'zh';
+    final turningOff = _loopingCue?.start == cue.start;
     setState(() {
-      if (_loopingCue?.start == cue.start) {
+      if (turningOff) {
         _loopingCue = null;
       } else {
         _loopingCue = cue;
         unawaited(_player.seek(cue.start));
       }
     });
+    _showOsd(
+      turningOff
+          ? (isZh ? '已关闭单句循环' : 'Sentence loop off')
+          : (isZh ? '单句循环已开启' : 'Looping sentence'),
+      icon: Icons.repeat_one_rounded,
+    );
+  }
+
+  void _showOsd(String message, {IconData? icon}) {
+    if (!mounted) return;
+    _osdTimer?.cancel();
+    setState(() {
+      _osdMessage = message;
+      _osdIcon = icon;
+    });
+    _osdTimer = Timer(const Duration(milliseconds: 1100), () {
+      if (mounted) {
+        setState(() => _osdMessage = null);
+      }
+    });
   }
 
   void _nudgeRate(double delta) {
-    final next = ((_rate + delta) * 4).round() / 4.0;
-    unawaited(_setRate(next.clamp(0.5, 3.0)));
+    final next = (((_rate + delta) * 4).round() / 4.0).clamp(0.5, 3.0);
+    unawaited(_setRate(next));
+    final label = next == next.roundToDouble()
+        ? '${next.toStringAsFixed(1)}x'
+        : '${next.toStringAsFixed(2)}x';
+    _showOsd(label, icon: Icons.speed_rounded);
   }
 
   Widget _buildHoverOverlay(BuildContext overlayContext) {
@@ -1574,10 +1607,49 @@ class _PlayerScreenState extends State<PlayerScreen> {
       backgroundColor: Colors.black,
       body: PlayerKeyboardShortcuts(
         theaterMode: _fullscreen,
-        onPlayPause: _togglePlayPause,
-        onSeek: (seconds) => _seekTo(_position + Duration(seconds: seconds)),
-        onVolume: _nudgeVolume,
-        onToggleMute: _toggleMute,
+        onPlayPause: () {
+          final wasPlaying = _playing;
+          _togglePlayPause();
+          _showOsd(
+            wasPlaying
+                ? (S.locale.languageCode == 'zh' ? '已暂停' : 'Paused')
+                : (S.locale.languageCode == 'zh' ? '继续播放' : 'Playing'),
+            icon: wasPlaying
+                ? Icons.pause_rounded
+                : Icons.play_arrow_rounded,
+          );
+        },
+        onSeek: (seconds) {
+          _seekTo(_position + Duration(seconds: seconds));
+          _showOsd(
+            seconds > 0 ? '+${seconds}s' : '${seconds}s',
+            icon: seconds > 0
+                ? Icons.fast_forward_rounded
+                : Icons.fast_rewind_rounded,
+          );
+        },
+        onVolume: (delta) {
+          _nudgeVolume(delta);
+          final nextVol = (_baseVolume + delta).clamp(0, 100).round();
+          _showOsd(
+            '$nextVol%',
+            icon: nextVol == 0
+                ? Icons.volume_off_rounded
+                : Icons.volume_up_rounded,
+          );
+        },
+        onToggleMute: () {
+          final willMute = !_muted;
+          _toggleMute();
+          _showOsd(
+            willMute
+                ? (S.locale.languageCode == 'zh' ? '已静音' : 'Muted')
+                : '${_baseVolume.round()}%',
+            icon: willMute
+                ? Icons.volume_off_rounded
+                : Icons.volume_up_rounded,
+          );
+        },
         onToggleFullscreen: _toggleFullscreen,
         onExitFullscreen: _exitFullscreen,
         onEscape: _handleEscape,
@@ -1587,11 +1659,28 @@ class _PlayerScreenState extends State<PlayerScreen> {
         onNextSentence:
             nextSentence == null ? null : () => _seekToSentence(nextSentence),
         onRepeatSentence: cue == null ? null : () => _toggleLoopCue(cue),
-        onToggleTranslation: () =>
-            setState(() => _hideTranslation = !_hideTranslation),
+        onToggleTranslation: () {
+          final next = !_hideTranslation;
+          setState(() => _hideTranslation = next);
+          _showOsd(
+            next
+                ? (S.locale.languageCode == 'zh'
+                    ? '译文已隐藏'
+                    : 'Translation hidden')
+                : (S.locale.languageCode == 'zh'
+                    ? '已显示译文'
+                    : 'Translation shown'),
+            icon: next
+                ? Icons.visibility_off_outlined
+                : Icons.visibility_outlined,
+          );
+        },
         onSpeedDown: () => _nudgeRate(-0.25),
         onSpeedUp: () => _nudgeRate(0.25),
-        onSpeedReset: () => unawaited(_setRate(1.0)),
+        onSpeedReset: () {
+          unawaited(_setRate(1.0));
+          _showOsd('1.0x', icon: Icons.speed_rounded);
+        },
         child: MouseRegion(
           onHover: (e) {
             final overBar = _isOverLearningBar(e.position);
@@ -1737,22 +1826,124 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
                 // 跳过片段按钮（1.1.1）：条目带片段数据且模式为「显示按钮/自动检测」
                 // 时，进入片头/片尾区间显示对应按钮（Netflix 式右下角浮层）。
+                // 快捷键与状态 OSD 反馈胶囊（IINA / Infuse 风格毛玻璃微提示）
+                Positioned(
+                  top: 64,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: AnimatedOpacity(
+                        opacity: _osdMessage != null ? 1 : 0,
+                        duration: const Duration(milliseconds: 160),
+                        curve: Curves.easeOut,
+                        child: AnimatedScale(
+                          scale: _osdMessage != null ? 1.0 : 0.94,
+                          duration: const Duration(milliseconds: 160),
+                          curve: Curves.easeOutCubic,
+                          child: _osdMessage == null
+                              ? const SizedBox.shrink()
+                              : ClipRRect(
+                                  borderRadius: BorderRadius.circular(20),
+                                  child: BackdropFilter(
+                                    filter: ImageFilter.blur(
+                                        sigmaX: 18, sigmaY: 18),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 14, vertical: 7),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xB81C1C1E),
+                                        borderRadius: BorderRadius.circular(20),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.16),
+                                        ),
+                                        boxShadow: const [
+                                          BoxShadow(
+                                            color: Color(0x55000000),
+                                            blurRadius: 16,
+                                            offset: Offset(0, 6),
+                                          ),
+                                        ],
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (_osdIcon != null) ...[
+                                            Icon(_osdIcon,
+                                                size: 16, color: Colors.white),
+                                            const SizedBox(width: 6),
+                                          ],
+                                          Text(
+                                            _osdMessage!,
+                                            style: const TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w600,
+                                              color: Colors.white,
+                                              fontFeatures: [
+                                                FontFeature.tabularFigures()
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
                 if (_segmentButtonTarget() case final segment?)
                   Positioned(
                     right: showSubtitleList ? subtitlePanelWidth + 24 : 24,
                     // 字幕列表展开时学习条左移，这里再抬高一层，避免两个浮层叠在一起。
                     bottom: _controlsVisible
-                        ? (showSubtitleList ? 225 : 130)
+                        ? (showSubtitleList ? 235 : 142)
                         : (showSubtitleList ? 145 : 40),
-                    child: FilledButton.tonal(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Colors.white24,
-                        foregroundColor: Colors.white,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(22),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                        child: Material(
+                          color: const Color(0x9E1C1C1E),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(22),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.24),
+                            ),
+                          ),
+                          child: InkWell(
+                            onTap: () => _player
+                                .seek(Duration(milliseconds: segment.endMs)),
+                            hoverColor: Colors.white.withValues(alpha: 0.12),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 16, vertical: 9),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.skip_next_rounded,
+                                      size: 18, color: Colors.white),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    segment.isIntro
+                                        ? S.skipIntro
+                                        : S.skipCredits,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      onPressed: () =>
-                          _player.seek(Duration(milliseconds: segment.endMs)),
-                      child:
-                          Text(segment.isIntro ? S.skipIntro : S.skipCredits),
                     ),
                   ),
 
@@ -1773,30 +1964,41 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       opacity: _infoVisible ? 1 : 0,
                       duration: const Duration(milliseconds: 200),
                       child: Container(
-                        padding: const EdgeInsets.fromLTRB(70, 14, 16, 10),
-                        decoration: const BoxDecoration(
+                        padding: const EdgeInsets.fromLTRB(74, 14, 18, 18),
+                        decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.topCenter,
                             end: Alignment.bottomCenter,
-                            colors: [Colors.black54, Colors.transparent],
+                            stops: const [0.0, 0.55, 1.0],
+                            colors: [
+                              Colors.black.withValues(alpha: 0.64),
+                              Colors.black.withValues(alpha: 0.22),
+                              Colors.transparent,
+                            ],
                           ),
                         ),
-                        // 原版信息栏（真机取证 2026-10-25）：标题**居中**，
-                        // 右侧依次是 网速 / ⓘ（播放详情）/ ☰（播放列表抽屉）。
-                        // 旧实现的「关闭」按钮与原版不符——播放器窗口靠红绿灯关。
                         child: Stack(
                           alignment: Alignment.center,
                           children: [
                             Padding(
                               padding:
-                                  const EdgeInsets.symmetric(horizontal: 12),
+                                  const EdgeInsets.symmetric(horizontal: 110),
                               child: Text(
                                 title,
                                 maxLines: 1,
                                 textAlign: TextAlign.center,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                    fontSize: 13, color: Colors.white),
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                  shadows: [
+                                    Shadow(
+                                      color: Color(0x80000000),
+                                      blurRadius: 6,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                             Align(
@@ -1804,40 +2006,80 @@ class _PlayerScreenState extends State<PlayerScreen> {
                               child: Row(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  // 网速（1.1.1「显示网速」：远端播放时信息栏显示）。
                                   if (_speedText.isNotEmpty) ...[
-                                    Text(_speedText,
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            Colors.black.withValues(alpha: 0.42),
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: Colors.white
+                                              .withValues(alpha: 0.14),
+                                        ),
+                                      ),
+                                      child: Text(
+                                        _speedText,
                                         style: const TextStyle(
-                                            fontSize: 12,
-                                            color: Colors.white70)),
-                                    const SizedBox(width: 10),
-                                  ],
-                                  // 弹幕入口（1.2.0）：设置里「启用弹幕」关闭
-                                  // 时整个按钮不渲染（原版说明文案）。
-                                  if (app.settings.danmakuEnabled)
-                                    // 图标用原版资产 `assets/player/danmaku.svg`
-                                    // （1.2.0 flutter_assets 里逐字节可对照），
-                                    // 不再用 Material 的 comment_outlined 近似。
-                                    _headerIcon(
-                                      key: _danmakuAnchorKey,
-                                      tooltip: S.danmaku,
-                                      icon: Icons.comment_outlined,
-                                      svg: 'danmaku',
-                                      onTap: () => _danmakuMenu(context),
+                                          fontSize: 11,
+                                          color: Colors.white70,
+                                          fontFeatures: [
+                                            FontFeature.tabularFigures()
+                                          ],
+                                        ),
+                                      ),
                                     ),
-                                  _headerIcon(
-                                    key: _infoButtonKey,
-                                    tooltip: S.playbackDetails,
-                                    icon: Icons.info_outline,
-                                    onTap: () => _detailsMenu(context),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  _headerIcon(
-                                    key: _playlistButtonKey,
-                                    tooltip: S.playlist,
-                                    icon: Icons.menu,
-                                    onTap: () => setState(
-                                        () => _showPlaylist = !_showPlaylist),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  ClipRRect(
+                                    borderRadius: BorderRadius.circular(16),
+                                    child: BackdropFilter(
+                                      filter: ImageFilter.blur(
+                                          sigmaX: 16, sigmaY: 16),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 4, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0x781C1C1E),
+                                          borderRadius:
+                                              BorderRadius.circular(16),
+                                          border: Border.all(
+                                            color: Colors.white
+                                                .withValues(alpha: 0.14),
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (app.settings.danmakuEnabled)
+                                              _headerIcon(
+                                                key: _danmakuAnchorKey,
+                                                tooltip: S.danmaku,
+                                                icon: Icons.comment_outlined,
+                                                svg: 'danmaku',
+                                                onTap: () =>
+                                                    _danmakuMenu(context),
+                                              ),
+                                            _headerIcon(
+                                              key: _infoButtonKey,
+                                              tooltip: S.playbackDetails,
+                                              icon: Icons.info_outline,
+                                              onTap: () =>
+                                                  _detailsMenu(context),
+                                            ),
+                                            _headerIcon(
+                                              key: _playlistButtonKey,
+                                              tooltip: S.playlist,
+                                              icon: Icons.menu,
+                                              onTap: () => setState(() =>
+                                                  _showPlaylist =
+                                                      !_showPlaylist),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ],
                               ),
@@ -1861,18 +2103,44 @@ class _PlayerScreenState extends State<PlayerScreen> {
                       opacity: _controlsVisible ? 1 : 0,
                       duration: const Duration(milliseconds: 200),
                       child: Container(
-                        decoration: const BoxDecoration(
+                        decoration: BoxDecoration(
                           gradient: LinearGradient(
                             begin: Alignment.bottomCenter,
                             end: Alignment.topCenter,
-                            colors: [Colors.black87, Colors.transparent],
+                            stops: const [0.0, 0.55, 1.0],
+                            colors: [
+                              Colors.black.withValues(alpha: 0.72),
+                              Colors.black.withValues(alpha: 0.24),
+                              Colors.transparent,
+                            ],
                           ),
                         ),
-                        padding: const EdgeInsets.fromLTRB(16, 18, 16, 8),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _trickSlider(),
+                        padding: const EdgeInsets.fromLTRB(18, 22, 18, 14),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(16),
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                            child: Container(
+                              padding:
+                                  const EdgeInsets.fromLTRB(14, 6, 14, 6),
+                              decoration: BoxDecoration(
+                                color: const Color(0xA618181B),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.14),
+                                ),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: Color(0x59000000),
+                                    blurRadius: 24,
+                                    offset: Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _trickSlider(),
                             Row(
                               children: [
                                 // 左组（原版取证：快退15 / 播放 / 快进15 / 时间）。
@@ -1937,9 +2205,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                       : () => _jumpEpisode(_nextEpisodeIndex!),
                                 ),
                                 const SizedBox(width: 10),
-                                Text('${_fmt(_position)} / ${_fmt(_duration)}',
-                                    style: const TextStyle(
-                                        fontSize: 11, color: Colors.white70)),
+                                Text(
+                                  '${_fmt(_position)} / ${_fmt(_duration)}',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w500,
+                                    color: Colors.white70,
+                                    fontFeatures: [
+                                      FontFeature.tabularFigures()
+                                    ],
+                                  ),
+                                ),
                                 // 右组按钮较少但仍可能遇窄窗：放进横向滚动区，
                                 // 宽窗口靠 reverse 贴右，窄窗口可滚动而不溢出。
                                 Expanded(
@@ -2011,7 +2287,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 ),
                               ],
                             ),
-                          ],
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -2049,22 +2328,35 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
-  /// 进度条 + BIF trickplay 悬停预览(对应原版拖动缩略图)。
+  /// 进度条 + BIF trickplay 悬停预览（悬停平滑加粗 + 片段与章节标记）。
   Widget _trickSlider() {
     return LayoutBuilder(builder: (context, cons) {
       final w = cons.maxWidth;
+      final trackH = _sliderHovered ? 5.5 : 3.5;
+      final thumbR = _sliderHovered ? 7.0 : 5.0;
       return MouseRegion(
         cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _sliderHovered = true),
         onHover: (e) => _onTrickHover(e.localPosition, w),
-        onExit: (_) => _clearTrickHover(),
+        onExit: (_) {
+          if (_sliderHovered) setState(() => _sliderHovered = false);
+          _clearTrickHover();
+        },
         child: Stack(
           clipBehavior: Clip.none,
           children: [
             SliderTheme(
               data: SliderTheme.of(context).copyWith(
-                trackHeight: 3,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
+                trackHeight: trackH,
+                activeTrackColor: LexinemaColors.overlayAccent,
+                inactiveTrackColor: Colors.white.withValues(alpha: 0.22),
+                secondaryActiveTrackColor:
+                    Colors.white.withValues(alpha: 0.42),
+                thumbColor: Colors.white,
+                overlayColor:
+                    LexinemaColors.overlayAccent.withValues(alpha: 0.24),
+                thumbShape: RoundSliderThumbShape(enabledThumbRadius: thumbR),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
               ),
               child: Slider(
                 max: _duration.inMilliseconds
@@ -2084,16 +2376,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     _player.seek(Duration(milliseconds: v.round())),
               ),
             ),
-            // 1.1.1 `segmentMarkers`：进度条上的片头/片尾区间标记。
-            // （原版配色未取证 D5，按流媒体惯例用琥珀色；不参与命中测试。）
             ..._segmentMarkerWidgets(w),
             if (_hoverFraction != null &&
                 (_hoverThumb != null || _hoverLoading))
               Positioned(
                 left: (_hoverFraction! * w)
-                        .clamp(80.0, (w - 80).clamp(80.0, double.infinity)) -
-                    80,
-                bottom: 26,
+                        .clamp(88.0, (w - 88).clamp(88.0, double.infinity)) -
+                    88,
+                bottom: 30,
                 child: _TrickPreview(
                   thumb: _hoverThumb,
                   loading: _hoverLoading,
@@ -2146,10 +2436,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
       key: anchorKey,
       tooltip: tooltip,
       onPressed: onTap,
+      hoverColor: Colors.white.withValues(alpha: 0.14),
+      highlightColor: Colors.white.withValues(alpha: 0.22),
+      splashRadius: 20,
       icon: icon ??
           (svgName != null
               ? _svg(svgName, size)
-              : Icon(fallbackIcon, size: size, color: Colors.white)),
+              : Icon(
+                  fallbackIcon,
+                  size: size,
+                  color: onTap == null ? Colors.white30 : Colors.white,
+                )),
     );
   }
 
@@ -2160,7 +2457,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       child: SliderTheme(
         data: SliderTheme.of(context).copyWith(
           trackHeight: 3,
-          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+          activeTrackColor: Colors.white,
+          inactiveTrackColor: Colors.white24,
+          thumbColor: Colors.white,
+          overlayColor: Colors.white24,
+          thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 5.5),
           overlayShape: const RoundSliderOverlayShape(overlayRadius: 10),
         ),
         child: Slider(
@@ -3801,47 +4102,67 @@ class _TrickPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = thumb;
-    return Container(
-      width: 160,
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: Colors.black87,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white24),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(4),
-            child: SizedBox(
-              width: 152,
-              height: 86,
-              child: (t?.jpegBytes != null)
-                  ? Image.memory(t!.jpegBytes!,
-                      width: 152, fit: BoxFit.cover, gaplessPlayback: true)
-                  : (t?.image != null)
-                      ? RawImage(
-                          image: t!.image,
-                          width: 152,
-                          height: 86,
-                          fit: BoxFit.cover)
-                      : (loading)
-                          ? const Center(
-                              child: SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 2, color: Colors.white70),
-                              ),
-                            )
-                          : const SizedBox.shrink(),
-            ),
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Container(
+          width: 176,
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(
+            color: const Color(0xC818181B),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x73000000),
+                blurRadius: 18,
+                offset: Offset(0, 6),
+              ),
+            ],
           ),
-          const SizedBox(height: 2),
-          Text(time,
-              style: const TextStyle(fontSize: 10, color: Colors.white70)),
-        ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: SizedBox(
+                  width: 166,
+                  height: 94,
+                  child: (t?.jpegBytes != null)
+                      ? Image.memory(t!.jpegBytes!,
+                          width: 166, fit: BoxFit.cover, gaplessPlayback: true)
+                      : (t?.image != null)
+                          ? RawImage(
+                              image: t!.image,
+                              width: 166,
+                              height: 94,
+                              fit: BoxFit.cover)
+                          : (loading)
+                              ? const Center(
+                                  child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2, color: Colors.white70),
+                                  ),
+                                )
+                              : const SizedBox.shrink(),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                time,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
