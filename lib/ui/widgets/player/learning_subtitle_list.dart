@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 
 import '../../../l10n/app_strings.dart';
@@ -36,12 +38,19 @@ class LearningSubtitleListPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     const accent = LexinemaColors.overlayAccent;
-    return Material(
-      color: LexinemaColors.overlaySidebar,
-      elevation: 12,
+    return ClipRRect(
       borderRadius: BorderRadius.circular(12),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: Material(
+          color: LexinemaColors.overlaySidebar.withValues(alpha: 0.84),
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
         children: [
           SizedBox(
             height: 46,
@@ -141,6 +150,8 @@ class LearningSubtitleListPanel extends StatelessWidget {
                   ),
           ),
         ],
+      ),
+        ),
       ),
     );
   }

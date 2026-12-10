@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 
 import '../../../l10n/app_strings.dart';
@@ -27,17 +29,23 @@ class WordHoverCard extends StatelessWidget {
     final phonetic = e?.pronunciation ?? '';
     final definitions = e?.definitions ?? const <DictionaryDefinition>[];
     return IgnorePointer(
-      child: Material(
-        color: const Color(0xF21E1E20),
-        elevation: 12,
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: 300,
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.white12),
-          ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: Material(
+            color: const Color(0xD41E1E22),
+            elevation: 0,
+            borderRadius: BorderRadius.circular(12),
+            child: Container(
+              width: 300,
+              padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.14),
+                ),
+              ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -107,6 +115,8 @@ class WordHoverCard extends StatelessWidget {
                   ),
             ],
           ),
+        ),
+      ),
         ),
       ),
     );

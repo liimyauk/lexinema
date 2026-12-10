@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 
 import '../../../theme/lexinema_colors.dart';
@@ -87,25 +89,36 @@ class PlayerPopover extends StatelessWidget {
             color: Colors.transparent,
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: background,
                 borderRadius: BorderRadius.circular(radius),
                 boxShadow: const [
                   BoxShadow(
                     color: Color(0x66000000),
-                    blurRadius: 18,
-                    offset: Offset(0, 6),
+                    blurRadius: 20,
+                    offset: Offset(0, 8),
                   ),
                 ],
               ),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(radius),
-                child: maxHeight == null
-                    ? child
-                    : ConstrainedBox(
-                        constraints:
-                            BoxConstraints(maxHeight: maxHeight),
-                        child: SingleChildScrollView(child: child),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: background.withValues(alpha: 0.82),
+                      borderRadius: BorderRadius.circular(radius),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12),
                       ),
+                    ),
+                    child: maxHeight == null
+                        ? child
+                        : ConstrainedBox(
+                            constraints:
+                                BoxConstraints(maxHeight: maxHeight),
+                            child: SingleChildScrollView(child: child),
+                          ),
+                  ),
+                ),
               ),
             ),
           ),

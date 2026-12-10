@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -418,53 +420,171 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
 
   Widget _header() {
     final item = _item;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: SizedBox(
-              width: 112,
-              height: 160,
-              child: item.posterUrl == null
-                  ? ColoredBox(
-                      color: LexinemaColors.card,
-                      child: Icon(Icons.movie_outlined,
-                          size: 32, color: LexinemaColors.textSecondary),
-                    )
-                  : (widget.coverBuilder?.call(context, item.posterUrl!) ??
-                      CachedRemoteImage(url: item.posterUrl!)),
-            ),
-          ),
-          const SizedBox(width: 18),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  item.title,
-                  style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: LexinemaColors.textPrimary),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  _metaLine(),
-                  style: TextStyle(
-                      fontSize: 12, color: LexinemaColors.textSecondary),
-                ),
-                if (_item.isFolder) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    S.episodesCount('${_episodes.length}'),
-                    style: TextStyle(
-                        fontSize: 12, color: LexinemaColors.textSecondary),
+    final backdrops = _detail?.backdropUrls ?? const <String>[];
+    final heroUrl =
+        backdrops.isNotEmpty ? backdrops.first : item.posterUrl;
+    final blurHero = backdrops.isEmpty;
+    final bg = LexinemaColors.background;
+    final pills = _metaPills();
+
+    return Stack(
+      children: [
+        if (heroUrl != null)
+          Positioned.fill(
+            child: ClipRect(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  widget.coverBuilder?.call(context, heroUrl) ??
+                      CachedRemoteImage(url: heroUrl, fit: BoxFit.cover),
+                  if (blurHero)
+                    BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                      child: const SizedBox.expand(),
+                    ),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: const [0.0, 0.55, 1.0],
+                        colors: [
+                          bg.withValues(alpha: LexinemaColors.isLight ? 0.58 : 0.42),
+                          bg.withValues(alpha: LexinemaColors.isLight ? 0.86 : 0.78),
+                          bg,
+                        ],
+                      ),
+                    ),
                   ),
                 ],
-              ],
+              ),
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(
+                width: 132,
+                height: 192,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: LexinemaColors.divider),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: LexinemaColors.isLight ? 0.16 : 0.45,
+                      ),
+                      blurRadius: 20,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(9.5),
+                  child: item.posterUrl == null
+                      ? ColoredBox(
+                          color: LexinemaColors.card,
+                          child: Icon(Icons.movie_outlined,
+                              size: 36, color: LexinemaColors.textSecondary),
+                        )
+                      : (widget.coverBuilder?.call(context, item.posterUrl!) ??
+                          CachedRemoteImage(url: item.posterUrl!)),
+                ),
+              ),
+              const SizedBox(width: 20),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      item.title,
+                      style: TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                        color: LexinemaColors.textPrimary,
+                      ),
+                    ),
+                    if (pills.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: pills,
+                      ),
+                    ],
+                    if (_item.isFolder) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        S.episodesCount('${_episodes.length}'),
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: LexinemaColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _metaPills() {
+    final pills = <Widget>[];
+    if (_item.year != null && _item.year! > 0) {
+      pills.add(_metaBadge('${_item.year}'));
+    }
+    final rating = _detail?.communityRating;
+    if (rating != null) {
+      pills.add(_metaBadge(
+        rating.toStringAsFixed(1),
+        icon: Icons.star_rounded,
+        iconColor: const Color(0xFFFFB300),
+      ));
+    }
+    final official = _detail?.officialRating;
+    if (official != null && official.isNotEmpty) {
+      pills.add(_metaBadge(official));
+    }
+    final genres = _detail?.genres ?? const <String>[];
+    if (genres.isNotEmpty) {
+      pills.add(_metaBadge(genres.take(3).join(' / ')));
+    }
+    if (!_item.isFolder) {
+      final runtime = _runtime(_item.runTimeTicks);
+      if (runtime.isNotEmpty) pills.add(_metaBadge(runtime));
+    }
+    return pills;
+  }
+
+  Widget _metaBadge(String label, {IconData? icon, Color? iconColor}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+      decoration: BoxDecoration(
+        color: LexinemaColors.card.withValues(alpha: 0.85),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: LexinemaColors.divider),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 13, color: iconColor ?? LexinemaColors.textSecondary),
+            const SizedBox(width: 3),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w500,
+              color: LexinemaColors.textPrimary,
             ),
           ),
         ],
@@ -472,22 +592,6 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
     );
   }
 
-  /// 头部元信息：年份 · 评分 · 内容分级 · 类型 · 时长。
-  String _metaLine() {
-    final parts = <String>[];
-    if (_item.year != null && _item.year! > 0) parts.add('${_item.year}');
-    final rating = _detail?.communityRating;
-    if (rating != null) parts.add(rating.toStringAsFixed(1));
-    final official = _detail?.officialRating;
-    if (official != null && official.isNotEmpty) parts.add(official);
-    final genres = _detail?.genres ?? const <String>[];
-    if (genres.isNotEmpty) parts.add(genres.take(3).join(' / '));
-    if (!_item.isFolder) {
-      final runtime = _runtime(_item.runTimeTicks);
-      if (runtime.isNotEmpty) parts.add(runtime);
-    }
-    return parts.join(' · ');
-  }
 
   Widget _actions() {
     final hasResume = _item.hasResume;
@@ -519,7 +623,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                 onPressed: () => _playMovie(_item, resume: false),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: LexinemaColors.textPrimary,
-                  side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+                  side: BorderSide(color: LexinemaColors.textSecondary.withValues(alpha: 0.3)),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                 ),
