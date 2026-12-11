@@ -12,6 +12,7 @@ import '../l10n/app_strings.dart';
 import 'app_shell.dart';
 import 'server_item_actions.dart';
 import 'widgets/catalog_card.dart';
+import 'widgets/infuse_widgets.dart';
 
 /// 库详情页（P17，G5/G2/G3/G8：原版 `LibraryDetailScreen` 同构——
 /// 内容网格 + 分区 chips + 筛选抽屉 + 排序按钮 + 滚动加载更多 +
@@ -298,45 +299,108 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
 
   Widget _header() {
     return SizedBox(
-      height: 56,
+      height: 60,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 16, 20, 0),
+        padding: const EdgeInsets.fromLTRB(20, 14, 24, 4),
         child: Row(
           children: [
-            IconButton(
+            _circleAction(
               tooltip: S.back,
-              onPressed: () => Navigator.of(context).maybePop(),
-              icon: Icon(Icons.arrow_back,
-                  size: 20, color: LexinemaColors.textSecondary),
+              icon: Icons.arrow_back,
+              onTap: () => Navigator.of(context).maybePop(),
             ),
-            const SizedBox(width: 4),
+            const SizedBox(width: 12),
             Expanded(
-              child: Text(_title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w700,
-                      color: LexinemaColors.textPrimary)),
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      _title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
+                        color: LexinemaColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (_total > 0) ...[
+                    const SizedBox(width: 10),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: LexinemaColors.card,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: LexinemaColors.divider),
+                      ),
+                      child: Text(
+                        '$_total',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: LexinemaColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-            IconButton(
+            _circleAction(
               tooltip: S.refresh,
-              onPressed: () => _reload(),
-              icon: Icon(Icons.refresh,
-                  size: 22, color: LexinemaColors.textSecondary),
+              icon: Icons.refresh_rounded,
+              onTap: () => _reload(),
             ),
-            IconButton(
+            const SizedBox(width: 8),
+            _circleAction(
               tooltip: S.filter,
-              onPressed: () =>
-                  _scaffoldKey.currentState?.openEndDrawer(),
-              icon: Icon(Icons.filter_list,
-                  size: 22,
-                  color: _query.isActive
-                      ? LexinemaColors.accent
-                      : LexinemaColors.textSecondary),
+              icon: Icons.filter_list_rounded,
+              active: _query.isActive,
+              onTap: () => _scaffoldKey.currentState?.openEndDrawer(),
             ),
+            const SizedBox(width: 6),
             _sortButton(),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _circleAction({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+    bool active = false,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: active
+            ? LexinemaColors.accent.withValues(alpha: 0.16)
+            : LexinemaColors.card,
+        shape: CircleBorder(
+          side: BorderSide(
+            color: active
+                ? LexinemaColors.accent.withValues(alpha: 0.5)
+                : LexinemaColors.divider,
+          ),
+        ),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(
+              icon,
+              size: 18,
+              color:
+                  active ? LexinemaColors.accent : LexinemaColors.textPrimary,
+            ),
+          ),
         ),
       ),
     );
@@ -403,21 +467,30 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
 
   Widget _body() {
     if (_error.isNotEmpty) {
-      return Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          EmptyHint(text: _error),
-          if (_needsReauth) ...[
-            const SizedBox(height: 12),
-            FilledButton(onPressed: _relogin, child: Text(S.relogin)),
-          ],
-        ],
+      return InfuseEmptyState(
+        icon: Icons.cloud_off_rounded,
+        title: _error,
+        action: _needsReauth
+            ? FilledButton(
+                onPressed: _relogin,
+                style: FilledButton.styleFrom(
+                  backgroundColor: LexinemaColors.accent,
+                  foregroundColor: Colors.white,
+                ),
+                child: Text(S.relogin),
+              )
+            : null,
       );
     }
     if (_loading && _items.isEmpty) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
-    if (_items.isEmpty) return EmptyHint(text: S.emptyLibraryFilter);
+    if (_items.isEmpty) {
+      return InfuseEmptyState(
+        icon: Icons.filter_alt_off_rounded,
+        title: S.emptyLibraryFilter,
+      );
+    }
     return GridView.builder(
       controller: _scroll,
       padding: const EdgeInsets.fromLTRB(28, 12, 28, 24),

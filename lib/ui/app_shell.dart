@@ -267,19 +267,25 @@ class _AppShellState extends State<AppShell> {
                         _showVisibilityMenu(context, pos, app, serverSources,
                             isServer: true),
                     children: [
-                      ...serverSources.map((s) => _subItem(s.name,
+                      ...serverSources.map((s) => _subItem(
+                          s.name,
                           () => setState(() {
                                 // openSourceBranch:进分支=回「首页」页签。
                                 _serverSourceId = s.id;
                                 _nav = NavTarget.home;
                               }),
+                          selected:
+                              _nav == NavTarget.home && _serverSourceId == s.id,
                           onHide: () => _setSidebarVisible(app, s, false,
                               isServer: true))),
                       // 固定入口:管理/删除服务器(否则无删除路径)
-                      _subItem(S.manageServers, () => setState(() {
-                            _serverSourceId = null;
-                            _nav = NavTarget.servers;
-                          })),
+                      _subItem(
+                          S.manageServers,
+                          () => setState(() {
+                                _serverSourceId = null;
+                                _nav = NavTarget.servers;
+                              }),
+                          selected: _nav == NavTarget.servers),
                     ],
                   ),
                   _groupItem(
@@ -294,10 +300,14 @@ class _AppShellState extends State<AppShell> {
                         _showVisibilityMenu(context, pos, app, fileSources,
                             isServer: false),
                     children: fileSources
-                        .map((s) => _subItem(s.name, () => setState(() {
-                              _fileSourceId = s.id;
-                              _nav = NavTarget.files;
-                            }),
+                        .map((s) => _subItem(
+                            s.name,
+                            () => setState(() {
+                                  _fileSourceId = s.id;
+                                  _nav = NavTarget.files;
+                                }),
+                            selected: _nav == NavTarget.files &&
+                                _fileSourceId == s.id,
                             onHide: () => _setSidebarVisible(app, s, false,
                                 isServer: false)))
                         .toList(),
@@ -568,19 +578,55 @@ class _AppShellState extends State<AppShell> {
         );
   }
 
-  Widget _subItem(String label, VoidCallback onTap, {VoidCallback? onHide}) {
+  Widget _subItem(
+    String label,
+    VoidCallback onTap, {
+    bool selected = false,
+    VoidCallback? onHide,
+  }) {
     final item = InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
-      child: Container(
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
         height: 34,
-        margin: const EdgeInsets.fromLTRB(40, 2, 8, 2),
+        margin: const EdgeInsets.fromLTRB(34, 2, 8, 2),
         padding: const EdgeInsets.symmetric(horizontal: 10),
         alignment: Alignment.centerLeft,
-        child: Text(label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(fontSize: 13, color: LexinemaColors.sidebarText)),
+        decoration: BoxDecoration(
+          color: selected ? LexinemaColors.selected : Colors.transparent,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: selected
+                    ? LexinemaColors.accent
+                    : LexinemaColors.sidebarText.withValues(alpha: 0.35),
+              ),
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected
+                      ? LexinemaColors.selectedForeground
+                      : LexinemaColors.sidebarText,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
     if (onHide == null) return item;
@@ -636,17 +682,21 @@ class PageHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 56,
+      height: 60,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(28, 16, 20, 0),
+        padding: const EdgeInsets.fromLTRB(28, 16, 24, 4),
         child: Row(
           children: [
             if (leading != null) ...[leading!, const SizedBox(width: 8)],
-            Text(title,
-                style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    color: LexinemaColors.textPrimary)),
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
+                color: LexinemaColors.textPrimary,
+              ),
+            ),
             const Spacer(),
             ...actions,
           ],

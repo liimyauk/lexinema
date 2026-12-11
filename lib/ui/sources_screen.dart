@@ -11,6 +11,7 @@ import '../sources/plex/plex_connections.dart';
 import '../sources/plex/plex_source.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
+import 'widgets/infuse_widgets.dart';
 
 /// 源管理页的两种作用域（原版把它们分成两个顶级页）：
 /// * [servers]：侧栏「服务器」——Emby / Jellyfin / Plex；
@@ -226,22 +227,43 @@ class _SourcesScreenState extends State<SourcesScreen> {
     return Column(
       children: [
         SizedBox(
-          height: 56,
+          height: 60,
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 20, 0),
+            padding: const EdgeInsets.fromLTRB(28, 16, 24, 4),
             child: Row(
               children: [
                 Text(
                   _title,
                   style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
                     color: LexinemaColors.textPrimary,
                   ),
                 ),
+                if (sources.isNotEmpty) ...[
+                  const SizedBox(width: 10),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: LexinemaColors.card,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: LexinemaColors.divider),
+                    ),
+                    child: Text(
+                      '${sources.length}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: LexinemaColors.textSecondary,
+                      ),
+                    ),
+                  ),
+                ],
                 const Spacer(),
                 _sortButton(),
-                const SizedBox(width: 14),
+                const SizedBox(width: 10),
                 _addButton(),
               ],
             ),
@@ -249,21 +271,41 @@ class _SourcesScreenState extends State<SourcesScreen> {
         ),
         Expanded(
           child: sources.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 32),
-                    child: Text(
-                      _emptyHint,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                          fontSize: 15, color: LexinemaColors.textSecondary),
-                    ),
-                  ),
+              ? InfuseEmptyState(
+                  icon: widget.scope == SourceScope.servers
+                      ? Icons.dns_outlined
+                      : Icons.folder_open_rounded,
+                  title: _emptyHint,
+                  action: _addButton(),
                 )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+              : GridView.builder(
+                  padding: const EdgeInsets.fromLTRB(28, 12, 28, 28),
+                  gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                    maxCrossAxisExtent: 420,
+                    mainAxisExtent: 104,
+                    crossAxisSpacing: 14,
+                    mainAxisSpacing: 14,
+                  ),
                   itemCount: sources.length,
-                  itemBuilder: (context, i) => _sourceTile(app, sources[i]),
+                  itemBuilder: (context, i) => _InfuseSourceCard(
+                    cfg: sources[i],
+                    needsReauth: isServerSourceKind(sources[i].kind) &&
+                        app.sourceNeedsReauth(sources[i].id),
+                    onTap: isServerSourceKind(sources[i].kind)
+                        ? (widget.onOpenServerSource == null
+                            ? null
+                            : () => widget.onOpenServerSource!(sources[i]))
+                        : (widget.onOpenFileSource == null
+                            ? null
+                            : () => widget.onOpenFileSource!(sources[i])),
+                    onEdit: () => _editDialog(app, sources[i]),
+                    onLogin: () => _login(sources[i]),
+                    onLogout: () {
+                      app.signOutSource(sources[i].id);
+                      _toast(S.signedOut);
+                    },
+                    onDelete: () => app.removeSource(sources[i].id),
+                  ),
                 ),
         ),
       ],
@@ -271,7 +313,6 @@ class _SourcesScreenState extends State<SourcesScreen> {
   }
 
   Widget _sortButton() {
-    final color = LexinemaColors.accent;
     return PopupMenuButton<SourceSort>(
       tooltip: S.sort,
       onSelected: (value) => setState(() => _sort = value),
@@ -287,13 +328,29 @@ class _SourcesScreenState extends State<SourcesScreen> {
           child: Text(S.sortByName),
         ),
       ],
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.swap_vert, size: 18, color: color),
-          const SizedBox(width: 4),
-          Text(S.sort, style: TextStyle(fontSize: 14, color: color)),
-        ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: LexinemaColors.card,
+          borderRadius: BorderRadius.circular(9),
+          border: Border.all(color: LexinemaColors.divider),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.swap_vert_rounded,
+                size: 16, color: LexinemaColors.textSecondary),
+            const SizedBox(width: 5),
+            Text(
+              S.sort,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+                color: LexinemaColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -301,85 +358,14 @@ class _SourcesScreenState extends State<SourcesScreen> {
   Widget _addButton() {
     return FilledButton.icon(
       onPressed: _addDialog,
-      icon: const Icon(Icons.add, size: 18),
-      label: Text(S.add, style: const TextStyle(fontSize: 14)),
+      icon: const Icon(Icons.add_rounded, size: 18),
+      label: Text(S.add, style: const TextStyle(fontSize: 13.5)),
       style: FilledButton.styleFrom(
         backgroundColor: LexinemaColors.accent,
         foregroundColor: Colors.white,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         textStyle: const TextStyle(fontWeight: FontWeight.w600),
-      ),
-    );
-  }
-
-  Widget _sourceTile(AppState app, SourceConfig cfg) {
-    final server = isServerSourceKind(cfg.kind);
-    final needsReauth = server && app.sourceNeedsReauth(cfg.id);
-    final openFile = widget.onOpenFileSource;
-    final openServer = widget.onOpenServerSource;
-    return Card(
-      color: LexinemaColors.card,
-      margin: const EdgeInsets.only(bottom: 8),
-      child: ListTile(
-        onTap: server
-            ? (openServer == null ? null : () => openServer(cfg))
-            : (openFile == null ? null : () => openFile(cfg)),
-        leading: Icon(
-          switch (cfg.kind) {
-            SourceKind.local => Icons.folder,
-            SourceKind.plex ||
-            SourceKind.emby ||
-            SourceKind.jellyfin =>
-              Icons.dns,
-            _ => Icons.lan,
-          },
-          color: LexinemaColors.textSecondary,
-        ),
-        title: Text(cfg.name,
-            style: TextStyle(fontSize: 14, color: LexinemaColors.textPrimary)),
-        subtitle: Text(
-            '${sourceKindLabel(cfg.kind)} · ${cfg.address}'
-            '${cfg.kind == SourceKind.smb ? '/${cfg.extra['share'] ?? ''}' : ''}'
-            '${cfg.kind == SourceKind.nfs ? ':${cfg.extra['export'] ?? '/'}' : ''}'
-            '${needsReauth ? '\n${S.reloginRequired}' : ''}',
-            style: TextStyle(
-                fontSize: 12, color: LexinemaColors.textSecondary)),
-        isThreeLine: needsReauth,
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (server)
-              PopupMenuButton<String>(
-                tooltip: S.signIn,
-                onSelected: (value) {
-                  switch (value) {
-                    case 'edit':
-                      _editDialog(app, cfg);
-                    case 'login':
-                      _login(cfg);
-                    case 'logout':
-                      app.signOutSource(cfg.id);
-                      _toast(S.signedOut);
-                  }
-                },
-                itemBuilder: (_) => [
-                  PopupMenuItem(value: 'edit', child: Text(S.editAction)),
-                  // Plex 登录走编辑对话框里的 PIN 流；这里只给 emby/jellyfin。
-                  if (cfg.kind == SourceKind.emby ||
-                      cfg.kind == SourceKind.jellyfin) ...[
-                    PopupMenuItem(value: 'login', child: Text(S.relogin)),
-                    PopupMenuItem(value: 'logout', child: Text(S.signOut)),
-                  ],
-                ],
-              ),
-            IconButton(
-              icon: Icon(Icons.delete_outline,
-                  color: LexinemaColors.textSecondary),
-              onPressed: () => app.removeSource(cfg.id),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -930,6 +916,227 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
           child: Text(S.save),
         ),
       ],
+    );
+  }
+}
+
+/// Infuse 风格媒体服务器 / 文件源卡片（带协议徽章、状态提示与悬停高亮）。
+class _InfuseSourceCard extends StatefulWidget {
+  const _InfuseSourceCard({
+    required this.cfg,
+    required this.needsReauth,
+    required this.onTap,
+    required this.onEdit,
+    required this.onLogin,
+    required this.onLogout,
+    required this.onDelete,
+  });
+
+  final SourceConfig cfg;
+  final bool needsReauth;
+  final VoidCallback? onTap;
+  final VoidCallback onEdit;
+  final VoidCallback onLogin;
+  final VoidCallback onLogout;
+  final VoidCallback onDelete;
+
+  @override
+  State<_InfuseSourceCard> createState() => _InfuseSourceCardState();
+}
+
+class _InfuseSourceCardState extends State<_InfuseSourceCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final cfg = widget.cfg;
+    final server = isServerSourceKind(cfg.kind);
+    final badgeColor = switch (cfg.kind) {
+      SourceKind.emby ||
+      SourceKind.jellyfin ||
+      SourceKind.plex =>
+        LexinemaColors.accent,
+      SourceKind.local => const Color(0xFFE59B38),
+      _ => const Color(0xFF4A90E2),
+    };
+    final addressText = '${cfg.address}'
+        '${cfg.kind == SourceKind.smb ? '/${cfg.extra['share'] ?? ''}' : ''}'
+        '${cfg.kind == SourceKind.nfs ? ':${cfg.extra['export'] ?? '/'}' : ''}';
+
+    return MouseRegion(
+      cursor: widget.onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.fromLTRB(16, 14, 10, 14),
+          decoration: BoxDecoration(
+            color: LexinemaColors.card,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _hovered
+                  ? LexinemaColors.accent.withValues(alpha: 0.5)
+                  : LexinemaColors.divider,
+            ),
+            boxShadow: _hovered
+                ? [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                        alpha: LexinemaColors.isLight ? 0.10 : 0.30,
+                      ),
+                      blurRadius: 14,
+                      offset: const Offset(0, 5),
+                    ),
+                  ]
+                : const [],
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
+                ),
+                child: Icon(
+                  switch (cfg.kind) {
+                    SourceKind.local => Icons.folder_rounded,
+                    SourceKind.plex ||
+                    SourceKind.emby ||
+                    SourceKind.jellyfin =>
+                      Icons.dns_rounded,
+                    _ => Icons.lan_rounded,
+                  },
+                  size: 22,
+                  color: badgeColor,
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            cfg.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: LexinemaColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: LexinemaColors.background
+                                .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(color: LexinemaColors.divider),
+                          ),
+                          child: Text(
+                            sourceKindLabel(cfg.kind),
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: LexinemaColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      addressText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: LexinemaColors.textSecondary,
+                      ),
+                    ),
+                    if (widget.needsReauth) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.error_outline_rounded,
+                              size: 13, color: Colors.orangeAccent),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              S.reloginRequired,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.orangeAccent,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (server)
+                    PopupMenuButton<String>(
+                      tooltip: S.signIn,
+                      icon: Icon(Icons.more_horiz_rounded,
+                          size: 20, color: LexinemaColors.textSecondary),
+                      onSelected: (value) {
+                        switch (value) {
+                          case 'edit':
+                            widget.onEdit();
+                          case 'login':
+                            widget.onLogin();
+                          case 'logout':
+                            widget.onLogout();
+                        }
+                      },
+                      itemBuilder: (_) => [
+                        PopupMenuItem(value: 'edit', child: Text(S.editAction)),
+                        // Plex 登录走编辑对话框里的 PIN 流；这里只给 emby/jellyfin。
+                        if (cfg.kind == SourceKind.emby ||
+                            cfg.kind == SourceKind.jellyfin) ...[
+                          PopupMenuItem(
+                              value: 'login', child: Text(S.relogin)),
+                          PopupMenuItem(
+                              value: 'logout', child: Text(S.signOut)),
+                        ],
+                      ],
+                    ),
+                  IconButton(
+                    icon: Icon(Icons.delete_outline_rounded,
+                        size: 19, color: LexinemaColors.textSecondary),
+                    onPressed: widget.onDelete,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

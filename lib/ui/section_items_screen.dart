@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../l10n/app_strings.dart';
 import '../services/network_exception.dart';
 import '../sources/jellyfin/jellyfin_api_gateway.dart'
     show JellyfinAuthException;
@@ -8,13 +9,12 @@ import '../sources/jellyfin/jellyfin_emby_source.dart';
 import '../sources/media_source.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
-import '../l10n/app_strings.dart';
 import 'app_shell.dart';
 import 'server_item_actions.dart';
 import 'widgets/catalog_card.dart';
+import 'widgets/infuse_widgets.dart';
 
-/// 「查看全部」全量列表页（原版 CatalogSectionRoute 形态）：
-/// 服务器首页横滑栏目的标题行进这里，看该栏目的全部条目。
+/// 「查看全部」全量列表页（Infuse 风格顶栏 + 媒体海报网格）。
 class SectionItemsScreen extends StatefulWidget {
   const SectionItemsScreen({
     super.key,
@@ -106,20 +106,20 @@ class _SectionItemsScreenState extends State<SectionItemsScreen> {
       children: [
         PageHeader(
           title: widget.title,
-          leading: IconButton(
+          leading: _circleButton(
             tooltip: S.back,
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: Icon(Icons.arrow_back,
-                size: 20, color: LexinemaColors.textSecondary),
+            icon: Icons.arrow_back,
+            onTap: () => Navigator.of(context).maybePop(),
           ),
           actions: [
-            if (_needsReauth)
+            if (_needsReauth) ...[
               TextButton(onPressed: _relogin, child: Text(S.relogin)),
-            IconButton(
+              const SizedBox(width: 6),
+            ],
+            _circleButton(
               tooltip: S.refresh,
-              onPressed: () => _load(force: true),
-              icon: Icon(Icons.refresh,
-                  size: 22, color: LexinemaColors.textSecondary),
+              icon: Icons.refresh_rounded,
+              onTap: () => _load(force: true),
             ),
           ],
         ),
@@ -128,17 +128,44 @@ class _SectionItemsScreenState extends State<SectionItemsScreen> {
     );
   }
 
+  Widget _circleButton({
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: LexinemaColors.card,
+        shape: CircleBorder(side: BorderSide(color: LexinemaColors.divider)),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(icon, size: 18, color: LexinemaColors.textPrimary),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _body() {
     if (_error.isNotEmpty) {
-      return Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          EmptyHint(text: _error),
-          if (_needsReauth) ...[
-            const SizedBox(height: 12),
-            FilledButton(onPressed: _relogin, child: Text(S.relogin)),
-          ],
-        ],
+      return InfuseEmptyState(
+        icon: Icons.cloud_off_rounded,
+        title: _error,
+        action: _needsReauth
+            ? FilledButton(
+                onPressed: _relogin,
+                style: FilledButton.styleFrom(
+                  backgroundColor: LexinemaColors.accent,
+                  foregroundColor: Colors.white,
+                ),
+                child: Text(S.relogin),
+              )
+            : null,
       );
     }
     final items = _items;
@@ -146,7 +173,12 @@ class _SectionItemsScreenState extends State<SectionItemsScreen> {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     if (items == null) return const SizedBox.shrink();
-    if (items.isEmpty) return EmptyHint(text: S.emptyVideos);
+    if (items.isEmpty) {
+      return InfuseEmptyState(
+        icon: Icons.movie_filter_outlined,
+        title: S.emptyVideos,
+      );
+    }
     return CatalogGrid(
       items: items,
       onOpen: (item) => _actions().open(context, item),

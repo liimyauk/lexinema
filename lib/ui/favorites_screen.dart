@@ -7,6 +7,7 @@ import '../sources/media_source.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
 import 'app_shell.dart';
+import 'widgets/infuse_widgets.dart';
 
 /// 收藏页筛选（原版展开态 tab：全部 / 电影 / 节目 / 剧集 / 文件）。
 enum FavoriteTab { all, movies, shows, episodes, files }
@@ -36,8 +37,7 @@ bool favoriteMatches(FavoriteTab tab, QueueItem item) {
   };
 }
 
-/// 收藏页 —— 对齐原版：展开态只有筛选 tab + 刷新；侧栏收起时左侧补
-/// 「收藏」标题（原版收起态真机取证；展开态没有标题）。
+/// 收藏页（Infuse 风格分段胶囊 + 镜像收养 + 海报网格）。
 class FavoritesScreen extends StatefulWidget {
   const FavoritesScreen({super.key, this.collapsed = false});
 
@@ -74,14 +74,14 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(0, 12, 20, 0),
+          padding: const EdgeInsets.fromLTRB(0, 14, 24, 8),
           child: SizedBox(
             height: 40,
             child: Stack(
               children: [
                 if (widget.collapsed)
                   Positioned(
-                    left: 18,
+                    left: 28,
                     top: 0,
                     bottom: 0,
                     child: Center(
@@ -90,24 +90,75 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
                           color: LexinemaColors.textPrimary,
                         ),
                       ),
                     ),
                   ),
-                Align(alignment: Alignment.center, child: _tabs()),
+                Align(
+                  alignment: Alignment.center,
+                  child: InfuseSegmentedControl(
+                    labels: favoriteTabLabels(),
+                    selectedIndex: _tab,
+                    onChanged: (i) => setState(() => _tab = i),
+                  ),
+                ),
                 Positioned(
                   right: 0,
                   top: 0,
                   bottom: 0,
-                  child: IconButton(
-                    tooltip: S.refresh,
-                    onPressed: () {
-                      _adopt();
-                      setState(() {});
-                    },
-                    icon: Icon(Icons.refresh,
-                        size: 21, color: LexinemaColors.textSecondary),
+                  child: Center(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (items.isNotEmpty) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 9, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: LexinemaColors.card,
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(color: LexinemaColors.divider),
+                            ),
+                            child: Text(
+                              '${items.length}',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: LexinemaColors.textSecondary,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
+                        Tooltip(
+                          message: S.refresh,
+                          child: Material(
+                            color: LexinemaColors.card,
+                            shape: CircleBorder(
+                              side: BorderSide(color: LexinemaColors.divider),
+                            ),
+                            child: InkWell(
+                              customBorder: const CircleBorder(),
+                              onTap: () {
+                                _adopt();
+                                setState(() {});
+                              },
+                              child: SizedBox(
+                                width: 34,
+                                height: 34,
+                                child: Icon(
+                                  Icons.refresh_rounded,
+                                  size: 18,
+                                  color: LexinemaColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -116,54 +167,13 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
         ),
         Expanded(
           child: items.isEmpty
-              ? EmptyHint(text: S.emptyFavorites)
+              ? InfuseEmptyState(
+                  icon: Icons.favorite_border_rounded,
+                  title: S.emptyFavorites,
+                )
               : MediaGrid(items: items),
         ),
       ],
-    );
-  }
-
-  Widget _tabs() {
-    final labels = favoriteTabLabels();
-    return Container(
-      height: 40,
-      padding: const EdgeInsets.symmetric(horizontal: 5),
-      decoration: BoxDecoration(
-        color: LexinemaColors.tabContainer,
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < labels.length; i++)
-            InkWell(
-              onTap: () => setState(() => _tab = i),
-              borderRadius: BorderRadius.circular(15),
-              child: Container(
-                margin: const EdgeInsets.symmetric(vertical: 5),
-                alignment: Alignment.center,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: _tab == i
-                      ? LexinemaColors.tabSelected
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(15),
-                ),
-                child: Text(
-                  labels[i],
-                  style: TextStyle(
-                    fontSize: 14,
-                    height: 1,
-                    color: _tab == i
-                        ? LexinemaColors.textPrimary
-                        : LexinemaColors.tabUnselectedText,
-                    fontWeight: _tab == i ? FontWeight.w600 : FontWeight.w400,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
     );
   }
 }

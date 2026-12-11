@@ -7,6 +7,7 @@ import '../sources/media_source.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
 import 'player_screen.dart';
+import 'widgets/infuse_widgets.dart';
 
 /// 文件源浏览器:选源 → 目录导航 → 点视频入队播放
 /// (远程 HTTP 系条目自动走缓存代理)。
@@ -203,81 +204,168 @@ class _BrowseScreenState extends State<BrowseScreen> {
     final app = context.watch<AppState>();
     final src = _sourceId == null ? null : app.sourceInstance(_sourceId!);
     return Scaffold(
-      appBar: AppBar(
-        leading:
-            widget.onBack == null ? null : BackButton(onPressed: widget.onBack),
-        title: Text(S.fileSources),
-        actions: [
-          IconButton(
-            tooltip: S.scanLocalFolder,
-            icon: const Icon(Icons.create_new_folder_outlined, size: 20),
-            onPressed: () async {
-              final n = await context.read<AppState>().scanLocalLibrary();
-              if (context.mounted && n > 0) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(S.scannedVideos('$n'))));
-              }
-            },
-          ),
-          DropdownButton<String>(
-            value: _sourceId,
-            underline: const SizedBox.shrink(),
-            items: [
-              for (final cfg in app.sourceConfigs)
-                DropdownMenuItem(value: cfg.id, child: Text(cfg.name)),
-            ],
-            onChanged: (v) => v == null ? null : _selectSource(v),
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
+      backgroundColor: LexinemaColors.background,
       body: Column(
         children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-            child: Row(
-              children: [
-                IconButton(onPressed: _up, icon: const Icon(Icons.arrow_upward)),
-                Expanded(
-                  child: Text(
-                    _prefs.folderView ? S.flatAllFiles : '/$_path',
+          SizedBox(
+            height: 60,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 24, 4),
+              child: Row(
+                children: [
+                  if (widget.onBack != null) ...[
+                    Tooltip(
+                      message: S.back,
+                      child: Material(
+                        color: LexinemaColors.card,
+                        shape: CircleBorder(
+                            side: BorderSide(color: LexinemaColors.divider)),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: widget.onBack,
+                          child: SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: Icon(Icons.arrow_back,
+                                size: 18, color: LexinemaColors.textPrimary),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Text(
+                    S.fileSources,
                     style: TextStyle(
-                        fontFamily: 'Menlo',
-                        fontSize: 12,
-                        color: LexinemaColors.textSecondary),
-                    overflow: TextOverflow.ellipsis,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.3,
+                      color: LexinemaColors.textPrimary,
+                    ),
                   ),
-                ),
-                _viewMenu(),
-                IconButton(onPressed: _refresh, icon: const Icon(Icons.refresh)),
-              ],
+                  const Spacer(),
+                  if (app.sourceConfigs.isNotEmpty) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: LexinemaColors.card,
+                        borderRadius: BorderRadius.circular(9),
+                        border: Border.all(color: LexinemaColors.divider),
+                      ),
+                      child: DropdownButton<String>(
+                        value: _sourceId,
+                        isDense: true,
+                        underline: const SizedBox.shrink(),
+                        dropdownColor: LexinemaColors.card,
+                        style: TextStyle(
+                            fontSize: 13, color: LexinemaColors.textPrimary),
+                        items: [
+                          for (final cfg in app.sourceConfigs)
+                            DropdownMenuItem(
+                                value: cfg.id, child: Text(cfg.name)),
+                        ],
+                        onChanged: (v) => v == null ? null : _selectSource(v),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Tooltip(
+                    message: S.scanLocalFolder,
+                    child: Material(
+                      color: LexinemaColors.card,
+                      shape: CircleBorder(
+                          side: BorderSide(color: LexinemaColors.divider)),
+                      child: InkWell(
+                        customBorder: const CircleBorder(),
+                        onTap: () async {
+                          final n =
+                              await context.read<AppState>().scanLocalLibrary();
+                          if (context.mounted && n > 0) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(content: Text(S.scannedVideos('$n'))));
+                          }
+                        },
+                        child: SizedBox(
+                          width: 34,
+                          height: 34,
+                          child: Icon(Icons.create_new_folder_outlined,
+                              size: 18, color: LexinemaColors.textPrimary),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 4, 24, 10),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: LexinemaColors.card,
+                borderRadius: BorderRadius.circular(11),
+                border: Border.all(color: LexinemaColors.divider),
+              ),
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: _up,
+                    iconSize: 18,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.arrow_upward_rounded,
+                        color: LexinemaColors.textPrimary),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      _prefs.folderView ? S.flatAllFiles : '/$_path',
+                      style: TextStyle(
+                        fontFamily: 'Menlo',
+                        fontSize: 12,
+                        color: LexinemaColors.textSecondary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  _viewMenu(),
+                  IconButton(
+                    onPressed: _refresh,
+                    iconSize: 18,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(Icons.refresh_rounded,
+                        color: LexinemaColors.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ),
           if (_error.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
               child: Text(_error,
-                  style: const TextStyle(color: Colors.red, fontSize: 12)),
+                  style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
             ),
           Expanded(
             child: _loading
-                ? const Center(child: CircularProgressIndicator())
+                ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
                 : _entries.isEmpty
-                    ? Center(
-                        child: Text(S.noVideosInDir,
-                            style: TextStyle(
-                                fontSize: 15,
-                                color: LexinemaColors.textSecondary)))
+                    ? InfuseEmptyState(
+                        icon: Icons.folder_open_rounded,
+                        title: S.noVideosInDir,
+                      )
                     : _prefs.layout == 'grid'
                         ? _gridView()
                         : _listView(),
           ),
-          if (src != null && (src.kind == SourceKind.emby || src.kind == SourceKind.jellyfin))
+          if (src != null &&
+              (src.kind == SourceKind.emby || src.kind == SourceKind.jellyfin))
             Padding(
               padding: const EdgeInsets.all(8),
               child: Text(S.embyBrowseHint,
-                  style: TextStyle(fontSize: 11, color: LexinemaColors.textSecondary)),
+                  style: TextStyle(
+                      fontSize: 11, color: LexinemaColors.textSecondary)),
             ),
         ],
       ),

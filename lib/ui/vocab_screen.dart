@@ -10,9 +10,9 @@ import '../learning/vocab_store.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
 import 'app_shell.dart';
+import 'widgets/infuse_widgets.dart';
 
-/// 生词本（接入主壳侧边栏：支持关键词搜索、按剧集筛选、发音、删除、
-/// CSV 与 Anki TSV 导出；亮/暗双主题语义色对齐）。
+/// 生词本（Infuse 影院风格：顶部搜索与片源筛选胶囊 + 悬停卡片 + CSV / Anki 导出）。
 class VocabScreen extends StatefulWidget {
   const VocabScreen({super.key, this.collapsed = false});
 
@@ -40,7 +40,8 @@ class VocabScreen extends StatefulWidget {
 
   /// 导出标准 UTF-8（带 BOM）CSV，方便 Excel / Numbers 直接打开不乱码。
   static String toCsv(List<VocabEntry> entries) {
-    final buf = StringBuffer('\uFEFFword,translation,context,media_title,added_at\n');
+    final buf =
+        StringBuffer('\uFEFFword,translation,context,media_title,added_at\n');
     for (final e in entries) {
       buf.writeln([
         _csvCell(e.word),
@@ -187,14 +188,14 @@ class _VocabScreenState extends State<VocabScreen> {
         ),
         if (allEntries.isNotEmpty) ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(28, 10, 20, 4),
+            padding: const EdgeInsets.fromLTRB(28, 10, 24, 6),
             child: SizedBox(
               height: 40,
               child: TextField(
                 controller: _searchController,
                 onChanged: (v) => setState(() => _query = v),
                 style: TextStyle(
-                  fontSize: 14,
+                  fontSize: 13.5,
                   color: LexinemaColors.textPrimary,
                 ),
                 decoration: InputDecoration(
@@ -206,7 +207,7 @@ class _VocabScreenState extends State<VocabScreen> {
                     color: LexinemaColors.textSecondary,
                   ),
                   prefixIcon: Icon(
-                    Icons.search,
+                    Icons.search_rounded,
                     size: 18,
                     color: LexinemaColors.textSecondary,
                   ),
@@ -215,7 +216,7 @@ class _VocabScreenState extends State<VocabScreen> {
                       : IconButton(
                           tooltip: S.clearFilters,
                           icon: Icon(
-                            Icons.close,
+                            Icons.close_rounded,
                             size: 16,
                             color: LexinemaColors.textSecondary,
                           ),
@@ -227,9 +228,14 @@ class _VocabScreenState extends State<VocabScreen> {
                   filled: true,
                   fillColor: LexinemaColors.card,
                   contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide.none,
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(11),
+                    borderSide: BorderSide(color: LexinemaColors.divider),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(11),
+                    borderSide:
+                        BorderSide(color: LexinemaColors.accent, width: 1.4),
                   ),
                 ),
               ),
@@ -240,7 +246,7 @@ class _VocabScreenState extends State<VocabScreen> {
               height: 40,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.fromLTRB(28, 6, 20, 4),
+                padding: const EdgeInsets.fromLTRB(28, 4, 24, 4),
                 children: [
                   _mediaChip(
                     label: S.tabAll,
@@ -262,17 +268,27 @@ class _VocabScreenState extends State<VocabScreen> {
         ],
         Expanded(
           child: allEntries.isEmpty
-              ? EmptyHint(text: S.vocabEmptyHint)
+              ? InfuseEmptyState(
+                  icon: Icons.menu_book_rounded,
+                  title: S.vocabEmptyHint,
+                )
               : filtered.isEmpty
-                  ? EmptyHint(
-                      text: _isZh ? '没有匹配的生词' : 'No matching words',
+                  ? InfuseEmptyState(
+                      icon: Icons.search_off_rounded,
+                      title: _isZh ? '没有匹配的生词' : 'No matching words',
                     )
                   : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(28, 12, 20, 24),
+                      padding: const EdgeInsets.fromLTRB(28, 12, 24, 28),
                       itemCount: filtered.length,
                       separatorBuilder: (_, __) => const SizedBox(height: 10),
-                      itemBuilder: (context, i) =>
-                          _vocabCard(context, vocab, filtered[i]),
+                      itemBuilder: (context, i) => _InfuseVocabCard(
+                        entry: filtered[i],
+                        isZh: _isZh,
+                        onSpeak: () =>
+                            context.read<AppState>().tts.speak(filtered[i].word),
+                        onCopy: () => _copyWord(filtered[i]),
+                        onDelete: () => vocab.remove(filtered[i].word),
+                      ),
                     ),
         ),
       ],
@@ -289,11 +305,17 @@ class _VocabScreenState extends State<VocabScreen> {
       style: TextButton.styleFrom(
         foregroundColor: LexinemaColors.textPrimary,
         backgroundColor: LexinemaColors.card,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(9),
+          side: BorderSide(color: LexinemaColors.divider),
+        ),
       ),
-      icon: Icon(icon, size: 16, color: LexinemaColors.accent),
-      label: Text(label, style: const TextStyle(fontSize: 12.5)),
+      icon: Icon(icon, size: 15.5, color: LexinemaColors.accent),
+      label: Text(
+        label,
+        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500),
+      ),
     );
   }
 
@@ -302,130 +324,224 @@ class _VocabScreenState extends State<VocabScreen> {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: selected ? LexinemaColors.selected : LexinemaColors.card,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-            color: selected
-                ? LexinemaColors.selectedForeground
-                : LexinemaColors.textSecondary,
+    return Material(
+      color: selected ? LexinemaColors.accent : LexinemaColors.card,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected ? LexinemaColors.accent : LexinemaColors.divider,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+              color: selected ? Colors.white : LexinemaColors.textSecondary,
+            ),
           ),
         ),
       ),
     );
   }
+}
 
-  Widget _vocabCard(BuildContext context, VocabStore vocab, VocabEntry e) {
+class _InfuseVocabCard extends StatefulWidget {
+  const _InfuseVocabCard({
+    required this.entry,
+    required this.isZh,
+    required this.onSpeak,
+    required this.onCopy,
+    required this.onDelete,
+  });
+
+  final VocabEntry entry;
+  final bool isZh;
+  final VoidCallback onSpeak;
+  final VoidCallback onCopy;
+  final VoidCallback onDelete;
+
+  @override
+  State<_InfuseVocabCard> createState() => _InfuseVocabCardState();
+}
+
+class _InfuseVocabCardState extends State<_InfuseVocabCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final e = widget.entry;
     final dateText =
         '${e.addedAt.year}-${e.addedAt.month.toString().padLeft(2, '0')}-${e.addedAt.day.toString().padLeft(2, '0')}';
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
-      decoration: BoxDecoration(
-        color: LexinemaColors.card,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: LexinemaColors.divider),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
+    final sourceLabel = e.mediaTitle.isEmpty ? S.unknownSource : e.mediaTitle;
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOutCubic,
+        padding: const EdgeInsets.fromLTRB(18, 14, 12, 14),
+        decoration: BoxDecoration(
+          color: LexinemaColors.card,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: _hovered
+                ? LexinemaColors.accent.withValues(alpha: 0.45)
+                : LexinemaColors.divider,
+          ),
+          boxShadow: _hovered
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                      alpha: LexinemaColors.isLight ? 0.08 : 0.28,
+                    ),
+                    blurRadius: 14,
+                    offset: const Offset(0, 4),
+                  ),
+                ]
+              : const [],
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
                         e.word,
                         style: TextStyle(
-                          fontSize: 16,
+                          fontSize: 16.5,
                           fontWeight: FontWeight.w700,
+                          letterSpacing: -0.2,
                           color: LexinemaColors.textPrimary,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2.5),
+                        decoration: BoxDecoration(
+                          color: LexinemaColors.background
+                              .withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: LexinemaColors.divider),
+                        ),
+                        child: Text(
+                          '$sourceLabel · $dateText',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: LexinemaColors.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (e.translation.isNotEmpty) ...[
+                    const SizedBox(height: 6),
                     Text(
-                      '${e.mediaTitle.isEmpty ? S.unknownSource : e.mediaTitle} · $dateText',
+                      e.translation,
                       style: TextStyle(
-                        fontSize: 11.5,
-                        color: LexinemaColors.textSecondary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: LexinemaColors.accent,
                       ),
                     ),
                   ],
+                  if (e.context.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+                      decoration: BoxDecoration(
+                        color: LexinemaColors.background.withValues(alpha: 0.4),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border(
+                          left: BorderSide(
+                            color:
+                                LexinemaColors.accent.withValues(alpha: 0.55),
+                            width: 2.5,
+                          ),
+                        ),
+                      ),
+                      child: Text(
+                        e.context,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.45,
+                          color: LexinemaColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _actionBtn(
+                  tooltip: S.speak,
+                  icon: Icons.volume_up_rounded,
+                  color: LexinemaColors.textPrimary,
+                  onTap: widget.onSpeak,
                 ),
-                if (e.translation.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    e.translation,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w500,
-                      color: LexinemaColors.accent,
-                    ),
-                  ),
-                ],
-                if (e.context.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    e.context,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.4,
-                      color: LexinemaColors.textSecondary,
-                    ),
-                  ),
-                ],
+                const SizedBox(width: 4),
+                _actionBtn(
+                  tooltip: widget.isZh ? '复制' : 'Copy',
+                  icon: Icons.copy_rounded,
+                  color: LexinemaColors.textSecondary,
+                  onTap: widget.onCopy,
+                ),
+                const SizedBox(width: 4),
+                _actionBtn(
+                  tooltip: S.delete,
+                  icon: Icons.delete_outline_rounded,
+                  color: LexinemaColors.textSecondary,
+                  onTap: widget.onDelete,
+                ),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _actionBtn({
+    required String tooltip,
+    required IconData icon,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Icon(icon, size: 18, color: color),
           ),
-          const SizedBox(width: 8),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                tooltip: S.speak,
-                onPressed: () => context.read<AppState>().tts.speak(e.word),
-                icon: Icon(
-                  Icons.volume_up_outlined,
-                  size: 19,
-                  color: LexinemaColors.textPrimary,
-                ),
-              ),
-              IconButton(
-                tooltip: _isZh ? '复制' : 'Copy',
-                onPressed: () => _copyWord(e),
-                icon: Icon(
-                  Icons.copy_outlined,
-                  size: 18,
-                  color: LexinemaColors.textSecondary,
-                ),
-              ),
-              IconButton(
-                tooltip: S.delete,
-                onPressed: () => vocab.remove(e.word),
-                icon: Icon(
-                  Icons.delete_outline,
-                  size: 19,
-                  color: LexinemaColors.textSecondary,
-                ),
-              ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }

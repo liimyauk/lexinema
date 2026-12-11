@@ -12,9 +12,10 @@ import '../theme/lexinema_colors.dart';
 import 'app_shell.dart';
 import 'server_item_actions.dart';
 import 'widgets/catalog_card.dart';
+import 'widgets/infuse_widgets.dart';
 
-/// 跨源统一搜索页：本地资料库即时过滤 + 250ms 防抖异步聚合所有
-/// Emby / Jellyfin 服务器搜索结果并按来源分组展示。
+/// 跨源统一搜索页（Infuse 风格搜索框 + 分源结果网格）：
+/// 本地资料库即时过滤 + 250ms 防抖异步聚合所有 Emby / Jellyfin 服务器结果。
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key});
 
@@ -109,34 +110,22 @@ class _SearchScreenState extends State<SearchScreen> {
 
     return Column(
       children: [
-        SizedBox(
-          height: 48,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(28, 12, 20, 0),
-            child: Row(
-              children: [
-                Text(
-                  S.search,
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                    color: LexinemaColors.textPrimary,
-                  ),
+        PageHeader(
+          title: S.search,
+          actions: [
+            if (_searchingRemote)
+              const Padding(
+                padding: EdgeInsets.only(right: 6),
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
                 ),
-                if (_searchingRemote) ...[
-                  const SizedBox(width: 10),
-                  const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 1.8),
-                  ),
-                ],
-              ],
-            ),
-          ),
+              ),
+          ],
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 4, 20, 4),
+          padding: const EdgeInsets.fromLTRB(28, 6, 24, 6),
           child: SizedBox(
             height: 44,
             child: TextField(
@@ -153,7 +142,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 _searchRemoteSources(q);
               },
               onChanged: _onChanged,
-              style: TextStyle(fontSize: 15, color: LexinemaColors.textPrimary),
+              style: TextStyle(fontSize: 14.5, color: LexinemaColors.textPrimary),
               decoration: InputDecoration(
                 hintText: S.searchInAllSources,
                 hintStyle: TextStyle(
@@ -161,7 +150,7 @@ class _SearchScreenState extends State<SearchScreen> {
                   fontSize: 14,
                 ),
                 prefixIcon: Icon(
-                  Icons.search,
+                  Icons.search_rounded,
                   size: 20,
                   color: LexinemaColors.textSecondary,
                 ),
@@ -170,7 +159,7 @@ class _SearchScreenState extends State<SearchScreen> {
                     : IconButton(
                         tooltip: S.clearFilters,
                         icon: Icon(
-                          Icons.close,
+                          Icons.close_rounded,
                           size: 16,
                           color: LexinemaColors.textSecondary,
                         ),
@@ -181,10 +170,15 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                 filled: true,
                 fillColor: LexinemaColors.card,
-                contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide.none,
+                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide: BorderSide(color: LexinemaColors.divider),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  borderSide:
+                      BorderSide(color: LexinemaColors.accent, width: 1.5),
                 ),
               ),
             ),
@@ -192,17 +186,17 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         Expanded(
           child: _query.isEmpty
-              ? EmptyHint(
-                  text: S.searchInAllSources,
+              ? InfuseEmptyState(
                   icon: Icons.search_rounded,
+                  title: S.searchInAllSources,
                 )
               : !hasAnyResult && !_searchingRemote
-                  ? EmptyHint(
-                      text: isZh ? '未找到匹配内容' : 'No matching items found',
+                  ? InfuseEmptyState(
                       icon: Icons.search_off_rounded,
+                      title: isZh ? '未找到匹配内容' : 'No matching items found',
                     )
                   : ListView(
-                      padding: const EdgeInsets.only(bottom: 28),
+                      padding: const EdgeInsets.only(bottom: 32),
                       children: [
                         if (_localResults.isNotEmpty)
                           _localSection(
@@ -230,12 +224,13 @@ class _SearchScreenState extends State<SearchScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 16, 20, 8),
+          padding: const EdgeInsets.fromLTRB(28, 18, 24, 10),
           child: Text(
             title,
             style: TextStyle(
-              fontSize: 15,
+              fontSize: 17,
               fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
               color: LexinemaColors.textPrimary,
             ),
           ),
@@ -271,12 +266,13 @@ class _SearchScreenState extends State<SearchScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 18, 20, 8),
+          padding: const EdgeInsets.fromLTRB(28, 20, 24, 10),
           child: Text(
             title,
             style: TextStyle(
-              fontSize: 15,
+              fontSize: 17,
               fontWeight: FontWeight.w700,
+              letterSpacing: -0.2,
               color: LexinemaColors.textPrimary,
             ),
           ),
@@ -294,7 +290,7 @@ class _SearchScreenState extends State<SearchScreen> {
           itemCount: items.length,
           itemBuilder: (context, i) => CatalogCard(
             item: items[i],
-            onOpen: () => actions.open(items[i]),
+            onOpen: () => actions.open(context, items[i]),
             onToggleFavorite: () => actions.toggleFavorite(items[i]),
             onTogglePlayed: () => actions.togglePlayed(items[i]),
           ),

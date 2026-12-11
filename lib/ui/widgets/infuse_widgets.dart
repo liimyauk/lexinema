@@ -1,0 +1,1058 @@
+import 'dart:async';
+import 'dart:ui';
+
+import 'package:flutter/material.dart';
+
+import '../../l10n/app_strings.dart';
+import '../../theme/lexinema_colors.dart';
+import 'cached_remote_image.dart';
+
+/// Infuse 风格顶部 Hero 轮播单页数据。
+class InfuseHeroSlide {
+  const InfuseHeroSlide({
+    required this.title,
+    required this.onPlay,
+    this.imageUrl,
+    this.subtitle,
+    this.overview,
+    this.badges = const [],
+    this.playLabel,
+    this.onDetails,
+    this.detailsLabel,
+    this.progress,
+  });
+
+  final String title;
+  final String? imageUrl;
+  final String? subtitle;
+  final String? overview;
+  final List<String> badges;
+  final String? playLabel;
+  final VoidCallback onPlay;
+  final VoidCallback? onDetails;
+  final String? detailsLabel;
+
+  /// 0.0–1.0 续播进度（可选）。
+  final double? progress;
+}
+
+/// Infuse for macOS 风格的顶部沉浸式 Hero 剧照轮播 Banner。
+///
+/// * 支持多张精选轮播（悬停时暂停自动轮播，左右悬浮玻璃态切页箭头 + 底部胶囊指示器）；
+/// * 底部多段平滑渐变无缝融入 [LexinemaColors.background]；
+/// * 同时兼容亮/暗双主题，保持片名与按钮高对比可读。
+class InfuseHeroBanner extends StatefulWidget {
+  const InfuseHeroBanner({
+    super.key,
+    required this.slides,
+    this.height = 340,
+    this.autoPlayInterval = const Duration(seconds: 7),
+    this.imageBuilder,
+  });
+
+  final List<InfuseHeroSlide> slides;
+  final double height;
+  final Duration? autoPlayInterval;
+
+  /// 测试注入；缺省用 [CachedRemoteImage]。
+  final Widget Function(BuildContext context, String url)? imageBuilder;
+
+  @override
+  State<InfuseHeroBanner> createState() => _InfuseHeroBannerState();
+}
+
+class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
+  late final PageController _pageController;
+  Timer? _timer;
+  int _index = 0;
+  bool _hovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _pageController = PageController();
+    _armAutoPlay();
+  }
+
+  @override
+  void didUpdateWidget(InfuseHeroBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_index >= widget.slides.length && widget.slides.isNotEmpty) {
+      _index = 0;
+    }
+    if (oldWidget.slides.length != widget.slides.length ||
+        oldWidget.autoPlayInterval != widget.autoPlayInterval) {
+      _armAutoPlay();
+    }
+  }
+
+  void _armAutoPlay() {
+    _timer?.cancel();
+    final interval = widget.autoPlayInterval;
+    if (interval == null || widget.slides.length <= 1) return;
+    _timer = Timer.periodic(interval, (_) {
+      if (!mounted || _hovered || !_pageController.hasClients) return;
+      final next = (_index + 1) % widget.slides.length;
+      _pageController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 500),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
+  void _goTo(int target) {
+    if (!_pageController.hasClients || widget.slides.isEmpty) return;
+    final wrapped = (target + widget.slides.length) % widget.slides.length;
+    _pageController.animateToPage(
+      wrapped,
+      duration: const Duration(milliseconds: 380),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _pageController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.slides.isEmpty) return const SizedBox.shrink();
+    final multiple = widget.slides.length > 1;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 8, 28, 8),
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: Container(
+          height: widget.height,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: LexinemaColors.divider),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(
+                  alpha: LexinemaColors.isLight ? 0.12 : 0.42,
+                ),
+                blurRadius: 24,
+                offset: const Offset(0, 10),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(17.5),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                PageView.builder(
+                  controller: _pageController,
+                  itemCount: widget.slides.length,
+                  onPageChanged: (i) => setState(() => _index = i),
+                  itemBuilder: (context, i) => _buildSlide(widget.slides[i]),
+                ),
+                if (multiple) ...[
+                  Positioned(
+                    left: 14,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: AnimatedOpacity(
+                        opacity: _hovered ? 1 : 0,
+                        duration: const Duration(milliseconds: 180),
+                        child: _navArrow(
+                          icon: Icons.chevron_left_rounded,
+                          onTap: () => _goTo(_index - 1),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 14,
+                    top: 0,
+                    bottom: 0,
+                    child: Center(
+                      child: AnimatedOpacity(
+                        opacity: _hovered ? 1 : 0,
+                        duration: const Duration(milliseconds: 180),
+                        child: _navArrow(
+                          icon: Icons.chevron_right_rounded,
+                          onTap: () => _goTo(_index + 1),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 22,
+                    bottom: 20,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < widget.slides.length; i++)
+                          GestureDetector(
+                            onTap: () => _goTo(i),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutCubic,
+                              margin: const EdgeInsets.only(left: 6),
+                              width: i == _index ? 22 : 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: i == _index
+                                    ? Colors.white
+                                    : Colors.white.withValues(alpha: 0.35),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSlide(InfuseHeroSlide slide) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (slide.imageUrl != null)
+          widget.imageBuilder?.call(context, slide.imageUrl!) ??
+              CachedRemoteImage(url: slide.imageUrl!, fit: BoxFit.cover)
+        else
+          Container(
+            decoration: const BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF1F2230), Color(0xFF0E1016)],
+              ),
+            ),
+          ),
+        // 左侧与底部影院级渐变暗角，确保任何剧照上文字始终锐利
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.centerLeft,
+              end: Alignment.centerRight,
+              stops: const [0.0, 0.55, 1.0],
+              colors: [
+                Colors.black.withValues(alpha: 0.80),
+                Colors.black.withValues(alpha: 0.36),
+                Colors.black.withValues(alpha: 0.08),
+              ],
+            ),
+          ),
+        ),
+        DecoratedBox(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              stops: const [0.0, 0.55, 1.0],
+              colors: [
+                Colors.transparent,
+                Colors.black.withValues(alpha: 0.18),
+                Colors.black.withValues(alpha: 0.82),
+              ],
+            ),
+          ),
+        ),
+        // 左下角影院信息与主操作
+        Padding(
+          padding: const EdgeInsets.fromLTRB(32, 24, 120, 26),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              if (slide.badges.isNotEmpty) ...[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final b in slide.badges)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 9, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.18),
+                          ),
+                        ),
+                        child: Text(
+                          b,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+              ],
+              Text(
+                slide.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w800,
+                  height: 1.15,
+                  letterSpacing: -0.3,
+                  color: Colors.white,
+                  shadows: [
+                    Shadow(color: Color(0x88000000), blurRadius: 12),
+                  ],
+                ),
+              ),
+              if (slide.subtitle != null && slide.subtitle!.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  slide.subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white70,
+                  ),
+                ),
+              ],
+              if (slide.overview != null && slide.overview!.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 540),
+                  child: Text(
+                    slide.overview!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      height: 1.45,
+                      color: Colors.white70,
+                    ),
+                  ),
+                ),
+              ],
+              if (slide.progress != null && slide.progress! > 0) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: 200,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(3),
+                    child: LinearProgressIndicator(
+                      value: slide.progress!.clamp(0.0, 1.0),
+                      minHeight: 4,
+                      backgroundColor: Colors.white24,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                        LexinemaColors.accent,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 16),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FilledButton.icon(
+                    onPressed: slide.onPlay,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: const Color(0xFF111114),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    icon: const Icon(Icons.play_arrow_rounded, size: 20),
+                    label: Text(
+                      slide.playLabel ?? S.play,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (slide.onDetails != null) ...[
+                    const SizedBox(width: 10),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                        child: TextButton.icon(
+                          onPressed: slide.onDetails,
+                          style: TextButton.styleFrom(
+                            backgroundColor:
+                                Colors.white.withValues(alpha: 0.16),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 16, vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                              side: BorderSide(
+                                color: Colors.white.withValues(alpha: 0.22),
+                              ),
+                            ),
+                          ),
+                          icon: const Icon(Icons.info_outline_rounded, size: 17),
+                          label: Text(
+                            slide.detailsLabel ??
+                                (S.locale.languageCode == 'zh'
+                                    ? '查看详情'
+                                    : 'Details'),
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _navArrow({required IconData icon, required VoidCallback onTap}) {
+    return ClipOval(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Material(
+          color: Colors.black.withValues(alpha: 0.45),
+          shape: CircleBorder(
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
+          ),
+          child: InkWell(
+            onTap: onTap,
+            child: SizedBox(
+              width: 36,
+              height: 36,
+              child: Icon(icon, color: Colors.white, size: 22),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Infuse 风格的横向栏目架：标题 + 可选「查看全部」+ 鼠标悬停显示左右翻页箭头。
+class InfuseShelf extends StatefulWidget {
+  const InfuseShelf({
+    super.key,
+    required this.title,
+    required this.height,
+    required this.itemCount,
+    required this.itemBuilder,
+    this.itemSpacing = 14,
+    this.onViewAll,
+    this.showHeader = true,
+  });
+
+  final String title;
+  final double height;
+  final int itemCount;
+  final IndexedWidgetBuilder itemBuilder;
+  final double itemSpacing;
+  final VoidCallback? onViewAll;
+  final bool showHeader;
+
+  @override
+  State<InfuseShelf> createState() => _InfuseShelfState();
+}
+
+class _InfuseShelfState extends State<InfuseShelf> {
+  final ScrollController _controller = ScrollController();
+  bool _hovered = false;
+  bool _canScrollLeft = false;
+  bool _canScrollRight = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_updateArrows);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateArrows());
+  }
+
+  void _updateArrows() {
+    if (!mounted || !_controller.hasClients) return;
+    final pos = _controller.position;
+    final left = pos.pixels > 8;
+    final right = pos.pixels < pos.maxScrollExtent - 8;
+    if (left != _canScrollLeft || right != _canScrollRight) {
+      setState(() {
+        _canScrollLeft = left;
+        _canScrollRight = right;
+      });
+    }
+  }
+
+  void _scrollBy(double delta) {
+    if (!_controller.hasClients) return;
+    final target = (_controller.offset + delta)
+        .clamp(0.0, _controller.position.maxScrollExtent);
+    _controller.animateTo(
+      target,
+      duration: const Duration(milliseconds: 340),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_updateArrows);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.itemCount <= 0) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.showHeader)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 20, 24, 10),
+          child: Row(
+            children: [
+              Text(
+                widget.title,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.2,
+                  color: LexinemaColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (widget.onViewAll != null)
+                TextButton(
+                  onPressed: widget.onViewAll,
+                  style: TextButton.styleFrom(
+                    foregroundColor: LexinemaColors.textSecondary,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(S.viewAll, style: const TextStyle(fontSize: 13)),
+                      const SizedBox(width: 2),
+                      const Icon(Icons.chevron_right_rounded, size: 17),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        MouseRegion(
+          onEnter: (_) {
+            setState(() => _hovered = true);
+            _updateArrows();
+          },
+          onExit: (_) => setState(() => _hovered = false),
+          child: SizedBox(
+            height: widget.height,
+            child: Stack(
+              children: [
+                ListView.separated(
+                  controller: _controller,
+                  padding: const EdgeInsets.symmetric(horizontal: 28),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: widget.itemCount,
+                  separatorBuilder: (_, __) =>
+                      SizedBox(width: widget.itemSpacing),
+                  itemBuilder: widget.itemBuilder,
+                ),
+                if (_hovered && _canScrollLeft)
+                  Positioned(
+                    left: 8,
+                    top: 0,
+                    bottom: 36,
+                    child: Center(
+                      child: _shelfArrow(
+                        icon: Icons.chevron_left_rounded,
+                        onTap: () => _scrollBy(-420),
+                      ),
+                    ),
+                  ),
+                if (_hovered && _canScrollRight)
+                  Positioned(
+                    right: 8,
+                    top: 0,
+                    bottom: 36,
+                    child: Center(
+                      child: _shelfArrow(
+                        icon: Icons.chevron_right_rounded,
+                        onTap: () => _scrollBy(420),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _shelfArrow({required IconData icon, required VoidCallback onTap}) {
+    return ClipOval(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Material(
+          color: Colors.black.withValues(alpha: 0.52),
+          shape: CircleBorder(
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.18)),
+          ),
+          child: InkWell(
+            onTap: onTap,
+            child: SizedBox(
+              width: 34,
+              height: 34,
+              child: Icon(icon, color: Colors.white, size: 22),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Infuse 风格的 16:9 横版「继续观看 / 接下来」剧照卡片。
+///
+/// 与下方 2:3 竖版海报形成鲜明视觉层次：顶部集号徽章 + 底部进度条 + 悬停微缩放与播放钮。
+class InfuseLandscapeCard extends StatefulWidget {
+  const InfuseLandscapeCard({
+    super.key,
+    required this.title,
+    required this.onTap,
+    this.subtitle,
+    this.badge,
+    this.remainingText,
+    this.imageUrl,
+    this.progress,
+    this.played = false,
+    this.width = 256,
+    this.imageBuilder,
+  });
+
+  final String title;
+  final String? subtitle;
+  final String? badge;
+  final String? remainingText;
+  final String? imageUrl;
+  final double? progress;
+  final bool played;
+  final double width;
+  final VoidCallback onTap;
+  final Widget Function(BuildContext context, String url)? imageBuilder;
+
+  @override
+  State<InfuseLandscapeCard> createState() => _InfuseLandscapeCardState();
+}
+
+class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.progress;
+    return SizedBox(
+      width: widget.width,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          behavior: HitTestBehavior.opaque,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AspectRatio(
+                aspectRatio: 16 / 9,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: _hovered
+                          ? LexinemaColors.accent.withValues(alpha: 0.6)
+                          : LexinemaColors.divider,
+                      width: _hovered ? 1.5 : 1,
+                    ),
+                    boxShadow: _hovered
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: LexinemaColors.isLight ? 0.16 : 0.44,
+                              ),
+                              blurRadius: 16,
+                              offset: const Offset(0, 6),
+                            ),
+                          ]
+                        : const [],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(11),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        AnimatedScale(
+                          scale: _hovered ? 1.04 : 1.0,
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          child: Container(
+                            color: LexinemaColors.card,
+                            child: widget.imageUrl != null
+                                ? (widget.imageBuilder
+                                        ?.call(context, widget.imageUrl!) ??
+                                    CachedRemoteImage(
+                                        url: widget.imageUrl!,
+                                        fit: BoxFit.cover))
+                                : Center(
+                                    child: Icon(
+                                      Icons.movie_outlined,
+                                      size: 34,
+                                      color: LexinemaColors.textSecondary,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        // 底部暗角让进度条和剩余时长清晰可读
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              stops: const [0.45, 1.0],
+                              colors: [
+                                Colors.transparent,
+                                Colors.black.withValues(alpha: 0.68),
+                              ],
+                            ),
+                          ),
+                        ),
+                        // 悬停毛玻璃播放按钮
+                        IgnorePointer(
+                          child: AnimatedOpacity(
+                            opacity: _hovered ? 1 : 0,
+                            duration: const Duration(milliseconds: 160),
+                            child: Center(
+                              child: ClipOval(
+                                child: BackdropFilter(
+                                  filter:
+                                      ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                                  child: Container(
+                                    width: 44,
+                                    height: 44,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.45),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.25),
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.play_arrow_rounded,
+                                      color: Colors.white,
+                                      size: 26,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (widget.badge != null && widget.badge!.isNotEmpty)
+                          Positioned(
+                            top: 8,
+                            left: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 7, vertical: 2.5),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                ),
+                              ),
+                              child: Text(
+                                widget.badge!,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (widget.played)
+                          Positioned(
+                            top: 8,
+                            right: 8,
+                            child: Container(
+                              width: 22,
+                              height: 22,
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.22),
+                                ),
+                              ),
+                              child: const Icon(
+                                Icons.check_rounded,
+                                size: 14,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        if (widget.remainingText != null &&
+                            widget.remainingText!.isNotEmpty)
+                          Positioned(
+                            right: 8,
+                            bottom: p != null && p > 0 ? 11 : 8,
+                            child: Text(
+                              widget.remainingText!,
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                                shadows: [
+                                  Shadow(
+                                      color: Color(0x99000000), blurRadius: 4),
+                                ],
+                              ),
+                            ),
+                          ),
+                        if (p != null && p > 0)
+                          Positioned(
+                            left: 8,
+                            right: 8,
+                            bottom: 6,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(2),
+                              child: LinearProgressIndicator(
+                                value: p.clamp(0.0, 1.0),
+                                minHeight: 3.5,
+                                backgroundColor: Colors.white24,
+                                valueColor: AlwaysStoppedAnimation<Color>(
+                                  LexinemaColors.accent,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: LexinemaColors.textPrimary,
+                ),
+              ),
+              if (widget.subtitle != null && widget.subtitle!.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  widget.subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: LexinemaColors.textSecondary,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Infuse 风格分段胶囊切换器（视频页 / 收藏页共用）。
+class InfuseSegmentedControl extends StatelessWidget {
+  const InfuseSegmentedControl({
+    super.key,
+    required this.labels,
+    required this.selectedIndex,
+    required this.onChanged,
+  });
+
+  final List<String> labels;
+  final int selectedIndex;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 38,
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: LexinemaColors.tabContainer,
+        borderRadius: BorderRadius.circular(19),
+        border: Border.all(color: LexinemaColors.divider),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (var i = 0; i < labels.length; i++)
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => onChanged(i),
+                behavior: HitTestBehavior.opaque,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.center,
+                  padding: const EdgeInsets.symmetric(horizontal: 15),
+                  decoration: BoxDecoration(
+                    color: i == selectedIndex
+                        ? LexinemaColors.tabSelected
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(15),
+                    boxShadow: i == selectedIndex
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: LexinemaColors.isLight ? 0.08 : 0.28,
+                              ),
+                              blurRadius: 6,
+                              offset: const Offset(0, 1),
+                            ),
+                          ]
+                        : const [],
+                  ),
+                  child: Text(
+                    labels[i],
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1,
+                      color: i == selectedIndex
+                          ? LexinemaColors.textPrimary
+                          : LexinemaColors.tabUnselectedText,
+                      fontWeight:
+                          i == selectedIndex ? FontWeight.w600 : FontWeight.w400,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Infuse 风格居中空态组件（圆形图标徽章 + 主文案 + 可选副文案与主按钮）。
+class InfuseEmptyState extends StatelessWidget {
+  const InfuseEmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.action,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 36),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: LexinemaColors.card,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: LexinemaColors.divider),
+                ),
+                child: Icon(
+                  icon,
+                  size: 28,
+                  color: LexinemaColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  height: 1.4,
+                  color: LexinemaColors.textPrimary,
+                ),
+              ),
+              if (subtitle != null && subtitle!.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  subtitle!,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.45,
+                    color: LexinemaColors.textSecondary,
+                  ),
+                ),
+              ],
+              if (action != null) ...[
+                const SizedBox(height: 18),
+                action!,
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
