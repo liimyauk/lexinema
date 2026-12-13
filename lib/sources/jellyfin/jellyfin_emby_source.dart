@@ -47,6 +47,7 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
       client: client,
       log: log,
       subsystem: subsystem,
+      isEmby: config.kind == SourceKind.emby,
     );
     _restoreStoredSession();
   }
@@ -144,6 +145,11 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
   @override
   Future<void> ensureLogin({bool force = false}) async {
     if (!force && gateway.session != null) return;
+    // 1.2.1：认证失败后不再持续频繁重试，直到用户显式重新登录（force: true）。
+    if (!force && needsReauth) {
+      throw const JellyfinAuthException(
+          'POST', JellyfinApiGateway.pAuthenticate, 401);
+    }
     try {
       await gateway.authenticate(config.username, config.password);
       needsReauth = false;
@@ -239,10 +245,42 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
   }
 
   /// 「接下来」（`/Shows/NextUp`；服务器首页第二栏目，P17 补齐契约端点）。
+  ///
+  /// 1.2.3：Emby 源传 `EnableResumable=false`，与 Emby 4.6+ 官方一致（下一集已在
+  /// 「继续观看」中展示，不与「接下来」重复）。
   @override
   Future<List<CatalogItem>> nextUpItems({int limit = 20}) async {
-    final items = await _authed(() => gateway.nextUp(limit: limit));
+    final items = await _authed(() => gateway.nextUp(
+          limit: limit,
+          enableResumable: config.kind == SourceKind.emby ? false : null,
+        ));
     return items.map(_toCatalogItem).toList();
+  }
+
+  /// 1.2.3：对「继续观看」和「接下来」做客户端去重，确保同一条目或同一剧集不会在
+  /// Emby 4.6+ 首页两栏重复出现。
+  static List<CatalogItem> deduplicateNextUp(
+    List<CatalogItem> resume,
+    List<CatalogItem> nextUp,
+  ) {
+    if (resume.isEmpty || nextUp.isEmpty) return nextUp;
+    final resumeIds = <String>{};
+    final resumeSeriesIds = <String>{};
+    for (final item in resume) {
+      resumeIds.add(item.id);
+      if (item.seriesId != null && item.seriesId!.isNotEmpty) {
+        resumeSeriesIds.add(item.seriesId!);
+      }
+    }
+    return nextUp.where((item) {
+      if (resumeIds.contains(item.id)) return false;
+      if (item.seriesId != null &&
+          item.seriesId!.isNotEmpty &&
+          resumeSeriesIds.contains(item.seriesId!)) {
+        return false;
+      }
+      return true;
+    }).toList();
   }
 
   /// 排序/筛选/分页的目录查询（原版库详情页数据面：服务端
@@ -386,16 +424,39 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
     );
   }
 
-  CatalogItem _toCatalogItem(CatalogItemData d) => mapCatalogItem(
-        d,
-        streamRef: gateway.streamUrl(d.id),
-        posterUrl: gateway.posterUrl(d.posterItemId ?? d.id, tag: d.posterTag),
-        headers: gateway.session == null
-            ? const {}
-            : {'X-Emby-Token': gateway.session!.accessToken},
-      );
+  CatalogItem _toCatalogItem(CatalogItemData d) {
+    final serverHeaders = gateway.session == null
+        ? const <String, String>{}
+        : {'X-Emby-Token': gateway.session!.accessToken};
+    final versions = <MediaVersion>[
+      for (final ms in d.mediaSources)
+        MediaVersion(
+          id: ms.id.isNotEmpty ? ms.id : d.id,
+          name: ms.name,
+          streamRef: gateway.streamUrl(d.id, mediaSource: ms),
+          container: ms.container,
+          videoCodec: ms.videoCodec,
+          width: ms.width,
+          height: ms.height,
+          bitrate: ms.bitrate,
+          sizeBytes: ms.size,
+          isRemote: ms.remoteDirectUrl != null,
+          headers: ms.remoteDirectUrl != null ? const {} : serverHeaders,
+        ),
+    ];
+    final primaryMs = d.mediaSources.isNotEmpty ? d.mediaSources.first : null;
+    final primaryStreamRef = gateway.streamUrl(d.id, mediaSource: primaryMs);
+    final isPrimaryRemote = primaryMs?.remoteDirectUrl != null;
+    return mapCatalogItem(
+      d,
+      streamRef: primaryStreamRef,
+      posterUrl: gateway.posterUrl(d.posterItemId ?? d.id, tag: d.posterTag),
+      headers: isPrimaryRemote ? const {} : serverHeaders,
+      mediaVersions: versions,
+    );
+  }
 
-  // ---------- 收藏 / 已看 ----------
+  // ---------- 收藏 / 已看 / 继续观看移除 ----------
 
   /// 切换收藏；返回目标状态（服务端动作成功后）。
   Future<bool> setFavorite(String itemId, bool favorite) async {
@@ -407,6 +468,11 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
   Future<bool> setPlayed(String itemId, bool played) async {
     await _authed(() => gateway.setPlayed(itemId, played));
     return played;
+  }
+
+  /// 1.2.2：从「继续观看」移除。
+  Future<void> hideFromResume(String itemId) async {
+    await _authed(() => gateway.hideFromResume(itemId));
   }
 
   // ---------- 目录浏览（Emby 不走文件树） ----------

@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lexinema/state/app_state.dart';
 import 'package:lexinema/ui/widgets/cached_remote_image.dart';
 
 /// P5 封面组件渲染路径：loader 出字节 → `Image.memory`；失败 → 兜底图标。
@@ -31,15 +33,67 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 
-  testWidgets('loader 失败：组件停在兜底图标', (tester) async {
-    await tester.pumpWidget(
-        host('http://127.0.0.1:9/nope.jpg', const FailingCoverImageLoader()));
+  testWidgets('loader 失败：组件停在兜底图标；父重建时自动重试成功', (tester) async {
+    final flaky = FlakyCoverImageLoader(pngBytes);
+    await tester.pumpWidget(host('http://127.0.0.1:9/flaky.jpg', flaky));
     await tester.pump();
     await tester.pump();
 
     expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
     expect(find.byType(Image), findsNothing);
+
+    // 模拟刷新重建：同一个 URL 此前失败，重建后应自动重试并渲染图片。
+    await tester.pumpWidget(host('http://127.0.0.1:9/flaky.jpg', flaky));
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.byType(Image), findsOneWidget);
   });
+
+  test('stripMaxWidth 仅去掉 maxWidth 并保留其他参数', () {
+    expect(
+      AppStateCoverImageLoader.stripMaxWidth(
+          'http://10.0.0.6:8095/Items/1/Images/Primary?tag=abc&maxWidth=480'),
+      'http://10.0.0.6:8095/Items/1/Images/Primary?tag=abc',
+    );
+    expect(
+      AppStateCoverImageLoader.stripMaxWidth(
+          'http://10.0.0.6:8095/Items/1/Images/Primary?tag=abc'),
+      isNull,
+    );
+  });
+
+  test('AppStateCoverImageLoader.load 并发取图不会在 whenComplete 自等待死锁', () async {
+    AppStateCoverImageLoader.clearMemoryCache();
+    final dir = await Directory.systemTemp.createTemp('lexinema_img_test_');
+    try {
+      final file = File('${dir.path}/poster.png');
+      await file.writeAsBytes(pngBytes, flush: true);
+      final loader = AppStateCoverImageLoader(AppState());
+      final results = await Future.wait([
+        loader.load(file.path),
+        loader.load(file.path),
+      ]).timeout(const Duration(seconds: 2));
+      expect(results[0], equals(pngBytes));
+      expect(results[1], equals(pngBytes));
+    } finally {
+      AppStateCoverImageLoader.clearMemoryCache();
+      await dir.delete(recursive: true);
+    }
+  });
+}
+
+class FlakyCoverImageLoader implements CoverImageLoader {
+  FlakyCoverImageLoader(this.bytes);
+  final Uint8List bytes;
+  int attempts = 0;
+
+  @override
+  Future<Uint8List?> load(String url) async {
+    attempts++;
+    if (attempts == 1) return null;
+    return bytes;
+  }
 }
 
 /// 纯内存取图器（渲染契约验证；文件/sqlite 层由 cover_cache_service_test 覆盖）。

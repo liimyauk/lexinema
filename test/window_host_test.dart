@@ -61,6 +61,22 @@ void main() {
     expect(host.calls, contains('openPlayer'));
   });
 
+  testWidgets('内容区推入子页后，点击左侧功能页可弹栈并跳转', (tester) async {
+    await pumpShell(tester);
+    // 模拟在内容区 Navigator 内推入子页（如媒体库详情/影片详情）。
+    final contentNav = tester.state<NavigatorState>(find.byType(Navigator).last);
+    contentNav.push(MaterialPageRoute<void>(
+      builder: (_) => const Scaffold(body: Center(child: Text('子页内容'))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('子页内容'), findsOneWidget);
+
+    // 点击左侧「搜索」功能页应自动弹掉子页并切到搜索页。
+    await tester.tap(find.text('搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('子页内容'), findsNothing);
+  });
+
   test('App 菜单 Settings… → 打开设置窗口', () async {
     app = await boot();
     app!.menuChannel.onAction?.call('settings');

@@ -46,10 +46,19 @@ class MpvCachePolicy {
 }
 
 /// 播放目标是否需要"缓存层之外"的本地中转（远端流 + 自定义头）。
+///
+/// 1.2.1 修复：HLS（`.m3u8`）无法按单文件字节区间分块缓存，返回 false 让其走直连
+/// （配合来源代理），修复 Emby `.strm` 指向 m3u8 时无法播放的问题。
 bool isCacheableTarget({String? localPath, String? url}) {
   if (localPath != null) return false;
   if (url == null || url.isEmpty) return false;
-  return url.startsWith('http://') || url.startsWith('https://');
+  if (!url.startsWith('http://') && !url.startsWith('https://')) return false;
+  final uri = Uri.tryParse(url);
+  final pathLower = (uri?.path ?? url).toLowerCase();
+  if (pathLower.endsWith('.m3u8') || pathLower.contains('.m3u8')) {
+    return false;
+  }
+  return true;
 }
 
 /// 「打开媒体」这一行日志的**逐字格式**（原版证据：

@@ -199,6 +199,68 @@ class CatalogView {
   final String? primaryImageTag;
 }
 
+/// 同一条目的多个视频版本（如 4K HDR / 1080p / 网盘直链 strm；1.2.2 详情页切换版本）。
+class MediaVersion {
+  const MediaVersion({
+    required this.id,
+    required this.name,
+    required this.streamRef,
+    this.container,
+    this.videoCodec,
+    this.width,
+    this.height,
+    this.bitrate,
+    this.sizeBytes,
+    this.isRemote = false,
+    this.headers = const {},
+  });
+
+  final String id;
+  final String name;
+  final String streamRef;
+  final String? container;
+  final String? videoCodec;
+  final int? width;
+  final int? height;
+  final int? bitrate;
+  final int? sizeBytes;
+  final bool isRemote;
+  final Map<String, String> headers;
+
+  /// 简短规格标签（如 `4K · HEVC · MKV`）。
+  String get specLabel {
+    final parts = <String>[];
+    if (height != null && height! > 0) {
+      if (height! >= 2100) {
+        parts.add('4K');
+      } else if (height! >= 1000) {
+        parts.add('1080p');
+      } else if (height! >= 700) {
+        parts.add('720p');
+      } else {
+        parts.add('${height}p');
+      }
+    }
+    if (videoCodec != null && videoCodec!.isNotEmpty) {
+      parts.add(videoCodec!.toUpperCase());
+    }
+    if (container != null && container!.isNotEmpty) {
+      parts.add(container!.toUpperCase());
+    }
+    return parts.join(' · ');
+  }
+
+  /// 面向下拉/选择器展示的名称。
+  String get displayLabel {
+    final spec = specLabel;
+    if (name.isNotEmpty && spec.isNotEmpty && !name.contains(spec)) {
+      return '$name ($spec)';
+    }
+    if (name.isNotEmpty) return name;
+    return spec.isNotEmpty ? spec : id;
+  }
+}
+
 class CatalogItem {
   const CatalogItem({
     required this.id,
@@ -217,6 +279,7 @@ class CatalogItem {
     this.seasonNumber,
     this.episodeNumber,
     this.overview,
+    this.mediaVersions = const [],
   });
   final String id;
   final String title;
@@ -232,6 +295,9 @@ class CatalogItem {
   final int? seasonNumber;
   final int? episodeNumber;
   final String? overview;
+
+  /// 同条目的多视频版本（Emby/Jellyfin `MediaSources`；空或单条时不显示切换器）。
+  final List<MediaVersion> mediaVersions;
 
   bool get isSeries => type == 'Series';
   bool get isSeason => type == 'Season';

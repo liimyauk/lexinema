@@ -29,6 +29,15 @@ class CatalogCard extends StatefulWidget {
 
 class _CatalogCardState extends State<CatalogCard> {
   bool _hovered = false;
+  int _lastOpenMs = 0;
+
+  void _handleOpen() {
+    // 1.2.0 修复：快速双击卡片不再重复打开详情页或重复开播。
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _lastOpenMs < 400) return;
+    _lastOpenMs = now;
+    widget.onOpen();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -36,12 +45,13 @@ class _CatalogCardState extends State<CatalogCard> {
     final showFav = _hovered || item.favorite;
     final showPlayed = _hovered || item.played;
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onOpen,
+    return RepaintBoundary(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: _handleOpen,
         behavior: HitTestBehavior.opaque,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -75,28 +85,24 @@ class _CatalogCardState extends State<CatalogCard> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      AnimatedScale(
-                        scale: _hovered ? 1.04 : 1.0,
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeOutCubic,
-                        child: Container(
-                          color: LexinemaColors.card,
-                          child: item.posterUrl != null
-                              ? CachedRemoteImage(url: item.posterUrl!)
-                              : Center(
-                                  child: Icon(
-                                    Icons.movie_outlined,
-                                    size: 36,
-                                    color: LexinemaColors.textSecondary,
-                                  ),
+                      Container(
+                        color: LexinemaColors.card,
+                        child: item.posterUrl != null
+                            ? CachedRemoteImage(
+                                url: item.posterUrl!,
+                                maxWidth: 480,
+                              )
+                            : Center(
+                                child: Icon(
+                                  Icons.movie_outlined,
+                                  size: 36,
+                                  color: LexinemaColors.textSecondary,
                                 ),
-                        ),
+                              ),
                       ),
-                      // 悬停柔暗遮罩 + 居中毛玻璃播放图标
-                      IgnorePointer(
-                        child: AnimatedOpacity(
-                          opacity: _hovered ? 1 : 0,
-                          duration: const Duration(milliseconds: 160),
+                      // 悬停柔暗遮罩 + 居中毛玻璃播放图标（仅悬停时挂载 BackdropFilter，降低网格 GPU 开销）
+                      if (_hovered)
+                        IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
@@ -136,7 +142,6 @@ class _CatalogCardState extends State<CatalogCard> {
                             ),
                           ),
                         ),
-                      ),
                       // 续播进度条
                       Positioned(
                         left: 0,
@@ -209,6 +214,7 @@ class _CatalogCardState extends State<CatalogCard> {
           ],
         ),
       ),
+    ),
     );
   }
 

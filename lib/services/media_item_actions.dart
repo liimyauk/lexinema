@@ -53,4 +53,16 @@ class MediaItemActions {
     }
     return next;
   }
+
+  /// 1.2.2：从「继续观看」移除（服务端 HideFromResume + 本地续播进度归零）。
+  Future<void> removeFromContinueWatching({
+    required JellyfinEmbySource source,
+    required String itemId,
+    int? entryId,
+  }) async {
+    await source.hideFromResume(itemId);
+    if (entryId != null) {
+      media?.recordPosition(entryId, 0);
+    }
+  }
 }

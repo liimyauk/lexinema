@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../models/app_settings.dart';
 import '../services/network_exception.dart';
 import '../sources/media_source.dart';
 import '../sources/plex/plex_connections.dart';
@@ -39,6 +40,50 @@ bool sourceMatchesScope(SourceConfig cfg, SourceScope scope) =>
     scope == SourceScope.servers
         ? isServerSourceKind(cfg.kind)
         : isFileSourceKind(cfg.kind);
+
+/// 1.2.2：服务器/来源自定义图标库（键 → IconData）。
+const Map<String, IconData> serverCustomIcons = <String, IconData>{
+  'dns': Icons.dns_rounded,
+  'cloud': Icons.cloud_rounded,
+  'home': Icons.home_rounded,
+  'tv': Icons.tv_rounded,
+  'movie': Icons.movie_rounded,
+  'storage': Icons.storage_rounded,
+  'public': Icons.public_rounded,
+  'rocket': Icons.rocket_launch_rounded,
+  'star': Icons.star_rounded,
+  'favorite': Icons.favorite_rounded,
+  'bolt': Icons.bolt_rounded,
+  'folder': Icons.folder_rounded,
+};
+
+/// 根据来源配置解析应显示的图标（优先自定义图标，否则按类型默认）。
+IconData sourceIconFor(SourceConfig cfg) {
+  final key = cfg.extra['customIcon']?.toString();
+  if (key != null && serverCustomIcons.containsKey(key)) {
+    return serverCustomIcons[key]!;
+  }
+  return switch (cfg.kind) {
+    SourceKind.local => Icons.folder_rounded,
+    SourceKind.plex ||
+    SourceKind.emby ||
+    SourceKind.jellyfin =>
+      Icons.dns_rounded,
+    _ => Icons.lan_rounded,
+  };
+}
+
+/// 读取来源备注列表（1.2.2：每台服务器支持多条备注）。
+List<String> sourceNotesOf(SourceConfig cfg) {
+  final raw = cfg.extra['notes'];
+  if (raw is List) {
+    return raw
+        .map((e) => e.toString().trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
+  return const [];
+}
 
 enum SourceSort { added, name }
 
@@ -131,6 +176,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
 
     final result = await showDialog<Map<String, String>>(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => _SourceForm(kind: kind),
     );
     if (result == null) return;
@@ -195,13 +241,19 @@ class _SourcesScreenState extends State<SourcesScreen> {
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  /// 源编辑（1.1.1 source_editor_dialog）：改名 + 连接设置。
+  /// 源编辑（1.1.1 source_editor_dialog + 1.2.1 单源代理 + 1.2.2 备注与自定义图标）。
   Future<void> _editDialog(AppState app, SourceConfig cfg) async {
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => _EditSourceDialog(config: cfg),
     );
     if (result == null) return;
+    final nextExtra = Map<String, dynamic>.from(cfg.extra)
+      ..['connectionsJson'] = result['connectionsJson']
+      ..['proxyMode'] = result['proxyMode']
+      ..['customIcon'] = result['customIcon']
+      ..['notes'] = result['notes'];
     final updated = SourceConfig(
       id: cfg.id,
       kind: cfg.kind,
@@ -209,8 +261,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
       address: cfg.address,
       username: cfg.username,
       password: cfg.password,
-      extra: Map<String, dynamic>.from(cfg.extra)
-        ..['connectionsJson'] = result['connectionsJson'],
+      extra: nextExtra,
     );
     await app.updateSourceConfig(updated);
     _toast(S.save);
@@ -282,7 +333,7 @@ class _SourcesScreenState extends State<SourcesScreen> {
                   padding: const EdgeInsets.fromLTRB(28, 12, 28, 28),
                   gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                     maxCrossAxisExtent: 420,
-                    mainAxisExtent: 104,
+                    mainAxisExtent: 120,
                     crossAxisSpacing: 14,
                     mainAxisSpacing: 14,
                   ),
@@ -735,6 +786,10 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
       TextEditingController(text: widget.config.name);
   late List<String> _candidates;
   late String? _preferred;
+  late SourceProxyMode _proxyMode;
+  late String? _customIcon;
+  late List<String> _notes;
+  final TextEditingController _noteInput = TextEditingController();
   bool _advancedOpen = false;
   bool _pinWaiting = false;
 
@@ -745,12 +800,26 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
         widget.config.extra['connectionsJson'] as String?);
     _candidates = [...plan.candidates];
     _preferred = plan.preferred;
+    _proxyMode =
+        SourceProxyMode.fromWire(widget.config.extra['proxyMode']?.toString());
+    _customIcon = widget.config.extra['customIcon']?.toString();
+    _notes = List<String>.of(sourceNotesOf(widget.config));
   }
 
   @override
   void dispose() {
     _name.dispose();
+    _noteInput.dispose();
     super.dispose();
+  }
+
+  void _addNote(String text) {
+    final clean = text.trim();
+    if (clean.isEmpty || _notes.contains(clean)) return;
+    setState(() {
+      _notes.add(clean);
+      _noteInput.clear();
+    });
   }
 
   Future<void> _manualAddress() async {
@@ -890,6 +959,143 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
                 ],
               ),
             ],
+            const SizedBox(height: 12),
+            // 1.2.1：单源代理覆盖
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    S.locale.languageCode == 'zh' ? '网络代理' : 'Network Proxy',
+                    style: const TextStyle(fontSize: 13.5),
+                  ),
+                ),
+                DropdownButton<SourceProxyMode>(
+                  value: _proxyMode,
+                  isDense: true,
+                  items: [
+                    for (final m in SourceProxyMode.values)
+                      DropdownMenuItem(value: m, child: Text(m.label)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setState(() => _proxyMode = v);
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            // 1.2.2：自定义图标选择
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                S.locale.languageCode == 'zh' ? '自定义图标' : 'Custom Icon',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: LexinemaColors.textSecondary,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final entry in serverCustomIcons.entries)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => setState(() => _customIcon =
+                        _customIcon == entry.key ? null : entry.key),
+                    child: Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: _customIcon == entry.key
+                            ? LexinemaColors.accent.withValues(alpha: 0.2)
+                            : LexinemaColors.card,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: _customIcon == entry.key
+                              ? LexinemaColors.accent
+                              : LexinemaColors.divider,
+                        ),
+                      ),
+                      child: Icon(
+                        entry.value,
+                        size: 18,
+                        color: _customIcon == entry.key
+                            ? LexinemaColors.accent
+                            : LexinemaColors.textSecondary,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            // 1.2.2：备注管理（支持多条备注与快捷备注）
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                S.locale.languageCode == 'zh' ? '备注管理' : 'Manage Notes',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: LexinemaColors.textSecondary,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _noteInput,
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: S.locale.languageCode == 'zh'
+                          ? '添加备注…'
+                          : 'Add a note…',
+                    ),
+                    onSubmitted: _addNote,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  tooltip: S.add,
+                  icon: const Icon(Icons.add_circle_outline, size: 20),
+                  onPressed: () => _addNote(_noteInput.text),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final quick in S.locale.languageCode == 'zh'
+                    ? const ['主力服', '备用', '4K', '直连', '代理']
+                    : const ['Primary', 'Backup', '4K', 'Direct', 'Proxy'])
+                  ActionChip(
+                    label: Text(quick, style: const TextStyle(fontSize: 11)),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _addNote(quick),
+                  ),
+              ],
+            ),
+            if (_notes.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  for (final note in _notes)
+                    InputChip(
+                      label: Text(note, style: const TextStyle(fontSize: 11.5)),
+                      visualDensity: VisualDensity.compact,
+                      onDeleted: () => setState(() => _notes.remove(note)),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -911,6 +1117,9 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
               'connectionsJson': _candidates.isEmpty && _preferred == null
                   ? null
                   : encodePlexConnections(plan),
+              'proxyMode': _proxyMode.wire,
+              'customIcon': _customIcon,
+              'notes': _notes,
             });
           },
           child: Text(S.save),
@@ -1007,14 +1216,7 @@ class _InfuseSourceCardState extends State<_InfuseSourceCard> {
                   border: Border.all(color: badgeColor.withValues(alpha: 0.3)),
                 ),
                 child: Icon(
-                  switch (cfg.kind) {
-                    SourceKind.local => Icons.folder_rounded,
-                    SourceKind.plex ||
-                    SourceKind.emby ||
-                    SourceKind.jellyfin =>
-                      Icons.dns_rounded,
-                    _ => Icons.lan_rounded,
-                  },
+                  sourceIconFor(cfg),
                   size: 22,
                   color: badgeColor,
                 ),
@@ -1070,6 +1272,36 @@ class _InfuseSourceCardState extends State<_InfuseSourceCard> {
                         color: LexinemaColors.textSecondary,
                       ),
                     ),
+                    if (sourceNotesOf(cfg).isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      SizedBox(
+                        height: 20,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: [
+                            for (final note in sourceNotesOf(cfg))
+                              Container(
+                                margin: const EdgeInsets.only(right: 5),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 6, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: LexinemaColors.accent
+                                      .withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  note,
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: LexinemaColors.accent,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (widget.needsReauth) ...[
                       const SizedBox(height: 4),
                       Row(
@@ -1099,33 +1331,31 @@ class _InfuseSourceCardState extends State<_InfuseSourceCard> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (server)
-                    PopupMenuButton<String>(
-                      tooltip: S.signIn,
-                      icon: Icon(Icons.more_horiz_rounded,
-                          size: 20, color: LexinemaColors.textSecondary),
-                      onSelected: (value) {
-                        switch (value) {
-                          case 'edit':
-                            widget.onEdit();
-                          case 'login':
-                            widget.onLogin();
-                          case 'logout':
-                            widget.onLogout();
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(value: 'edit', child: Text(S.editAction)),
-                        // Plex 登录走编辑对话框里的 PIN 流；这里只给 emby/jellyfin。
-                        if (cfg.kind == SourceKind.emby ||
-                            cfg.kind == SourceKind.jellyfin) ...[
-                          PopupMenuItem(
-                              value: 'login', child: Text(S.relogin)),
-                          PopupMenuItem(
-                              value: 'logout', child: Text(S.signOut)),
-                        ],
+                  PopupMenuButton<String>(
+                    tooltip: S.editAction,
+                    icon: Icon(Icons.more_horiz_rounded,
+                        size: 20, color: LexinemaColors.textSecondary),
+                    onSelected: (value) {
+                      switch (value) {
+                        case 'edit':
+                          widget.onEdit();
+                        case 'login':
+                          widget.onLogin();
+                        case 'logout':
+                          widget.onLogout();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      PopupMenuItem(value: 'edit', child: Text(S.editAction)),
+                      // Plex 登录走编辑对话框里的 PIN 流；这里只给 emby/jellyfin。
+                      if (server &&
+                          (cfg.kind == SourceKind.emby ||
+                              cfg.kind == SourceKind.jellyfin)) ...[
+                        PopupMenuItem(value: 'login', child: Text(S.relogin)),
+                        PopupMenuItem(value: 'logout', child: Text(S.signOut)),
                       ],
-                    ),
+                    ],
+                  ),
                   IconButton(
                     icon: Icon(Icons.delete_outline_rounded,
                         size: 19, color: LexinemaColors.textSecondary),

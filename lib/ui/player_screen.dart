@@ -97,6 +97,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   final _subs = <StreamSubscription>[];
 
   Duration _position = Duration.zero;
+  int _lastPositionUiPaintMs = 0;
   Duration _duration = Duration.zero;
   Duration _buffer = Duration.zero;
   bool _playing = false;
@@ -178,7 +179,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Duration _hoverTime = Duration.zero;
   bool _hoverLoading = false;
   int _hoverSeq = 0;
+  int? _lastHoverReqTs;
   ui.Image? _lastPreviewImage;
+  /// 1.2.2：禁止进度条 Slider 抢夺方向键焦点（否则小窗/桌面端按左右键会一次跳十几分钟、
+  /// 上下键也会误触发快进快退）。
+  final FocusNode _sliderFocusNode = FocusNode(canRequestFocus: false);
 
   // 内封字幕读取（原生提取主路径 + MKV 索引兜底，见 embedded_subtitle_reader.dart）
   late final EmbeddedSubtitleReader _embeddedSubtitles =
@@ -322,12 +327,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
     _volume = app.settings.volume.toDouble();
     _baseVolume = _volume.clamp(0.0, 100.0);
+    _hideTranslation = !app.settings.showTranslation;
     _subs.addAll([
       _player.stream.position.listen((p) {
         final sentenceIndex = sentenceIndexAt(_cues, p);
         final sentenceChanged = sentenceIndex != _subtitleIndex;
         if (sentenceChanged) _subtitleIndex = sentenceIndex;
-        setState(() => _position = p);
+        final jumped = (p - _position).abs() > const Duration(seconds: 1);
+        _position = p;
+        // 性能优化：控制栏隐藏且字幕句未切换时跳过整树 setState；
+        // 控制栏显示时按 ~4Hz 节流刷新进度条，大幅降低播放期 CPU/GPU 占用。
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final shouldRebuild = sentenceChanged ||
+            jumped ||
+            _completed ||
+            (_controlsVisible && nowMs - _lastPositionUiPaintMs >= 250);
+        if (shouldRebuild && mounted) {
+          _lastPositionUiPaintMs = nowMs;
+          setState(() {});
+        }
         if (sentenceChanged) _scrollSubtitleListTo(sentenceIndex);
         final loopCue = _loopingCue;
         if (loopCue != null && _playing && p >= loopCue.end) {
@@ -488,6 +506,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     unawaited(_mpvLogs.dispose());
     _preview.dispose();
+    _sliderFocusNode.dispose();
     _disposeLastPreviewImage();
     _disposeHoverLookup();
     _subtitleScroll.dispose();
@@ -524,17 +543,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _armHideTimer() {
     _hideTimer?.cancel();
     if (_pointerOverLearningBar) return;
-    // 原版「播放 → 仅在鼠标移动到边缘时显示播放器控件」关闭后不自动隐藏，
-    // 且任意移动显示全部控件（说明文案：关闭后鼠标移动就会显示所有控件）。
-    if (!context.read<AppState>().settings.autoHideControls) {
-      if (!_controlsVisible || !_infoVisible) {
-        setState(() {
-          _controlsVisible = true;
-          _infoVisible = true;
-        });
-      }
-      return;
-    }
+    // 1.2.2 修复：无论「仅在鼠标移动到边缘时显示播放器控件」是否开启，
+    // 无操作 3 秒后都应自动隐藏信息栏与控制栏（避免 macOS / 小窗下控件常驻遮挡画面）。
     _hideTimer = Timer(const Duration(seconds: 3), () {
       if (mounted) {
         setState(() {
@@ -681,6 +691,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
     // 原版语义：打开媒体后落一行"是否经播放缓存"，再按视频尺寸调窗口。
     app.playbackCache.logOpened(throughCache: queue[current].throughCache);
     _playerWindow.reset();
+    // 1.2.1：「开始播放时自动全屏」（默认关闭；小窗模式下不抢全屏）。
+    if (app.settings.autoFullscreen &&
+        !app.windowHost.inPictureInPicture &&
+        !_fullscreen) {
+      unawaited(_fullscreenCtl?.setFullscreen(true));
+    }
     // 手动换片(含同 key 重播)强制刷新字幕/上报/缩略图
     await _onActiveItemChanged(app, queue[current], force: true);
   }
@@ -1043,15 +1059,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _switchReporter(AppState app, QueueItem it) async {
     final prev = _reporter;
     _reporter = null;
+    // 1.2.1：结束播放和换片时不等待服务端状态回报，返回与切换更及时。
     if (prev != null) {
-      await prev.stop(position: _position);
+      unawaited(prev.stop(position: _position));
     }
     final src = it.sourceId == null ? null : app.sourceInstance(it.sourceId!);
     final rep = PlaybackReporter.tryCreate(src, it.remoteItemId ?? '');
     _reporter = rep;
     // 退出握手（P6-2 修复）：应用退出前把当前进度以 Stopped 落网。
     app.onQuitFlush = rep == null ? null : () => rep.stop(position: _position);
-    await rep?.start();
+    if (rep != null) {
+      unawaited(rep.start());
+    }
   }
 
   /// 悬停预览来源（P3-3）：同目录 `<stem>.bif` / `Trickplay/index.bif`
@@ -1096,6 +1115,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (!_preview.hasSource) return;
     final fraction = (local.dx / width).clamp(0.0, 1.0);
     final ts = (fraction * _duration.inMilliseconds).round();
+    // 1.2.1 修复：同一次悬停中若目标时间与已请求时间相差不足 500ms，
+    // 仅更新指示位置而不重复取帧，避免悬停时闪出两张预览画面。
+    final sameBucket =
+        _lastHoverReqTs != null && (ts - _lastHoverReqTs!).abs() < 500;
+    if (sameBucket && (_hoverThumb != null || _hoverLoading)) {
+      setState(() {
+        _hoverFraction = fraction;
+        _hoverTime = Duration(milliseconds: ts);
+      });
+      return;
+    }
+    _lastHoverReqTs = ts;
     final seq = ++_hoverSeq;
     setState(() {
       _hoverFraction = fraction;
@@ -1126,6 +1157,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   void _clearTrickHover() {
     _hoverSeq++;
+    _lastHoverReqTs = null;
     if (_hoverThumb != null || _hoverFraction != null || _hoverLoading) {
       setState(() {
         _hoverThumb = null;
@@ -1662,6 +1694,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         onToggleTranslation: () {
           final next = !_hideTranslation;
           setState(() => _hideTranslation = next);
+          unawaited(context.read<AppState>().settings.setShowTranslation(!next));
           _showOsd(
             next
                 ? (S.locale.languageCode == 'zh'
@@ -1716,6 +1749,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
           },
           onExit: (_) {
             _pointerOverLearningBar = false;
+            // 1.2.2：小窗模式下鼠标离开窗口时立即收起控件，避免控件常驻遮挡小画面。
+            if (context.read<AppState>().windowHost.inPictureInPicture) {
+              _hideTimer?.cancel();
+              if (_controlsVisible || _infoVisible) {
+                setState(() {
+                  _controlsVisible = false;
+                  _infoVisible = false;
+                });
+              }
+              return;
+            }
             _armHideTimer();
           },
           child: GestureDetector(
@@ -1727,15 +1771,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   child: ColoredBox(color: Colors.black),
                 ),
                 Positioned.fill(
-                  child: Video(
-                    controller: _controller,
-                    // 画面比例：面板三选优先；「适应」时若开着
-                    // `settings.player.adaptAspectRatio`（播放器大小自适应 =
-                    // 窗口贴合视频）仍按原版语义铺满窗口。
-                    fit: _videoFit == VideoFit.contain && app.playerFillWindow
-                        ? BoxFit.cover
-                        : _videoFit.boxFit,
-                    controls: NoVideoControls,
+                  child: RepaintBoundary(
+                    child: Video(
+                      controller: _controller,
+                      // 画面比例：面板三选优先；「适应」时若开着
+                      // `settings.player.adaptAspectRatio`（播放器大小自适应 =
+                      // 窗口贴合视频）仍按原版语义铺满窗口。
+                      fit: _videoFit == VideoFit.contain && app.playerFillWindow
+                          ? BoxFit.cover
+                          : _videoFit.boxFit,
+                      controls: NoVideoControls,
+                    ),
                   ),
                 ),
 
@@ -1811,8 +1857,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         },
                         translate: () => _translateCue(cue.plainText),
                         hideTranslation: _hideTranslation,
-                        onToggleTranslation: () => setState(
-                            () => _hideTranslation = !_hideTranslation),
+                        onToggleTranslation: () {
+                          final next = !_hideTranslation;
+                          setState(() => _hideTranslation = next);
+                          unawaited(context
+                              .read<AppState>()
+                              .settings
+                              .setShowTranslation(!next));
+                        },
                         looping: _loopingCue?.start == cue.start,
                         onToggleLoop: () => _toggleLoopCue(cue),
                         isWordSaved: (w) {
@@ -2119,7 +2171,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(16),
                           child: BackdropFilter(
-                            filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+                            filter: ImageFilter.blur(
+                              sigmaX: _controlsVisible ? 22 : 0,
+                              sigmaY: _controlsVisible ? 22 : 0,
+                            ),
                             child: Container(
                               padding:
                                   const EdgeInsets.fromLTRB(14, 6, 14, 6),
@@ -2359,6 +2414,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
               ),
               child: Slider(
+                focusNode: _sliderFocusNode,
                 max: _duration.inMilliseconds
                     .toDouble()
                     .clamp(1, double.infinity),

@@ -148,6 +148,7 @@ class MultiviewWindowHost extends mvd.WindowObserver implements WindowHost {
     _playerView = null;
     _pipRestore = null;
     _pipActive = false;
+    _playerFullscreen = false;
     await mvd.MultiViewDesktop.fromId(id).closeWindow();
   }
 

@@ -724,26 +724,21 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        AnimatedScale(
-                          scale: _hovered ? 1.04 : 1.0,
-                          duration: const Duration(milliseconds: 200),
-                          curve: Curves.easeOutCubic,
-                          child: Container(
-                            color: LexinemaColors.card,
-                            child: widget.imageUrl != null
-                                ? (widget.imageBuilder
-                                        ?.call(context, widget.imageUrl!) ??
-                                    CachedRemoteImage(
-                                        url: widget.imageUrl!,
-                                        fit: BoxFit.cover))
-                                : Center(
-                                    child: Icon(
-                                      Icons.movie_outlined,
-                                      size: 34,
-                                      color: LexinemaColors.textSecondary,
-                                    ),
+                        Container(
+                          color: LexinemaColors.card,
+                          child: widget.imageUrl != null
+                              ? (widget.imageBuilder
+                                      ?.call(context, widget.imageUrl!) ??
+                                  CachedRemoteImage(
+                                      url: widget.imageUrl!,
+                                      fit: BoxFit.cover))
+                              : Center(
+                                  child: Icon(
+                                    Icons.movie_outlined,
+                                    size: 34,
+                                    color: LexinemaColors.textSecondary,
                                   ),
-                          ),
+                                ),
                         ),
                         // 底部暗角让进度条和剩余时长清晰可读
                         DecoratedBox(
@@ -759,11 +754,9 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                             ),
                           ),
                         ),
-                        // 悬停毛玻璃播放按钮
-                        IgnorePointer(
-                          child: AnimatedOpacity(
-                            opacity: _hovered ? 1 : 0,
-                            duration: const Duration(milliseconds: 160),
+                        // 悬停毛玻璃播放按钮（仅悬停时挂载 BackdropFilter）
+                        if (_hovered)
+                          IgnorePointer(
                             child: Center(
                               child: ClipOval(
                                 child: BackdropFilter(
@@ -791,7 +784,6 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                               ),
                             ),
                           ),
-                        ),
                         if (widget.badge != null && widget.badge!.isNotEmpty)
                           Positioned(
                             top: 8,

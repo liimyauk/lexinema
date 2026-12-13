@@ -365,6 +365,57 @@ enum SubtitleLanguage {
       );
 }
 
+/// 网络代理模式（1.2.1：`settings.proxy.mode` —— 系统代理 / 自定义代理 / 关闭代理）。
+enum ProxyMode {
+  system('system'),
+  custom('custom'),
+  off('off');
+
+  const ProxyMode(this.wire);
+
+  final String wire;
+
+  String get label => switch (this) {
+        system => S.locale.languageCode == 'zh' ? '系统代理' : 'System Proxy',
+        custom => S.locale.languageCode == 'zh' ? '自定义代理' : 'Custom Proxy',
+        off => S.locale.languageCode == 'zh' ? '关闭代理' : 'Proxy Off',
+      };
+
+  static ProxyMode fromWire(String? value, {bool legacyEnabled = false}) {
+    if (value == null || value.isEmpty) {
+      return legacyEnabled ? ProxyMode.custom : ProxyMode.system;
+    }
+    return values.firstWhere(
+      (mode) => mode.wire == value,
+      orElse: () => ProxyMode.system,
+    );
+  }
+}
+
+/// 单个服务器/文件源的代理覆盖模式（1.2.1：跟随应用 / 系统代理 / 自定义代理 / 关闭代理）。
+enum SourceProxyMode {
+  follow('follow'),
+  system('system'),
+  custom('custom'),
+  off('off');
+
+  const SourceProxyMode(this.wire);
+
+  final String wire;
+
+  String get label => switch (this) {
+        follow => S.locale.languageCode == 'zh' ? '跟随应用设置' : 'Follow App',
+        system => S.locale.languageCode == 'zh' ? '系统代理' : 'System Proxy',
+        custom => S.locale.languageCode == 'zh' ? '自定义代理' : 'Custom Proxy',
+        off => S.locale.languageCode == 'zh' ? '关闭代理' : 'Proxy Off',
+      };
+
+  static SourceProxyMode fromWire(String? value) => values.firstWhere(
+        (mode) => mode.wire == value,
+        orElse: () => SourceProxyMode.follow,
+      );
+}
+
 /// 字节数 → 原版「通用 → 存储」的占用文本（`22.1 MB` / `10.6 KB`）。
 ///
 /// 原版实测：图片缓存 `已占用 22.1 MB`、日志 `已占用 10.6 KB`（1024 进制、1 位小数）。

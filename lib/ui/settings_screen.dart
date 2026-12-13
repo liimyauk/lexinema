@@ -9,6 +9,7 @@ import '../models/segment_skip_mode.dart';
 import '../services/updates/update_service.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
+import 'widgets/cached_remote_image.dart';
 import 'widgets/lexinema_switch.dart';
 
 /// 设置页 —— 对齐原版独立「设置」窗口（900×820，AX 名称「设置」）的分区布局：
@@ -69,6 +70,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// 原版「通用 → 存储 → 图片缓存 → 清除缓存」。
   Future<void> _clearImageCache(AppState app) async {
+    AppStateCoverImageLoader.clearMemoryCache();
     await app.clearImageCache();
     if (!mounted) return;
     setState(() {});
@@ -278,6 +280,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
       ]),
+      _SectionTitle(S.locale.languageCode == 'zh' ? '网络代理' : 'Network Proxy'),
+      _Card(children: [
+        _Row(
+          title: S.locale.languageCode == 'zh' ? '代理模式' : 'Proxy Mode',
+          subtitle: S.locale.languageCode == 'zh'
+              ? '控制媒体服务器与网络请求的代理策略，也可为单个来源单独覆盖'
+              : 'Control proxy routing for media servers and requests; can be overridden per source',
+          trailing: _Segment<ProxyMode>(
+            options: ProxyMode.values,
+            value: store.proxyMode,
+            labelOf: (mode) => mode.label,
+            onChanged: (mode) =>
+                app.saveSetting((s) => s.setProxyMode(mode)),
+          ),
+        ),
+        if (store.proxyMode == ProxyMode.custom)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
+            child: _CustomProxyEditor(app: app),
+          ),
+      ]),
       _SectionTitle(S.storage),
       _Card(children: [
         _Row(
@@ -351,6 +374,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
           subtitle: S.playerFitWindowHint,
           value: store.adaptAspectRatio,
           onChanged: (v) => app.saveSetting((s) => s.setAdaptAspectRatio(v)),
+        ),
+        _SwitchRow(
+          title: S.locale.languageCode == 'zh'
+              ? '开始播放时自动全屏'
+              : 'Enter full screen on playback start',
+          subtitle: S.locale.languageCode == 'zh'
+              ? '打开视频开始播放时自动进入全屏模式'
+              : 'Automatically switch the player window to full screen when playback begins',
+          value: store.autoFullscreen,
+          onChanged: (v) => app.saveSetting((s) => s.setAutoFullscreen(v)),
         ),
       ]),
       _SectionTitle(S.subtitles),
@@ -599,6 +632,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           value: store.subtitleList,
           enabled: learning,
           onChanged: (v) => app.saveSetting((s) => s.setSubtitleList(v)),
+        ),
+        _SwitchRow(
+          title: S.locale.languageCode == 'zh' ? '显示译文' : 'Show translation',
+          subtitle: S.locale.languageCode == 'zh'
+              ? '关闭后学习模式字幕仅显示原文'
+              : 'Turn off to show only the original subtitles in learning mode',
+          value: store.showTranslation,
+          enabled: learning,
+          onChanged: (v) => app.saveSetting((s) => s.setShowTranslation(v)),
         ),
       ]),
       _sectionTitleWithAction(
@@ -1107,6 +1149,21 @@ class _Segment<T> extends StatelessWidget {
   final String Function(T option) labelOf;
   final ValueChanged<T> onChanged;
 
+  double _boldWidth(BuildContext context, String label) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: DefaultTextStyle.of(context).style.copyWith(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+      ),
+      maxLines: 1,
+      textDirection: Directionality.of(context),
+    )..layout();
+    return tp.width + 1;
+  }
+
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
@@ -1141,16 +1198,22 @@ class _Segment<T> extends StatelessWidget {
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(7),
                   ),
-                  child: Text(
-                    labelOf(options[i]),
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: options[i] == value
-                          ? LexinemaColors.settingsRowTitle
-                          : LexinemaColors.settingsRowHint,
-                      fontWeight: options[i] == value
-                          ? FontWeight.w600
-                          : FontWeight.w400,
+                  // 1.2.1 修复：按加粗字重预留固定宽度，英文界面切换选中项时
+                  // 不再因字重变化而变宽闪动，同时保持单 Text 节点（无重复语义节点）。
+                  child: SizedBox(
+                    width: _boldWidth(context, labelOf(options[i])),
+                    child: Text(
+                      labelOf(options[i]),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: options[i] == value
+                            ? LexinemaColors.settingsRowTitle
+                            : LexinemaColors.settingsRowHint,
+                        fontWeight: options[i] == value
+                            ? FontWeight.w600
+                            : FontWeight.w400,
+                      ),
                     ),
                   ),
                 ),
@@ -1338,6 +1401,98 @@ class _Dropdown<T> extends StatelessWidget {
           if (selected != null) onChanged(selected);
         },
       ),
+    );
+  }
+}
+
+class _CustomProxyEditor extends StatefulWidget {
+  const _CustomProxyEditor({required this.app});
+
+  final AppState app;
+
+  @override
+  State<_CustomProxyEditor> createState() => _CustomProxyEditorState();
+}
+
+class _CustomProxyEditorState extends State<_CustomProxyEditor> {
+  late final TextEditingController _host;
+  late final TextEditingController _port;
+  late final TextEditingController _username;
+
+  @override
+  void initState() {
+    super.initState();
+    final s = widget.app.settings;
+    _host = TextEditingController(text: s.proxyHost);
+    _port = TextEditingController(text: s.proxyPort > 0 ? '${s.proxyPort}' : '');
+    _username = TextEditingController(text: s.proxyUsername);
+  }
+
+  @override
+  void dispose() {
+    _host.dispose();
+    _port.dispose();
+    _username.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final host = _host.text.trim();
+    final port = int.tryParse(_port.text.trim()) ?? 0;
+    final username = _username.text.trim();
+    await widget.app.saveSetting((s) async {
+      await s.setProxyHost(host);
+      await s.setProxyPort(port);
+      await s.setProxyUsername(username);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = S.locale.languageCode == 'zh';
+    final deco = InputDecoration(
+      isDense: true,
+      filled: true,
+      fillColor: LexinemaColors.background,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(8),
+        borderSide: BorderSide.none,
+      ),
+    );
+    return Row(
+      children: [
+        Expanded(
+          flex: 3,
+          child: TextField(
+            controller: _host,
+            style: _titleStyle,
+            decoration: deco.copyWith(hintText: zh ? '主机（如 127.0.0.1）' : 'Host (e.g. 127.0.0.1)'),
+            onChanged: (_) => _save(),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          flex: 1,
+          child: TextField(
+            controller: _port,
+            style: _titleStyle,
+            keyboardType: TextInputType.number,
+            decoration: deco.copyWith(hintText: zh ? '端口' : 'Port'),
+            onChanged: (_) => _save(),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          flex: 2,
+          child: TextField(
+            controller: _username,
+            style: _titleStyle,
+            decoration: deco.copyWith(hintText: zh ? '用户名（可选）' : 'Username (optional)'),
+            onChanged: (_) => _save(),
+          ),
+        ),
+      ],
     );
   }
 }

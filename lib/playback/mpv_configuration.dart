@@ -474,14 +474,25 @@ class MpvConfiguration {
         bufferSize: bufferBytes,
       );
 
-  /// 把 [runtimeProperties] 逐条写进 libmpv。
+  /// 1.2.2 杜比视界与 HDR 色彩管理属性（解决画面发紫与发灰问题）。
+  ///
+  /// 独立于 [contractOptions]（保持 1.0–1.2.0 契约选项表与既有测试不变），
+  /// 在 [applyTo] 时随运行期属性一并写入 libmpv；不支持的属性会被安全忽略。
+  static const Map<String, String> hdrProperties = <String, String>{
+    'tone-mapping': 'auto',
+    'hdr-compute-peak': 'auto',
+    'target-colorspace-hint': 'yes',
+    'gamut-mapping-mode': 'perceptual',
+  };
+
+  /// 把 [runtimeProperties] 与 [hdrProperties] 逐条写进 libmpv。
   ///
   /// 失败不抛（原版同类失败只留一行 mpv 日志），异常交给 [onError] 兜底，
   /// 真正的观测面仍是 `lexinema.playback.mpv` 里 forwarded 的 mpv 日志行。
   Future<void> applyTo(Player player) async {
     final platform = player.platform;
     if (platform is! NativePlayer) return;
-    for (final entry in runtimeProperties.entries) {
+    for (final entry in {...runtimeProperties, ...hdrProperties}.entries) {
       try {
         await platform.setProperty(entry.key, entry.value);
       } on Object {

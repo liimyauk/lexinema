@@ -154,12 +154,18 @@ class LexinemaDatabase {
       .toList();
 
   /// 逐版本执行迁移。索引 = 版本号 - 1。
+  ///
+  /// 1.2.1 幂等加固：用户装回旧版本再升级时，部分列/索引可能已存在；
+  /// 执行 `ALTER TABLE ... ADD COLUMN` 或 `CREATE [UNIQUE] INDEX` 前先查
+  /// `PRAGMA table_info` / `sqlite_master`，已存在则跳过，既避免重复迁移崩溃，
+  /// 又不改变最终 `sqlite_master` 的 DDL 文本。
   static void _migrate(Database db, int from, int to) {
     if (from >= to) return;
     db.execute('BEGIN');
     try {
       for (var v = from; v < to; v++) {
         for (final statement in lexinemaMigrations[v]) {
+          if (_alreadyApplied(db, statement)) continue;
           db.execute(statement);
         }
       }
@@ -169,6 +175,36 @@ class LexinemaDatabase {
       db.execute('ROLLBACK');
       rethrow;
     }
+  }
+
+  static final RegExp _alterAddColumnRe = RegExp(
+    r'^\s*ALTER\s+TABLE\s+"?(\w+)"?\s+ADD\s+COLUMN\s+"?(\w+)"?\b',
+    caseSensitive: false,
+  );
+  static final RegExp _createIndexRe = RegExp(
+    r'^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?"?(\w+)"?\b',
+    caseSensitive: false,
+  );
+
+  static bool _alreadyApplied(Database db, String statement) {
+    final alterMatch = _alterAddColumnRe.firstMatch(statement);
+    if (alterMatch != null) {
+      final table = alterMatch.group(1)!;
+      final column = alterMatch.group(2)!;
+      final cols = db.select('PRAGMA table_info("$table")');
+      return cols.any((row) =>
+          (row['name'] as String?)?.toLowerCase() == column.toLowerCase());
+    }
+    final indexMatch = _createIndexRe.firstMatch(statement);
+    if (indexMatch != null) {
+      final indexName = indexMatch.group(1)!;
+      final rows = db.select(
+        "SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?",
+        [indexName],
+      );
+      return rows.isNotEmpty;
+    }
+    return false;
   }
 
   static void _dropAll(Database db) {

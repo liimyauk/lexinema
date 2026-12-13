@@ -21,6 +21,7 @@ import 'stale_connection_retry_client.dart';
 class MediaServerClients {
   MediaServerClients({
     this.proxy,
+    this.proxyResolver,
     this.log,
     this.connectTimeout = const Duration(seconds: 20),
     this.maxAttempts = 3,
@@ -28,6 +29,9 @@ class MediaServerClients {
 
   /// 系统代理（默认不设 = DIRECT）。
   final ProxySettings? proxy;
+
+  /// 动态代理求值器（1.2.1：支持运行时切换系统代理/自定义代理/关闭代理）。
+  final ProxySettings? Function()? proxyResolver;
   final AppLog? log;
   final Duration connectTimeout;
   final int maxAttempts;
@@ -37,18 +41,33 @@ class MediaServerClients {
   ///
   /// [logged] = false 时去掉脱敏日志层（学习层的词典/翻译/TTS 请求走同一
   /// 代理+重试链，但原版没有 `lexinema.learning` 的请求行证据，不发明日志）。
+  /// [proxyOverride] 为单源代理覆盖求值器（1.2.1：服务器与文件源可单独设代理）。
   http.Client create({
     required String subsystem,
     String prefix = '',
     http.Client Function()? transport,
     bool logged = true,
+    ProxySettings? Function()? proxyOverride,
   }) {
     final factory = transport ??
         () {
           final io = HttpClient()..connectionTimeout = connectTimeout;
-          final proxyUri = proxy?.proxyUri;
+          final effective =
+              proxyOverride != null ? proxyOverride() : (proxyResolver?.call() ?? proxy);
+          final proxyUri = effective?.proxyUri;
           if (proxyUri != null) {
             io.findProxy = (_) => 'PROXY ${proxyUri.host}:${proxyUri.port}';
+            if (effective != null && effective.requiresAuth) {
+              io.addProxyCredentials(
+                proxyUri.host,
+                proxyUri.port,
+                '',
+                HttpClientBasicCredentials(
+                  effective.username,
+                  effective.password,
+                ),
+              );
+            }
           }
           return IOClient(io);
         };

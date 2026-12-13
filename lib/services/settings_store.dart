@@ -199,6 +199,12 @@ class SettingsStore {
 
 
   static const String keyLearningEnabled = 'settings.learning.enabled';
+  /// 1.2.2 学习模式「显示译文」开关（默认开启；关闭后字幕只显示原文）。
+  static const String keyShowTranslation = 'settings.learning.showTranslation';
+  /// 1.2.1 桌面端「开始播放时自动全屏」（默认关闭）。
+  static const String keyAutoFullscreen = 'settings.player.autoFullscreen';
+  /// 1.2.1 网络代理模式（`system` / `custom` / `off`）。
+  static const String keyProxyMode = 'settings.proxy.mode';
   static const String keyHoverLookup = 'settings.learning.hoverLookup';
   static const String keySentenceNavigation = 'settings.learning.sentenceNavigation';
   static const String keySubtitleBottom = 'settings.learning.subtitleBottom';
@@ -593,7 +599,24 @@ class SettingsStore {
   Future<void> setSearchSubtitleLanguage(String value) =>
       setValue(keySearchSubtitleLanguage, value);
 
+  bool get autoFullscreen => _bool(keyAutoFullscreen, false);
+  Future<void> setAutoFullscreen(bool value) =>
+      setValue(keyAutoFullscreen, value);
+
+  bool get showTranslation => _bool(keyShowTranslation, true);
+  Future<void> setShowTranslation(bool value) =>
+      setValue(keyShowTranslation, value);
+
   // ---------- 代理 ----------
+
+  ProxyMode get proxyMode => ProxyMode.fromWire(
+        raw(keyProxyMode)?.toString(),
+        legacyEnabled: proxyEnabled,
+      );
+  Future<void> setProxyMode(ProxyMode mode) async {
+    await setValue(keyProxyMode, mode.wire);
+    await setValue(keyProxyEnabled, mode == ProxyMode.custom);
+  }
 
   bool get proxyEnabled => _bool(keyProxyEnabled, false);
   Future<void> setProxyEnabled(bool value) => setValue(keyProxyEnabled, value);

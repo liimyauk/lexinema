@@ -110,4 +110,19 @@ class ServerItemActions {
       await onChanged();
     } catch (_) {}
   }
+
+  /// 1.2.2：从「继续观看」移除。
+  Future<void> removeFromContinueWatching(CatalogItem item) async {
+    final app = context.read<AppState>();
+    final src = _source;
+    if (src == null) return;
+    try {
+      await app.mediaItemActions.removeFromContinueWatching(
+        source: src,
+        itemId: item.id,
+      );
+      app.catalogService.invalidate(sourceId);
+      await onChanged();
+    } catch (_) {}
+  }
 }

@@ -49,11 +49,11 @@ class LibraryDetailScreen extends StatefulWidget {
   State<LibraryDetailScreen> createState() => _LibraryDetailScreenState();
 }
 
-/// 原版 8 个排序维度（contract_111/strings_zh.txt 词条 + 二进制
-/// SortName/DateCreated/CommunityRating/ProductionYear/RandomToggle 取值）。
+/// 原版排序维度（含 1.2.1 新增 `DateLastContentAdded` 最新一集加入日期）。
 const List<String> _sortDimensions = [
   'SortName',
   'DateCreated',
+  'DateLastContentAdded',
   'PremiereDate',
   'ProductionYear',
   'CommunityRating',
@@ -64,6 +64,9 @@ const List<String> _sortDimensions = [
 
 String _sortLabel(String wire) => switch (wire) {
       'DateCreated' => S.sortDateAdded,
+      'DateLastContentAdded' => S.locale.languageCode == 'zh'
+          ? '最新一集加入日期'
+          : 'Date Last Episode Added',
       'PremiereDate' => S.sortReleaseDate,
       'ProductionYear' => S.sortYearLabel,
       'CommunityRating' => S.sortCommunityRating,
@@ -114,16 +117,39 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
     super.dispose();
   }
 
+  /// 1.2.2：电视剧库默认按最新一集加入日期降序，电影库默认按加入日期降序。
+  CatalogQuery _defaultQueryForView(CatalogView? view) {
+    final type = view?.collectionType?.toLowerCase();
+    if (type == 'tvshows') {
+      return const CatalogQuery(
+        sortBy: 'DateLastContentAdded',
+        ascending: false,
+      );
+    }
+    if (type == 'movies') {
+      return const CatalogQuery(
+        sortBy: 'DateCreated',
+        ascending: false,
+      );
+    }
+    return const CatalogQuery();
+  }
+
   CatalogQuery _loadPrefs() {
     if (_prefKey == null) return const CatalogQuery();
+    final defaults = _defaultQueryForView(widget.view);
     final store = context.read<AppState>().settings;
     final sortBy = store.raw('library-sort-$_prefKey')?.toString();
     final ascendingRaw = store.raw('library-sort-ascending-$_prefKey');
-    final ascending = ascendingRaw is bool
-        ? ascendingRaw
-        : ascendingRaw?.toString() != 'false';
+    final ascending = ascendingRaw == null
+        ? defaults.ascending
+        : (ascendingRaw is bool
+            ? ascendingRaw
+            : ascendingRaw.toString() != 'false');
     return CatalogQuery(
-      sortBy: _sortDimensions.contains(sortBy) ? (sortBy ?? 'SortName') : 'SortName',
+      sortBy: _sortDimensions.contains(sortBy)
+          ? (sortBy ?? defaults.sortBy)
+          : defaults.sortBy,
       ascending: ascending,
     );
   }

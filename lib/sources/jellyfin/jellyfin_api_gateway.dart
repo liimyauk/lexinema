@@ -38,10 +38,11 @@ class JellyfinApiGateway {
     http.Client? client,
     this.log,
     this.subsystem = 'lexinema.source.jellyfin',
+    this.isEmby = false,
     this.clientName = 'Lexinema',
     this.deviceName = 'macOS',
     this.deviceId = 'lexinema',
-    this.version = '1.0.0',
+    this.version = '1.2.3',
   })  : base = normalizeBase(baseUrl),
         client = client ?? http.Client();
 
@@ -64,6 +65,9 @@ class JellyfinApiGateway {
 
   final AppLog? log;
   final String subsystem;
+
+  /// 是否为 Emby 源（1.2.2：对齐官方 Emby Web 请求头与参数，提升第三方 Emby 兼容性）。
+  final bool isEmby;
   final String clientName;
   final String deviceName;
   final String deviceId;
@@ -155,7 +159,14 @@ class JellyfinApiGateway {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         'X-Emby-Authorization': 'MediaBrowser Client="$clientName", '
-            'Device="$deviceName", DeviceId="$deviceId", Version="$version"',
+            'Device="$deviceName", DeviceId="$deviceId", Version="$version"'
+            '${session != null ? ', Token="${session!.accessToken}"' : ''}',
+        if (isEmby) ...{
+          'X-Emby-Client': clientName,
+          'X-Emby-Device-Name': deviceName,
+          'X-Emby-Device-Id': deviceId,
+          'X-Emby-Client-Version': version,
+        },
         if (session != null) 'X-Emby-Token': session!.accessToken,
       };
 
@@ -522,11 +533,18 @@ class JellyfinApiGateway {
 
   /// 「接下来」：`GET /Shows/NextUp`（剧集有更新的下一集；服务器首页第
   /// 二栏目，原版 `showsNextUpGet` 符号 + 契约 `/Shows/NextUp`）。
-  Future<List<CatalogItemData>> nextUp({int limit = 20}) async {
+  ///
+  /// 1.2.3：`enableResumable=false`（Emby 4.6+ 官方参数）避免将已在「继续观看」
+  /// 中的下一集重复返回。
+  Future<List<CatalogItemData>> nextUp({
+    int limit = 20,
+    bool? enableResumable,
+  }) async {
     final res = await client.get(
       uri(pShowsNextUp, {
         'UserId': _requireUserId(),
         'Limit': '$limit',
+        if (enableResumable != null) 'EnableResumable': '$enableResumable',
         'Fields': 'ProductionYear,Path,MediaSources',
         if (session != null) 'api_key': session!.accessToken,
       }),
@@ -675,6 +693,32 @@ class JellyfinApiGateway {
     }
   }
 
+  /// 从「继续观看」移除（1.2.2）：
+  /// Emby/Jellyfin 优先 `POST /Users/{userId}/Items/{itemId}/HideFromResume?Hide=true`；
+  /// 不支持该端点的老服（404/405）回退到上报 `PositionTicks=0` 清空续播进度。
+  Future<void> hideFromResume(String itemId) async {
+    final userId = _requireUserId();
+    final path = '/Users/$userId/Items/$itemId/HideFromResume';
+    final res = await client.post(
+      uri(path, {
+        'Hide': 'true',
+        if (session != null) 'api_key': session!.accessToken,
+      }),
+      headers: authHeaders,
+    );
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      session = null;
+      throw JellyfinAuthException('POST', path, res.statusCode, expired: true);
+    }
+    if (res.statusCode == 404 || res.statusCode == 405) {
+      await reportStopped(itemId, positionTicks: 0);
+      return;
+    }
+    if (res.statusCode >= 300) {
+      throw JellyfinApiException('POST', path, res.statusCode, res.body);
+    }
+  }
+
   // ---------- 播放进度（/Sessions/Playing*） ----------
 
   Future<void> reportStart(String itemId,
@@ -731,8 +775,28 @@ class JellyfinApiGateway {
   // ---------- 流地址 ----------
 
   /// 直连播放地址：`/Videos/{id}/stream?static=true&api_key=…`。
-  String streamUrl(String itemId) =>
-      '$base/Videos/$itemId/stream?static=true&api_key=${session?.accessToken ?? ''}';
+  ///
+  /// 1.2.2：支持指定 [mediaSourceId]（多版本切换），以及 Emby `.strm` 条目指向
+  /// 网盘/云存储等远程直链（`http://` / `https://` 或 `IsRemote=true`）时直接返回
+  /// 远程地址播放，避免部分 Emby 服务器转发失败。
+  String streamUrl(String itemId, {MediaSourceData? mediaSource}) {
+    if (mediaSource != null) {
+      final remote = mediaSource.remoteDirectUrl;
+      if (remote != null) return remote;
+      final direct = mediaSource.directStreamUrl;
+      if (direct != null && direct.isNotEmpty) {
+        return direct.startsWith('http://') || direct.startsWith('https://')
+            ? direct
+            : '$base$direct';
+      }
+      if (mediaSource.id.isNotEmpty && mediaSource.id != itemId) {
+        return '$base/Videos/$itemId/stream?static=true'
+            '&MediaSourceId=${Uri.encodeQueryComponent(mediaSource.id)}'
+            '&api_key=${session?.accessToken ?? ''}';
+      }
+    }
+    return '$base/Videos/$itemId/stream?static=true&api_key=${session?.accessToken ?? ''}';
+  }
 
   /// 封面：`/Items/{id}/Images/Primary?tag={imageTag}`。
   ///
@@ -743,13 +807,18 @@ class JellyfinApiGateway {
   ///
   /// 人物头像同形态（`/Items/{personId}/Images/Primary?tag=…`，真机 200；
   /// tag 取 `People[].PrimaryImageTag`）。
-  String? posterUrl(String itemId, {String? tag}) => tag == null || tag.isEmpty
-      ? null
-      : '$base/Items/$itemId/Images/Primary?tag=$tag';
+  String? posterUrl(String itemId, {String? tag, int? maxWidth}) {
+    if (tag == null || tag.isEmpty) return null;
+    final size = (maxWidth != null && maxWidth > 0) ? '&maxWidth=$maxWidth' : '';
+    return '$base/Items/$itemId/Images/Primary?tag=$tag$size';
+  }
 
   /// 剧照：`/Items/{id}/Images/Backdrop?tag={backdropTag}`（与封面同族端点）。
-  String? backdropUrl(String itemId, String tag) =>
-      tag.isEmpty ? null : '$base/Items/$itemId/Images/Backdrop?tag=$tag';
+  String? backdropUrl(String itemId, String tag, {int? maxWidth}) {
+    if (tag.isEmpty) return null;
+    final size = (maxWidth != null && maxWidth > 0) ? '&maxWidth=$maxWidth' : '';
+    return '$base/Items/$itemId/Images/Backdrop?tag=$tag$size';
+  }
 
   // ---------- 内部 ----------
 
@@ -843,7 +912,54 @@ class JellyfinApiGateway {
               : null,
       genres: _stringList(e['Genres']),
       officialRating: _string(e['OfficialRating']),
+      mediaSources: _mediaSourcesOf(e['MediaSources']),
     );
+  }
+
+  static List<MediaSourceData> _mediaSourcesOf(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <MediaSourceData>[];
+    for (final entry in raw.whereType<Map>()) {
+      final m = entry.cast<String, dynamic>();
+      final id = _string(m['Id']) ?? '';
+      final name = _string(m['Name']) ?? '';
+      final path = _string(m['Path']);
+      final protocol = _string(m['Protocol']);
+      final isRemote = m['IsRemote'] == true;
+      final container = _string(m['Container']);
+      final directStreamUrl = _string(m['DirectStreamUrl']);
+      final size = m['Size'] is int ? m['Size'] as int : null;
+      final bitrate = m['Bitrate'] is int ? m['Bitrate'] as int : null;
+      String? videoCodec;
+      int? width;
+      int? height;
+      final streams = m['MediaStreams'];
+      if (streams is List) {
+        for (final s in streams.whereType<Map>()) {
+          if (_string(s['Type']) == 'Video') {
+            videoCodec = _string(s['Codec']);
+            width = s['Width'] is int ? s['Width'] as int : null;
+            height = s['Height'] is int ? s['Height'] as int : null;
+            break;
+          }
+        }
+      }
+      out.add(MediaSourceData(
+        id: id,
+        name: name,
+        path: path,
+        protocol: protocol,
+        isRemote: isRemote,
+        container: container,
+        directStreamUrl: directStreamUrl,
+        size: size,
+        bitrate: bitrate,
+        videoCodec: videoCodec,
+        width: width,
+        height: height,
+      ));
+    }
+    return out;
   }
 
   static String? _string(Object? value) => value?.toString();
@@ -934,6 +1050,7 @@ class CatalogItemData {
     this.positionTicks,
     this.genres = const [],
     this.officialRating,
+    this.mediaSources = const [],
   });
 
   final String id;
@@ -962,9 +1079,57 @@ class CatalogItemData {
   final List<String> genres;
   final String? officialRating;
 
+  /// 条目下挂载的媒体版本（`MediaSources[]`；含 strm 远程直链与多版本）。
+  final List<MediaSourceData> mediaSources;
+
   bool get hasPrimaryImage => posterTag != null && posterTag!.isNotEmpty;
   bool get isEpisode => type == 'Episode';
   bool get isSeries => type == 'Series';
+}
+
+/// 单个媒体源版本（Emby/Jellyfin `MediaSources[]`）。
+class MediaSourceData {
+  const MediaSourceData({
+    required this.id,
+    required this.name,
+    this.path,
+    this.protocol,
+    this.isRemote = false,
+    this.container,
+    this.directStreamUrl,
+    this.size,
+    this.bitrate,
+    this.videoCodec,
+    this.width,
+    this.height,
+  });
+
+  final String id;
+  final String name;
+  final String? path;
+  final String? protocol;
+  final bool isRemote;
+  final String? container;
+  final String? directStreamUrl;
+  final int? size;
+  final int? bitrate;
+  final String? videoCodec;
+  final int? width;
+  final int? height;
+
+  /// 判断是否为 strm 指向的远程直链（如网盘 HTTP/HTTPS 直链或 m3u8）。
+  String? get remoteDirectUrl {
+    final p = path?.trim();
+    if (p == null || p.isEmpty) return null;
+    final isHttp = p.startsWith('http://') || p.startsWith('https://');
+    if (!isHttp) return null;
+    if (isRemote ||
+        (protocol != null && protocol!.toLowerCase() == 'http') ||
+        p.toLowerCase().contains('.m3u8')) {
+      return p;
+    }
+    return p;
+  }
 }
 
 /// 演职人员（条目详情 `People[]` 的一个人）。

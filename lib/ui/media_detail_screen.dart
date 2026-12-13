@@ -81,6 +81,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
   bool _toggling = false;
   String? _error;
   int? _selectedSeason;
+  int _selectedVersionIndex = 0;
   bool _started = false;
 
   @override
@@ -114,7 +115,10 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
       if (!mounted) return;
       _detail = results[0] as CatalogItemDetail?;
       final episodes = results[1] as List<CatalogItem>;
-      if (_detail != null) _item = _detail!.item;
+      if (_detail != null) {
+        _item = _detail!.item;
+        _selectedVersionIndex = 0;
+      }
       final seasons = _seasonNumbers(episodes);
       setState(() {
         _episodes = episodes;
@@ -200,16 +204,26 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
 
   // ---------- 播放 ----------
 
+  MediaVersion? get _selectedVersion {
+    if (_item.mediaVersions.isEmpty) return null;
+    final idx = _selectedVersionIndex.clamp(0, _item.mediaVersions.length - 1);
+    return _item.mediaVersions[idx];
+  }
+
   Future<void> _playMovie(CatalogItem item, {required bool resume}) async {
     if (widget.onPlayMovie != null) {
       await widget.onPlayMovie!(item, resume);
       return;
     }
     final app = context.read<AppState>();
+    final version = _selectedVersion;
     final qi = await app.makeQueueItem(
       key: '${widget.sourceId}:${item.id}',
       title: item.title,
-      target: StreamTarget(url: item.streamRef, headers: item.headers),
+      target: StreamTarget(
+        url: version?.streamRef ?? item.streamRef,
+        headers: version?.headers ?? item.headers,
+      ),
       posterUrl: item.posterUrl,
       sourceId: widget.sourceId,
       remoteItemId: item.id,
@@ -745,7 +759,104 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
           tooltip: _item.played ? S.unwatchedAction : S.markWatched,
           onTap: _togglePlayed,
         ),
+        if (_item.mediaVersions.length > 1) _versionSelector(),
+        _actionIcon(
+          icon: Icons.travel_explore_rounded,
+          active: false,
+          tooltip: S.locale.languageCode == 'zh'
+              ? '搜索其他版本'
+              : 'Search other versions',
+          onTap: _openSearchOtherVersions,
+        ),
       ],
+    );
+  }
+
+  /// 1.2.2：多视频版本切换器（仅在条目存在多个 MediaSources 时显示）。
+  Widget _versionSelector() {
+    final versions = _item.mediaVersions;
+    final idx = _selectedVersionIndex.clamp(0, versions.length - 1);
+    final isLight = LexinemaColors.isLight;
+    return Container(
+      height: 38,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      decoration: BoxDecoration(
+        color: isLight
+            ? LexinemaColors.card.withValues(alpha: 0.9)
+            : Colors.white.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: isLight
+              ? LexinemaColors.divider
+              : Colors.white.withValues(alpha: 0.16),
+        ),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<int>(
+          value: idx,
+          isDense: true,
+          dropdownColor: LexinemaColors.card,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: LexinemaColors.textPrimary,
+          ),
+          icon: Icon(
+            Icons.keyboard_arrow_down_rounded,
+            size: 16,
+            color: LexinemaColors.textSecondary,
+          ),
+          items: [
+            for (var i = 0; i < versions.length; i++)
+              DropdownMenuItem<int>(
+                value: i,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 220),
+                  child: Text(
+                    versions[i].displayLabel,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+          ],
+          onChanged: (next) {
+            if (next != null) setState(() => _selectedVersionIndex = next);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// 1.2.2：「搜索其他版本」—— 在其他已配置的媒体服务器上查找同一部电影或剧集。
+  Future<void> _openSearchOtherVersions() async {
+    final app = context.read<AppState>();
+    final otherServers = app.sourceConfigs
+        .where((s) =>
+            s.id != widget.sourceId &&
+            (s.kind == SourceKind.emby || s.kind == SourceKind.jellyfin))
+        .toList();
+    final zh = S.locale.languageCode == 'zh';
+    final query = _item.seriesName?.isNotEmpty == true
+        ? _item.seriesName!
+        : _item.title;
+
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _OtherVersionsDialog(
+        query: query,
+        otherServers: otherServers,
+        zh: zh,
+        onSelect: (sourceId, item) {
+          Navigator.pop(ctx);
+          Navigator.of(context).push<void>(MaterialPageRoute<void>(
+            builder: (_) => MediaDetailScreen(
+              sourceId: sourceId,
+              item: item,
+            ),
+          ));
+        },
+      ),
     );
   }
 
@@ -1210,6 +1321,141 @@ class _InfuseSimilarCardState extends State<_InfuseSimilarCard> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 1.2.2：「搜索其他版本」对话框 —— 并发检索其余媒体服务器上的同名影片/剧集。
+class _OtherVersionsDialog extends StatefulWidget {
+  const _OtherVersionsDialog({
+    required this.query,
+    required this.otherServers,
+    required this.zh,
+    required this.onSelect,
+  });
+
+  final String query;
+  final List<SourceConfig> otherServers;
+  final bool zh;
+  final void Function(String sourceId, CatalogItem item) onSelect;
+
+  @override
+  State<_OtherVersionsDialog> createState() => _OtherVersionsDialogState();
+}
+
+class _OtherVersionsDialogState extends State<_OtherVersionsDialog> {
+  bool _loading = true;
+  final List<({SourceConfig server, CatalogItem item})> _hits = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _search();
+  }
+
+  Future<void> _search() async {
+    if (widget.otherServers.isEmpty) {
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
+    final app = context.read<AppState>();
+    await Future.wait([
+      for (final server in widget.otherServers)
+        () async {
+          try {
+            final src = app.sourceInstance(server.id);
+            if (src is! JellyfinEmbySource) return;
+            await app.loginSource(server.id);
+            final results =
+                await app.catalogService.search(src, widget.query);
+            for (final item in results) {
+              if (item.type == 'Movie' || item.type == 'Series') {
+                _hits.add((server: server, item: item));
+              }
+            }
+          } catch (_) {}
+        }(),
+    ]);
+    if (mounted) setState(() => _loading = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = widget.zh;
+    return AlertDialog(
+      title: Text(zh ? '搜索其他版本' : 'Search other versions'),
+      content: SizedBox(
+        width: 440,
+        height: 320,
+        child: widget.otherServers.isEmpty
+            ? Center(
+                child: Text(
+                  zh
+                      ? '还没有添加其他媒体服务器。'
+                      : 'No other media servers configured.',
+                  style: TextStyle(color: LexinemaColors.textSecondary),
+                ),
+              )
+            : _loading
+                ? const Center(
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : _hits.isEmpty
+                    ? Center(
+                        child: Text(
+                          zh
+                              ? '未在其他服务器上找到「${widget.query}」。'
+                              : 'No matches for "${widget.query}" on other servers.',
+                          style: TextStyle(color: LexinemaColors.textSecondary),
+                        ),
+                      )
+                    : ListView.separated(
+                        itemCount: _hits.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1),
+                        itemBuilder: (_, i) {
+                          final hit = _hits[i];
+                          final meta = [
+                            hit.server.name,
+                            if (hit.item.year != null) '${hit.item.year}',
+                            if (hit.item.mediaVersions.isNotEmpty &&
+                                hit.item.mediaVersions.first.specLabel
+                                    .isNotEmpty)
+                              hit.item.mediaVersions.first.specLabel,
+                          ].join(' · ');
+                          return ListTile(
+                            leading: Icon(
+                              hit.item.isSeries
+                                  ? Icons.tv_rounded
+                                  : Icons.movie_outlined,
+                              size: 20,
+                            ),
+                            title: Text(
+                              hit.item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: Text(
+                              meta,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: LexinemaColors.textSecondary,
+                              ),
+                            ),
+                            trailing: const Icon(Icons.chevron_right, size: 18),
+                            onTap: () =>
+                                widget.onSelect(hit.server.id, hit.item),
+                          );
+                        },
+                      ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(S.cancel),
+        ),
+      ],
     );
   }
 }

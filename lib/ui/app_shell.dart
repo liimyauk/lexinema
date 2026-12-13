@@ -38,11 +38,25 @@ class AppShell extends StatefulWidget {
 }
 
 class _AppShellState extends State<AppShell> {
+  final GlobalKey<NavigatorState> _contentNavKey = GlobalKey<NavigatorState>();
   NavTarget _nav = NavTarget.home;
   bool _expanded = true;
   String? _serverSourceId;
   String? _fileSourceId;
   final Set<String> _expandedGroups = {'servers', 'files'};
+
+  void _selectNav(
+    NavTarget target, {
+    String? serverSourceId,
+    String? fileSourceId,
+  }) {
+    _contentNavKey.currentState?.popUntil((route) => route.isFirst);
+    setState(() {
+      _nav = target;
+      _serverSourceId = serverSourceId;
+      _fileSourceId = fileSourceId;
+    });
+  }
 
   /// P5:App 菜单动作 / 打开文件的事件承接。
   VoidCallback? _uiEventListen;
@@ -109,6 +123,7 @@ class _AppShellState extends State<AppShell> {
             // 详情/人物页在**内容区**内推进,侧栏保持可见;
             // 切换分区时 pages 收缩,内层已推入的详情页自动出栈。
             child: Navigator(
+              key: _contentNavKey,
               pages: [
                 MaterialPage(
                   child: KeyedSubtree(
@@ -133,23 +148,23 @@ class _AppShellState extends State<AppShell> {
                       // 服务器分组头:管理页(分支打开走「首页」,见 openSourceBranch)。
                       NavTarget.servers => SourcesScreen(
                           collapsed: !_expanded,
-                          onOpenServerSource: (cfg) => setState(() {
-                            _serverSourceId = cfg.id;
-                            _nav = NavTarget.home;
-                          }),
+                          onOpenServerSource: (cfg) => _selectNav(
+                            NavTarget.home,
+                            serverSourceId: cfg.id,
+                          ),
                         ),
                       NavTarget.files => _fileSourceId == null
                           ? SourcesScreen(
                               scope: SourceScope.files,
                               collapsed: !_expanded,
-                              onOpenFileSource: (cfg) => setState(() {
-                                _fileSourceId = cfg.id;
-                                _nav = NavTarget.files;
-                              }),
+                              onOpenFileSource: (cfg) => _selectNav(
+                                NavTarget.files,
+                                fileSourceId: cfg.id,
+                              ),
                             )
                           : BrowseScreen(
                               initialSourceId: _fileSourceId,
-                              onBack: () => setState(() => _fileSourceId = null),
+                              onBack: () => _selectNav(NavTarget.files),
                             ),
                     },
                   ),
@@ -258,10 +273,7 @@ class _AppShellState extends State<AppShell> {
                     icon: IconsaxPlusLinear.driver, // 原版为双横条机架形
                     label: S.servers,
                     groupKey: 'servers',
-                    onOpen: () => setState(() {
-                      _serverSourceId = null;
-                      _nav = NavTarget.servers;
-                    }),
+                    onOpen: () => _selectNav(NavTarget.servers),
                     // G9:分组头长按/右键管理每源显隐。
                     onVisibilityMenu: (pos) =>
                         _showVisibilityMenu(context, pos, app, serverSources,
@@ -269,22 +281,26 @@ class _AppShellState extends State<AppShell> {
                     children: [
                       ...serverSources.map((s) => _subItem(
                           s.name,
-                          () => setState(() {
-                                // openSourceBranch:进分支=回「首页」页签。
-                                _serverSourceId = s.id;
-                                _nav = NavTarget.home;
-                              }),
+                          () => _selectNav(
+                                NavTarget.home,
+                                serverSourceId: s.id,
+                              ),
                           selected:
                               _nav == NavTarget.home && _serverSourceId == s.id,
                           onHide: () => _setSidebarVisible(app, s, false,
-                              isServer: true))),
+                              isServer: true),
+                          onManage: () => _selectNav(NavTarget.servers),
+                          onRefresh: () => app.catalogService.invalidate(s.id),
+                          onDelete: () async {
+                            if (_serverSourceId == s.id) {
+                              _selectNav(NavTarget.home);
+                            }
+                            await app.removeSource(s.id);
+                          })),
                       // 固定入口:管理/删除服务器(否则无删除路径)
                       _subItem(
                           S.manageServers,
-                          () => setState(() {
-                                _serverSourceId = null;
-                                _nav = NavTarget.servers;
-                              }),
+                          () => _selectNav(NavTarget.servers),
                           selected: _nav == NavTarget.servers),
                     ],
                   ),
@@ -292,24 +308,28 @@ class _AppShellState extends State<AppShell> {
                     icon: IconsaxPlusLinear.folder_2,
                     label: S.files,
                     groupKey: 'files',
-                    onOpen: () => setState(() {
-                      _fileSourceId = null;
-                      _nav = NavTarget.files;
-                    }),
+                    onOpen: () => _selectNav(NavTarget.files),
                     onVisibilityMenu: (pos) =>
                         _showVisibilityMenu(context, pos, app, fileSources,
                             isServer: false),
                     children: fileSources
                         .map((s) => _subItem(
                             s.name,
-                            () => setState(() {
-                                  _fileSourceId = s.id;
-                                  _nav = NavTarget.files;
-                                }),
+                            () => _selectNav(
+                                  NavTarget.files,
+                                  fileSourceId: s.id,
+                                ),
                             selected: _nav == NavTarget.files &&
                                 _fileSourceId == s.id,
                             onHide: () => _setSidebarVisible(app, s, false,
-                                isServer: false)))
+                                isServer: false),
+                            onManage: () => _selectNav(NavTarget.files),
+                            onDelete: () async {
+                              if (_fileSourceId == s.id) {
+                                _selectNav(NavTarget.files);
+                              }
+                              await app.removeSource(s.id);
+                            }))
                         .toList(),
                   ),
                 ],
@@ -423,7 +443,9 @@ class _AppShellState extends State<AppShell> {
     required String label,
     required NavTarget target,
   }) {
-    final selected = _nav == target;
+    final selected = target == NavTarget.home
+        ? _nav == NavTarget.home && _serverSourceId == null
+        : _nav == target;
     final content = Container(
       height: 36,
       // 原版收起态选中块实测 62×36（侧栏 82 - 左右各 10），图标居中。
@@ -464,7 +486,7 @@ class _AppShellState extends State<AppShell> {
       ),
     );
     return InkWell(
-      onTap: () => setState(() => _nav = target),
+      onTap: () => _selectNav(target),
       borderRadius: BorderRadius.circular(10),
       child: content,
     );
@@ -583,6 +605,9 @@ class _AppShellState extends State<AppShell> {
     VoidCallback onTap, {
     bool selected = false,
     VoidCallback? onHide,
+    VoidCallback? onManage,
+    VoidCallback? onRefresh,
+    Future<void> Function()? onDelete,
   }) {
     final item = InkWell(
       onTap: onTap,
@@ -629,20 +654,37 @@ class _AppShellState extends State<AppShell> {
         ),
       ),
     );
-    if (onHide == null) return item;
+    if (onHide == null && onManage == null && onDelete == null) return item;
     return GestureDetector(
-      // G9:子项长按/右键 = 从侧栏隐藏。
-      onLongPressStart: (d) => _showSubItemMenu(label, d.globalPosition, onHide),
-      onSecondaryTapUp: (d) => _showSubItemMenu(label, d.globalPosition, onHide),
+      // 1.2.1：桌面端侧栏服务器与文件源右键/长按菜单（编辑/刷新/隐藏/删除）。
+      onLongPressStart: (d) => _showSubItemMenu(
+        label,
+        d.globalPosition,
+        onHide: onHide,
+        onManage: onManage,
+        onRefresh: onRefresh,
+        onDelete: onDelete,
+      ),
+      onSecondaryTapUp: (d) => _showSubItemMenu(
+        label,
+        d.globalPosition,
+        onHide: onHide,
+        onManage: onManage,
+        onRefresh: onRefresh,
+        onDelete: onDelete,
+      ),
       child: item,
     );
   }
 
   Future<void> _showSubItemMenu(
     String label,
-    Offset position,
-    VoidCallback onHide,
-  ) async {
+    Offset position, {
+    VoidCallback? onHide,
+    VoidCallback? onManage,
+    VoidCallback? onRefresh,
+    Future<void> Function()? onDelete,
+  }) async {
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox;
     final menuPosition = RelativeRect.fromLTRB(
@@ -655,15 +697,45 @@ class _AppShellState extends State<AppShell> {
       context: context,
       position: menuPosition,
       items: [
-        PopupMenuItem<String>(
-          value: 'hide',
-          child: Text(S.hideFromSidebar,
-              style:
-                  TextStyle(fontSize: 13, color: LexinemaColors.textPrimary)),
-        ),
+        if (onManage != null)
+          PopupMenuItem<String>(
+            value: 'manage',
+            child: Text(S.editAction,
+                style:
+                    TextStyle(fontSize: 13, color: LexinemaColors.textPrimary)),
+          ),
+        if (onRefresh != null)
+          PopupMenuItem<String>(
+            value: 'refresh',
+            child: Text(S.refresh,
+                style:
+                    TextStyle(fontSize: 13, color: LexinemaColors.textPrimary)),
+          ),
+        if (onHide != null)
+          PopupMenuItem<String>(
+            value: 'hide',
+            child: Text(S.hideFromSidebar,
+                style:
+                    TextStyle(fontSize: 13, color: LexinemaColors.textPrimary)),
+          ),
+        if (onDelete != null)
+          PopupMenuItem<String>(
+            value: 'delete',
+            child: Text(S.delete,
+                style: const TextStyle(fontSize: 13, color: Colors.redAccent)),
+          ),
       ],
     );
-    if (action == 'hide') onHide();
+    switch (action) {
+      case 'manage':
+        onManage?.call();
+      case 'refresh':
+        onRefresh?.call();
+      case 'hide':
+        onHide?.call();
+      case 'delete':
+        await onDelete?.call();
+    }
   }
 }
 

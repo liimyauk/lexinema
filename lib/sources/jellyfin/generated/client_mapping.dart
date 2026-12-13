@@ -34,6 +34,7 @@ CatalogItem mapCatalogItem(
   required String streamRef,
   String? posterUrl,
   Map<String, String> headers = const {},
+  List<MediaVersion> mediaVersions = const [],
 }) =>
     CatalogItem(
       id: d.id,
@@ -52,6 +53,7 @@ CatalogItem mapCatalogItem(
       seasonNumber: d.parentIndexNumber,
       episodeNumber: d.indexNumber,
       overview: d.overview,
+      mediaVersions: mediaVersions,
     );
 
 /// [`CatalogViewData`] → [`CatalogView`]。

@@ -677,8 +677,12 @@ class AppState extends ChangeNotifier {
     systemProxy = await ProxyService().readSystemProxy();
     AppLog.i('lexinema.net', systemProxy.describe());
 
-    // P2：用刚读到的系统代理装配客户端链与文件桥（桥本身按需启动）。
-    mediaServerClients = MediaServerClients(proxy: systemProxy, log: log);
+    // P2：用刚读到的系统代理装配客户端链与文件桥（1.2.1 支持动态系统/自定义/关闭代理）。
+    mediaServerClients = MediaServerClients(
+      proxy: systemProxy,
+      proxyResolver: () => effectiveProxyFor(),
+      log: log,
+    );
     fileBridge = FileBridgeServer(log: log);
     mediaServers = MediaServerRegistry();
 
@@ -1793,7 +1797,66 @@ class AppState extends ChangeNotifier {
     });
   }
 
+  /// 1.2.1：根据应用级代理模式与单源覆盖模式计算生效的 [ProxySettings]。
+  ProxySettings effectiveProxyFor({SourceProxyMode? sourceOverride}) {
+    final effectiveMode = switch (sourceOverride) {
+      null || SourceProxyMode.follow => settings.proxyMode,
+      SourceProxyMode.system => ProxyMode.system,
+      SourceProxyMode.custom => ProxyMode.custom,
+      SourceProxyMode.off => ProxyMode.off,
+    };
+    switch (effectiveMode) {
+      case ProxyMode.off:
+        return const ProxySettings(enabled: false);
+      case ProxyMode.system:
+        return systemProxy;
+      case ProxyMode.custom:
+        final host = settings.proxyHost.trim();
+        final port = settings.proxyPort;
+        final user = settings.proxyUsername.trim();
+        return ProxySettings(
+          enabled: host.isNotEmpty && port > 0,
+          host: host,
+          port: port,
+          username: user,
+          requiresAuth: user.isNotEmpty,
+        );
+    }
+  }
+
+  /// 1.2.0：判断服务器地址是否为局域网地址（只有局域网服务器才保持实时 WebSocket 推送）。
+  static bool isLanServerUrl(String rawUrl) {
+    final uri = Uri.tryParse(
+        rawUrl.contains('://') ? rawUrl : 'http://$rawUrl');
+    final host = uri?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return false;
+    if (host == 'localhost' ||
+        host == '::1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.lan')) {
+      return true;
+    }
+    final parts = host.split('.');
+    if (parts.length == 4) {
+      final a = int.tryParse(parts[0]);
+      final b = int.tryParse(parts[1]);
+      if (a != null && b != null) {
+        if (a == 10 || a == 127) return true;
+        if (a == 192 && b == 168) return true;
+        if (a == 172 && b >= 16 && b <= 31) return true;
+      }
+    }
+    if (host.startsWith('fe80:') ||
+        host.startsWith('fc') ||
+        host.startsWith('fd')) {
+      return true;
+    }
+    return false;
+  }
+
   MediaSource _buildSource(SourceConfig cfg) {
+    final sourceProxy =
+        SourceProxyMode.fromWire(cfg.extra['proxyMode']?.toString());
     switch (cfg.kind) {
       case SourceKind.local:
         return LocalSource(cfg);
@@ -1814,6 +1877,8 @@ class AppState extends ChangeNotifier {
           client: mediaServerClients.create(
             subsystem: AppLog.source(cfg.kind.name),
             prefix: 'source=${cfg.id} ',
+            proxyOverride: () =>
+                effectiveProxyFor(sourceOverride: sourceProxy),
           ),
           log: log,
         );
@@ -1824,6 +1889,8 @@ class AppState extends ChangeNotifier {
           client: mediaServerClients.create(
             subsystem: 'lexinema.source.plex',
             prefix: 'source=${cfg.id} ',
+            proxyOverride: () =>
+                effectiveProxyFor(sourceOverride: sourceProxy),
           ),
           log: log,
           accountTokenResolver: readAccountToken,
@@ -1833,11 +1900,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// P2：为已配置的服务器型源建立 WebSocket（原版启动即连，日志
-  /// `source=<id> WebSocket connected`）。失败静默——源离线不该阻塞启动。
+  /// P2：为已配置的局域网服务器型源建立 WebSocket（1.2.0：仅局域网服务器保持实时推送）。
   Future<void> connectServerWebSockets() async {
     for (final cfg in sourceConfigs) {
       if (!isServerSourceKind(cfg.kind)) continue;
+      if (!isLanServerUrl(cfg.address)) continue;
       final source = sourceInstance(cfg.id);
       try {
         if (source is JellyfinEmbySource) {
