@@ -4,7 +4,6 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'dart:ui' as ui;
-import 'dart:ui' show FlutterView;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -33,6 +32,7 @@ import '../playback/danmaku_session.dart';
 import '../playback/mpv_chapters.dart';
 import '../playback/mpv_configuration.dart';
 import '../playback/mpv_log_bridge.dart';
+import '../playback/playback_details.dart';
 import '../playback/playback_playlist.dart';
 import '../models/player_subtitle_style.dart';
 import '../services/settings_store.dart';
@@ -54,7 +54,6 @@ import 'dart:convert';
 
 import '../services/logging/app_log.dart';
 import '../sources/jellyfin/jellyfin_emby_source.dart';
-import '../sources/media_source.dart';
 import '../services/player_window_service.dart';
 import 'widgets/player/danmaku_layer.dart';
 import 'widgets/player/learning_subtitle_list.dart';
@@ -3626,40 +3625,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
-  /// 右侧「播放详情」面板（原版 `playback_details_panel.dart`，真机取证 2026-10-25）。
-  ///
-  /// 原版是**贴在信息栏 ⓘ 按钮下方的固定宽面板**（不是浮层菜单）：
-  ///
-  /// ```
-  /// 播放详情                       ✕
-  /// 播放器内核   mpv
-  /// 协议         file
-  /// 格式         mp4
-  /// 大小         1.6 MiB
-  /// 码率         2.3 Mbps
-  /// 分辨率       1280 × 854
-  /// 编码         h264
-  /// 位深         8-bit
-  /// 视频范围     SDR
-  /// ```
-  ///
-  /// 字段取值全部来自 mpv 属性（`video-params/*`、`file-format`、`duration`…），
-  /// 取不到时显示 `—`（原版对未知编码就是显示「未知」）。
+  /// 右侧「播放详情」面板（贴在信息栏 ⓘ 按钮下方，并行采集 mpv 音视频/HDR/解码/缓冲属性）。
   Future<void> _detailsMenu(BuildContext context) async {
     final rows = await _collectDetails();
     if (!mounted || !context.mounted) return;
     await showPlayerPopover(
       context: context,
       anchor: _anchorOf(_infoButtonKey),
-      width: 260,
+      width: 296,
       // 原版取证：播放详情贴在信息栏 ⓘ 按钮**下方**（浮层默认朝上生长，
       // ⓘ 在窗口顶部会开出屏外——P19.3 实测「详情看不到」的根因）。
       below: true,
-      builder: (ctx) => _DetailsPanel(rows: rows),
+      builder: (ctx) => _DetailsPanel(
+        initialRows: rows,
+        onRefresh: _collectDetails,
+      ),
     );
   }
 
-  /// 采集详情面板的九行（顺序与原版一致）。
+  /// 并行采集播放详情（容器/大小/码率/分辨率/帧率/编码/解码方式/位深/HDR范围/音频/缓冲）。
   Future<List<({String label, String value})>> _collectDetails() async {
     final app = context.read<AppState>();
     final item = (app.queueIndex >= 0 && app.queueIndex < app.queue.length)
@@ -3678,74 +3662,84 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }
     }
 
-    final format = await prop('file-format');
-    final codec = await prop('video-codec');
-    final width = int.tryParse(await prop('width')) ?? 0;
-    final height = int.tryParse(await prop('height')) ?? 0;
-    final bitrate = int.tryParse(await prop('video-bitrate')) ?? 0;
-    final depth = await prop('video-params/pixelformat');
-    final range = await prop('video-params/colorlevels');
-    final sizeBytes = _localFileSize(target);
-    final protocol = isRemote
-        ? (Uri.tryParse(target!.url!)?.scheme ?? '—')
-        : (target?.localPath != null ? 'file' : '—');
-    final ext = _extensionOf(target);
-
-    String dash(String v) => v.isEmpty ? '—' : v;
-    return <({String label, String value})>[
-      (label: S.playerKernel, value: 'mpv'),
-      (label: S.protocol, value: protocol),
-      (label: S.format, value: dash(format.isNotEmpty ? format : (ext ?? ''))),
-      (
-        label: S.fileSize,
-        value: sizeBytes == null ? '—' : formatBytes(sizeBytes)
-      ),
-      (
-        label: S.bitrate,
-        value: bitrate > 0 ? '${(bitrate / 1e6).toStringAsFixed(1)} Mbps' : '—'
-      ),
-      (
-        label: S.resolution,
-        value: width > 0 && height > 0 ? '$width × $height' : '—'
-      ),
-      (label: S.encoding, value: dash(codec)),
-      (label: S.bitDepth, value: _bitDepthLabel(depth)),
-      (label: S.videoRange, value: _videoRangeLabel(range)),
+    const keys = <String>[
+      'file-format', // 0
+      'file-size', // 1
+      'duration', // 2
+      'video-format', // 3
+      'video-codec', // 4
+      'video-params/w', // 5
+      'video-params/h', // 6
+      'width', // 7
+      'height', // 8
+      'container-fps', // 9
+      'estimated-vf-fps', // 10
+      'video-bitrate', // 11
+      'audio-bitrate', // 12
+      'video-params/pixelformat', // 13
+      'video-params/hw-pixelformat', // 14
+      'hwdec-current', // 15
+      'video-params/gamma', // 16
+      'video-params/primaries', // 17
+      'video-params/colormatrix', // 18
+      'video-params/sig-peak', // 19
+      'video-params/colorlevels', // 20
+      'audio-codec-name', // 21
+      'audio-codec', // 22
+      'audio-params/hr-channels', // 23
+      'audio-params/channel-count', // 24
+      'audio-params/samplerate', // 25
+      'demuxer-cache-duration', // 26
+      'cache-speed', // 27
     ];
-  }
+    final v = await Future.wait(keys.map(prop));
 
-  static String? _extensionOf(StreamTarget? target) {
-    final path = target?.localPath ?? target?.url;
-    if (path == null) return null;
-    final name = path.split('/').last;
-    final dot = name.lastIndexOf('.');
-    return dot < 0 ? null : name.substring(dot + 1).toLowerCase();
-  }
+    int parseInt(String s) => int.tryParse(s) ?? (double.tryParse(s)?.round() ?? 0);
+    double parseDouble(String s) => double.tryParse(s) ?? 0;
 
-  static int? _localFileSize(StreamTarget? target) {
-    final path = target?.localPath;
-    if (path == null) return null;
-    try {
-      return File(path).lengthSync();
-    } catch (_) {
-      return null;
-    }
-  }
+    final localSize = PlaybackDetailsSnapshot.localFileSize(target);
+    final mpvSize = parseInt(v[1]);
+    final fileSize = localSize ?? (mpvSize > 0 ? mpvSize : null);
+    final mpvDuration = parseDouble(v[2]);
+    final durationSec = mpvDuration > 0
+        ? mpvDuration
+        : _duration.inMilliseconds / 1000.0;
+    final w = parseInt(v[5]) > 0 ? parseInt(v[5]) : parseInt(v[7]);
+    final h = parseInt(v[6]) > 0 ? parseInt(v[6]) : parseInt(v[8]);
+    final fps = parseDouble(v[9]) > 0 ? parseDouble(v[9]) : parseDouble(v[10]);
 
-  /// mpv `video-params/pixelformat` → 位深文本（`yuv420p10` → `10-bit`）。
-  static String _bitDepthLabel(String pixelformat) {
-    if (pixelformat.isEmpty) return '—';
-    final m = RegExp(r'p(\d+)(?:le|be)?$').firstMatch(pixelformat);
-    final bits = m == null ? 8 : int.tryParse(m.group(1)!) ?? 8;
-    return '$bits-bit';
+    final snapshot = PlaybackDetailsSnapshot(
+      protocol: PlaybackDetailsSnapshot.protocolOf(item),
+      extension: PlaybackDetailsSnapshot.extensionOf(target),
+      throughCache: item?.throughCache ?? false,
+      isRemote: isRemote,
+      fileFormat: v[0],
+      fileSizeBytes: fileSize,
+      durationSec: durationSec,
+      videoFormat: v[3],
+      videoCodec: v[4],
+      width: w,
+      height: h,
+      fps: fps,
+      videoBitrate: parseInt(v[11]),
+      audioBitrate: parseInt(v[12]),
+      pixelFormat: v[13],
+      hwPixelFormat: v[14],
+      hwdecCurrent: v[15],
+      gamma: v[16],
+      primaries: v[17],
+      colormatrix: v[18],
+      sigPeak: parseDouble(v[19]),
+      colorLevels: v[20],
+      audioCodec: v[21].isNotEmpty ? v[21] : v[22],
+      audioChannels: v[23],
+      audioChannelCount: parseInt(v[24]),
+      audioSampleRate: parseInt(v[25]),
+      cacheDurationSec: parseDouble(v[26]),
+      cacheSpeedBytesPerSec: parseDouble(v[27]),
+    );
+    return snapshot.buildRows();
   }
-
-  /// mpv `video-params/colorlevels` → 视频范围（`limited` = SDR 广播范围）。
-  static String _videoRangeLabel(String colorlevels) => switch (colorlevels) {
-        'full' || 'pc' => 'full',
-        'limited' || 'tv' => 'SDR',
-        _ => 'SDR',
-      };
 
   /// 播放速度浮层（原版 `_RateMenu`）：六档竖排，当前档打勾。
   Future<void> _rateMenu(BuildContext context) async {
@@ -4592,11 +4586,35 @@ class _WordPopupState extends State<_WordPopup> {
   }
 }
 
-/// 播放详情面板（右侧固定宽，行高 22pt、标签灰、值白）。
-class _DetailsPanel extends StatelessWidget {
-  const _DetailsPanel({required this.rows});
+/// 播放详情面板（右侧固定宽，标签灰、值白，支持点击刷新实时码率与缓冲状态）。
+class _DetailsPanel extends StatefulWidget {
+  const _DetailsPanel({
+    required this.initialRows,
+    this.onRefresh,
+  });
 
-  final List<({String label, String value})> rows;
+  final List<({String label, String value})> initialRows;
+  final Future<List<({String label, String value})>> Function()? onRefresh;
+
+  @override
+  State<_DetailsPanel> createState() => _DetailsPanelState();
+}
+
+class _DetailsPanelState extends State<_DetailsPanel> {
+  late List<({String label, String value})> _rows = widget.initialRows;
+  bool _refreshing = false;
+
+  Future<void> _refresh() async {
+    final fn = widget.onRefresh;
+    if (fn == null || _refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      final next = await fn();
+      if (mounted) setState(() => _rows = next);
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -4615,6 +4633,20 @@ class _DetailsPanel extends StatelessWidget {
                         fontWeight: FontWeight.w600,
                         color: Colors.white)),
               ),
+              if (widget.onRefresh != null)
+                IconButton(
+                  tooltip: S.refresh,
+                  onPressed: _refreshing ? null : _refresh,
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints.tightFor(width: 24, height: 24),
+                  icon: Icon(
+                    Icons.refresh,
+                    size: 14,
+                    color: _refreshing ? Colors.white38 : Colors.white70,
+                  ),
+                ),
               IconButton(
                 tooltip: S.close,
                 onPressed: () => Navigator.of(context).pop(),
@@ -4627,14 +4659,14 @@ class _DetailsPanel extends StatelessWidget {
             ],
           ),
         ),
-        for (final row in rows)
+        for (final row in _rows)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 SizedBox(
-                  width: 78,
+                  width: 76,
                   child: Text(row.label,
                       style: const TextStyle(
                           fontSize: 11.5,
@@ -4642,7 +4674,7 @@ class _DetailsPanel extends StatelessWidget {
                 ),
                 Expanded(
                   child: Text(row.value,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style:
                           const TextStyle(fontSize: 11.5, color: Colors.white)),
