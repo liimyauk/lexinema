@@ -12,6 +12,7 @@ import '../theme/lexinema_colors.dart';
 import 'person_detail_screen.dart';
 import 'player_screen.dart';
 import 'widgets/cached_remote_image.dart';
+import 'widgets/glass_surface.dart';
 import 'widgets/infuse_widgets.dart';
 
 /// 媒体详情页（Infuse for macOS 影院风格）。
@@ -82,6 +83,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
   String? _error;
   int? _selectedSeason;
   int _selectedVersionIndex = 0;
+  bool _episodesExpanded = false;
   bool _started = false;
 
   @override
@@ -274,12 +276,11 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
         key: '${widget.sourceId}:${e.id}',
         title: e.title,
         target: StreamTarget(url: e.streamRef, headers: e.headers),
-        posterUrl: e.posterUrl,
+        posterUrl: e.stillUrl ?? e.posterUrl,
         sourceId: widget.sourceId,
         remoteItemId: e.id,
-        // 只对被点的那集续播；队列其余集从 0 开始。
-        startPosition:
-            e.id == episode.id ? _ticksToDuration(e.positionTicks) : null,
+        // 1.3.1：每集都保留各自显示的续播进度，从播放列表切换也能接着播。
+        startPosition: _ticksToDuration(e.positionTicks),
         // P7：目录元数据随播放落 media_entries。
         entryKind: e.type,
         year: e.year,
@@ -400,32 +401,23 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
 
   Widget _floatingBackButton() {
     final isLight = LexinemaColors.isLight;
-    return ClipOval(
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+    final radius = BorderRadius.circular(LexinemaColors.isClassic ? 8 : 18);
+    return Tooltip(
+      message: S.back,
+      child: GlassSurface(
+        borderRadius: radius,
         child: Material(
-          color: isLight
-              ? Colors.white.withValues(alpha: 0.78)
-              : Colors.black.withValues(alpha: 0.48),
-          shape: CircleBorder(
-            side: BorderSide(
-              color: isLight
-                  ? Colors.black.withValues(alpha: 0.1)
-                  : Colors.white.withValues(alpha: 0.18),
-            ),
-          ),
-          child: Tooltip(
-            message: S.back,
-            child: InkWell(
-              onTap: () => Navigator.of(context).maybePop(),
-              child: SizedBox(
-                width: 36,
-                height: 36,
-                child: Icon(
-                  Icons.arrow_back,
-                  size: 19,
-                  color: isLight ? LexinemaColors.textPrimary : Colors.white,
-                ),
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: radius,
+            onTap: () => Navigator.of(context).maybePop(),
+            child: SizedBox(
+              width: 36,
+              height: 36,
+              child: Icon(
+                Icons.arrow_back,
+                size: 19,
+                color: isLight ? LexinemaColors.textPrimary : Colors.white,
               ),
             ),
           ),
@@ -635,6 +627,19 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
     if (!_item.isFolder) {
       final runtime = _runtime(_item.runTimeTicks);
       if (runtime.isNotEmpty) pills.add(_metaBadge(runtime));
+      // 1.3.0：电影详情页突出展示导演。
+      final directors = (_detail?.people ?? const <CatalogPerson>[])
+          .where((p) => p.type.toLowerCase() == 'director')
+          .map((p) => p.name)
+          .where((n) => n.isNotEmpty)
+          .take(2)
+          .toList();
+      if (directors.isNotEmpty) {
+        final zh = S.locale.languageCode == 'zh';
+        pills.add(_metaBadge(
+          '${zh ? '导演' : 'Director'}: ${directors.join(' / ')}',
+        ));
+      }
     } else if (_episodes.isNotEmpty) {
       pills.add(_metaBadge(S.episodesCount('${_episodes.length}')));
     }
@@ -643,17 +648,19 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
 
   Widget _metaBadge(String label, {IconData? icon, Color? iconColor}) {
     final isLight = LexinemaColors.isLight;
+    final isClassic = LexinemaColors.isClassic;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: isLight
-            ? LexinemaColors.card.withValues(alpha: 0.9)
-            : Colors.white.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(7),
+        color: isClassic
+            ? (isLight ? LexinemaColors.card : const Color(0xFF2B2B30))
+            : LexinemaColors.glassSurface,
+        gradient: LexinemaColors.liquidSpecularGradient,
+        borderRadius: BorderRadius.circular(
+          LexinemaColors.isLiquidGlass ? 16 : LexinemaColors.controlRadius,
+        ),
         border: Border.all(
-          color: isLight
-              ? LexinemaColors.divider
-              : Colors.white.withValues(alpha: 0.14),
+          color: isClassic ? LexinemaColors.divider : LexinemaColors.glassBorder,
         ),
       ),
       child: Row(
@@ -695,7 +702,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 11),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(LexinemaColors.pillRadius),
               ),
             ),
             child: Row(
@@ -710,6 +717,25 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                if (hasResume && _progress(_item) != null) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.22),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      '${(_progress(_item)! * 100).round()}%',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -718,18 +744,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
               onPressed: () => _playMovie(_item, resume: false),
               style: OutlinedButton.styleFrom(
                 foregroundColor: LexinemaColors.textPrimary,
-                backgroundColor: LexinemaColors.isLight
-                    ? LexinemaColors.card.withValues(alpha: 0.85)
-                    : Colors.white.withValues(alpha: 0.08),
-                side: BorderSide(
-                  color: LexinemaColors.isLight
-                      ? LexinemaColors.divider
-                      : Colors.white.withValues(alpha: 0.2),
-                ),
+                backgroundColor: LexinemaColors.glassSurface,
+                side: BorderSide(color: LexinemaColors.glassBorder),
                 padding:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.pillRadius),
                 ),
               ),
               child: Text(
@@ -748,7 +769,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
               foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
               shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(LexinemaColors.pillRadius),
               ),
             ),
             child: Row(
@@ -796,20 +817,14 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
   Widget _versionSelector() {
     final versions = _item.mediaVersions;
     final idx = _selectedVersionIndex.clamp(0, versions.length - 1);
-    final isLight = LexinemaColors.isLight;
     return Container(
       height: 38,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: isLight
-            ? LexinemaColors.card.withValues(alpha: 0.9)
-            : Colors.white.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(
-          color: isLight
-              ? LexinemaColors.divider
-              : Colors.white.withValues(alpha: 0.16),
-        ),
+        color: LexinemaColors.glassSurface,
+        gradient: LexinemaColors.liquidSpecularGradient,
+        borderRadius: BorderRadius.circular(LexinemaColors.controlRadius),
+        border: Border.all(color: LexinemaColors.glassBorder),
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<int>(
@@ -886,35 +901,32 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
     required String tooltip,
     required VoidCallback onTap,
   }) {
-    final isLight = LexinemaColors.isLight;
+    final radius = BorderRadius.circular(LexinemaColors.isClassic ? 8 : 19);
     return Tooltip(
       message: tooltip,
-      child: Material(
+      child: GlassSurface(
+        borderRadius: radius,
         color: active
-            ? LexinemaColors.accent.withValues(alpha: 0.18)
-            : (isLight
-                ? LexinemaColors.card.withValues(alpha: 0.9)
-                : Colors.white.withValues(alpha: 0.10)),
-        shape: CircleBorder(
-          side: BorderSide(
-            color: active
-                ? LexinemaColors.accent.withValues(alpha: 0.5)
-                : (isLight
-                    ? LexinemaColors.divider
-                    : Colors.white.withValues(alpha: 0.16)),
-          ),
-        ),
-        child: InkWell(
-          onTap: _toggling ? null : onTap,
-          customBorder: const CircleBorder(),
-          child: SizedBox(
-            width: 38,
-            height: 38,
-            child: Icon(
-              icon,
-              size: 18,
-              color:
-                  active ? LexinemaColors.accent : LexinemaColors.textPrimary,
+            ? LexinemaColors.accent.withValues(alpha: 0.20)
+            : LexinemaColors.glassSurface,
+        borderColor: active
+            ? LexinemaColors.accent.withValues(alpha: 0.55)
+            : LexinemaColors.glassBorder,
+        showShadow: LexinemaColors.isLiquidGlass,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: _toggling ? null : onTap,
+            borderRadius: radius,
+            child: SizedBox(
+              width: 38,
+              height: 38,
+              child: Icon(
+                icon,
+                size: 18,
+                color:
+                    active ? LexinemaColors.accent : LexinemaColors.textPrimary,
+              ),
             ),
           ),
         ),
@@ -927,15 +939,89 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
   List<Widget> _episodesSection() {
     final seasons = _seasonNumbers(_episodes);
     final eps = _visibleEpisodes;
+    final primary = _primaryEpisode;
+    final zh = S.locale.languageCode == 'zh';
 
     return [
       if (seasons.length > 1)
         Padding(
-          padding: const EdgeInsets.fromLTRB(0, 12, 0, 10),
+          padding: const EdgeInsets.fromLTRB(0, 12, 0, 8),
           child: _seasonChips(seasons),
         )
       else
         const SizedBox(height: 10),
+      if (eps.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(28, 0, 24, 10),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              // 1.3.0：可展开整季选集面板按钮 + 跳到第一集/最后一集按钮
+              OutlinedButton.icon(
+                onPressed: () =>
+                    setState(() => _episodesExpanded = !_episodesExpanded),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: LexinemaColors.textPrimary,
+                  backgroundColor: LexinemaColors.isClassic
+                      ? Colors.transparent
+                      : LexinemaColors.glassSurface,
+                  side: BorderSide(color: LexinemaColors.glassBorder),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  visualDensity: VisualDensity.compact,
+                  shape: RoundedRectangleBorder(
+                      borderRadius:
+                          BorderRadius.circular(LexinemaColors.controlRadius)),
+                ),
+                icon: Icon(
+                  _episodesExpanded
+                      ? Icons.unfold_less_rounded
+                      : Icons.grid_view_rounded,
+                  size: 15,
+                ),
+                label: Text(
+                  _episodesExpanded
+                      ? (zh ? '收起整季选集' : 'Collapse season')
+                      : (zh
+                          ? '全部 ${eps.length} 集'
+                          : 'All ${eps.length} episodes'),
+                  style: const TextStyle(
+                      fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              if (eps.length > 1) ...[
+                TextButton(
+                  onPressed: () => _play(eps.first),
+                  style: TextButton.styleFrom(
+                    foregroundColor: LexinemaColors.textSecondary,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: Text(
+                    zh ? '跳到第 1 集' : 'First episode',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => _play(eps.last),
+                  style: TextButton.styleFrom(
+                    foregroundColor: LexinemaColors.textSecondary,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: Text(
+                    zh ? '跳到最后一集' : 'Last episode',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
       if (eps.isEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 28),
@@ -945,6 +1031,31 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
               style:
                   TextStyle(fontSize: 13, color: LexinemaColors.textSecondary),
             ),
+          ),
+        )
+      else if (_episodesExpanded)
+        // 1.3.0 / 1.3.1 整季展开选集面板：当前集高亮边框留足内边距，不压住标题和时长。
+        Padding(
+          padding: const EdgeInsets.fromLTRB(28, 2, 28, 8),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              const spacing = 12.0;
+              final cols = (constraints.maxWidth / 250).floor().clamp(1, 5);
+              final tileWidth =
+                  (constraints.maxWidth - spacing * (cols - 1)) / cols;
+              return Wrap(
+                spacing: spacing,
+                runSpacing: 12,
+                children: [
+                  for (final ep in eps)
+                    _buildExpandedEpisodeTile(
+                      ep: ep,
+                      width: tileWidth,
+                      isCurrent: primary?.id == ep.id,
+                    ),
+                ],
+              );
+            },
           ),
         )
       else
@@ -979,6 +1090,115 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
           },
         ),
     ];
+  }
+
+  /// 整季选集面板单集卡片（1.3.1：高亮边框包裹外容器并留足内边距，绝不遮挡标题与时长）。
+  Widget _buildExpandedEpisodeTile({
+    required CatalogItem ep,
+    required double width,
+    required bool isCurrent,
+  }) {
+    final runtime = _runtime(ep.runTimeTicks);
+    final progress = _progress(ep);
+    final code = _episodeLabel(ep);
+    final tileRadius = LexinemaColors.controlRadius + 1;
+    return SizedBox(
+      width: width,
+      child: Material(
+        color: isCurrent
+            ? LexinemaColors.accent.withValues(alpha: 0.14)
+            : (LexinemaColors.isClassic
+                ? LexinemaColors.card
+                : LexinemaColors.styledSettingsCard),
+        borderRadius: BorderRadius.circular(tileRadius),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(tileRadius),
+          onTap: () => _play(ep),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            decoration: BoxDecoration(
+              gradient: isCurrent ? null : LexinemaColors.liquidSpecularGradient,
+              borderRadius: BorderRadius.circular(tileRadius),
+              border: Border.all(
+                color: isCurrent
+                    ? LexinemaColors.accent
+                    : LexinemaColors.glassBorder,
+                width: isCurrent ? 1.8 : 1,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    if (code.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: isCurrent
+                              ? LexinemaColors.accent
+                              : LexinemaColors.divider,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                        child: Text(
+                          code,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                            color: isCurrent
+                                ? Colors.white
+                                : LexinemaColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    const Spacer(),
+                    if (runtime.isNotEmpty)
+                      Text(
+                        runtime,
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: LexinemaColors.textSecondary,
+                        ),
+                      ),
+                    if (ep.played) ...[
+                      const SizedBox(width: 5),
+                      Icon(Icons.check_circle_rounded,
+                          size: 14, color: LexinemaColors.accent),
+                    ],
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _episodeTitle(ep),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: LexinemaColors.textPrimary,
+                  ),
+                ),
+                if (progress != null && progress > 0) ...[
+                  const SizedBox(height: 7),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(
+                      value: progress,
+                      minHeight: 3,
+                      backgroundColor: LexinemaColors.divider,
+                      valueColor:
+                          AlwaysStoppedAnimation<Color>(LexinemaColors.accent),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _seasonChips(List<int> seasons) {
@@ -1204,17 +1424,18 @@ class _InfusePersonCardState extends State<_InfusePersonCard> {
         onTap: widget.onTap,
         behavior: HitTestBehavior.opaque,
         child: SizedBox(
-          width: 82,
+          width: 74,
           child: Column(
             children: [
+              // 1.3.0：演职人员头像改为圆角方形，一屏能展示更多演员。
               AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
-                width: 72,
-                height: 72,
-                padding: const EdgeInsets.all(2),
+                width: 68,
+                height: 68,
+                padding: const EdgeInsets.all(1.5),
                 decoration: BoxDecoration(
-                  shape: BoxShape.circle,
+                  borderRadius: BorderRadius.circular(13),
                   border: Border.all(
                     color: _hovered
                         ? LexinemaColors.accent
@@ -1222,21 +1443,19 @@ class _InfusePersonCardState extends State<_InfusePersonCard> {
                     width: _hovered ? 1.8 : 1,
                   ),
                 ),
-                child: ClipOval(
-                  child: AnimatedScale(
-                    scale: _hovered ? 1.05 : 1.0,
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: person.imageUrl == null
-                        ? ColoredBox(
-                            color: LexinemaColors.card,
-                            child: Icon(Icons.person_outline,
-                                size: 28, color: LexinemaColors.textSecondary),
-                          )
-                        : (widget.coverBuilder?.call(context, person.imageUrl!) ??
-                            CachedRemoteImage(
-                                url: person.imageUrl!, fit: BoxFit.cover)),
-                  ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(11),
+                  child: person.imageUrl == null
+                      ? ColoredBox(
+                          color: LexinemaColors.card,
+                          child: Icon(Icons.person_outline,
+                              size: 26, color: LexinemaColors.textSecondary),
+                        )
+                      : (widget.coverBuilder?.call(context, person.imageUrl!) ??
+                          CachedRemoteImage(
+                              url: person.imageUrl!,
+                              maxWidth: 200,
+                              fit: BoxFit.cover)),
                 ),
               ),
               const SizedBox(height: 7),

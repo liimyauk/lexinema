@@ -17,6 +17,7 @@ import 'sources_screen.dart';
 import 'player_screen.dart';
 import 'videos_screen.dart';
 import 'widgets/cached_remote_image.dart';
+import 'widgets/glass_surface.dart';
 import '../l10n/app_strings.dart';
 
 /// 侧栏导航项(对齐原版:首页/视频/收藏/搜索/服务器/文件 + 底部设置)。
@@ -40,6 +41,8 @@ class _AppShellState extends State<AppShell> {
   final GlobalKey<NavigatorState> _contentNavKey = GlobalKey<NavigatorState>();
   NavTarget _nav = NavTarget.home;
   bool _expanded = true;
+  double _sidebarWidth = 220.0;
+  bool _resizingSidebar = false;
   String? _serverSourceId;
   String? _fileSourceId;
   final Set<String> _expandedGroups = {'servers', 'files'};
@@ -69,6 +72,8 @@ class _AppShellState extends State<AppShell> {
       // G9:分组展开态持久化(原版 sidebar-servers-toggle / sidebar-files-toggle)。
       _applyGroupPref(app, 'sidebar-servers-toggle', 'servers');
       _applyGroupPref(app, 'sidebar-files-toggle', 'files');
+      _sidebarWidth = app.settings.sidebarWidth;
+      if (mounted) setState(() {});
       _uiEventListen = () => _onUiEvent(app);
       app.uiEvent.addListener(_uiEventListen!);
       // bootstrap 先于 UI 启动：openFiles 等事件可能在监听挂上前就发出
@@ -111,72 +116,125 @@ class _AppShellState extends State<AppShell> {
     final app = context.watch<AppState>();
     return Scaffold(
       backgroundColor: LexinemaColors.background,
-      body: Row(
-        children: [
-          if (!app.theaterMode) ...[
-            _buildSidebar(app),
-            VerticalDivider(width: 1, color: LexinemaColors.divider),
-          ],
-          Expanded(
-            // 内容区内导航（原版 catalog_navigation/library_detail 形态）：
-            // 详情/人物页在**内容区**内推进,侧栏保持可见;
-            // 切换分区时 pages 收缩,内层已推入的详情页自动出栈。
-            child: Navigator(
-              key: _contentNavKey,
-              pages: [
-                MaterialPage(
-                  child: KeyedSubtree(
-                    key: ValueKey('${_nav.name}:$_serverSourceId:$_fileSourceId:'
-                        '${S.locale.languageCode}:'
-                        '${LexinemaColors.isLight ? 'light' : 'dark'}'),
-                    child: switch (_nav) {
-                      NavTarget.home => _serverSourceId != null
-                          ? ServerHomeScreen(
-                              sourceId: _serverSourceId!,
-                              onCloseBranch: () =>
-                                  setState(() => _serverSourceId = null),
-                            )
-                          : HomeScreen(collapsed: !_expanded),
-                      NavTarget.videos =>
-                        VideosScreen(collapsed: !_expanded),
-                      NavTarget.favorites =>
-                        FavoritesScreen(collapsed: !_expanded),
-                      NavTarget.search => const SearchScreen(),
-                      // 服务器分组头:管理页(分支打开走「首页」,见 openSourceBranch)。
-                      NavTarget.servers => SourcesScreen(
-                          collapsed: !_expanded,
-                          onOpenServerSource: (cfg) => _selectNav(
-                            NavTarget.home,
-                            serverSourceId: cfg.id,
-                          ),
-                        ),
-                      NavTarget.files => _fileSourceId == null
-                          ? SourcesScreen(
-                              scope: SourceScope.files,
-                              collapsed: !_expanded,
-                              onOpenFileSource: (cfg) => _selectNav(
-                                NavTarget.files,
-                                fileSourceId: cfg.id,
-                              ),
-                            )
-                          : BrowseScreen(
-                              initialSourceId: _fileSourceId,
-                              onBack: () => _selectNav(NavTarget.files),
+      body: AmbientStyleBackdrop(
+        baseColor: LexinemaColors.background,
+        child: Row(
+          children: [
+            if (!app.theaterMode) ...[
+              _buildSidebar(app),
+              _buildSidebarResizeHandle(app),
+            ],
+            Expanded(
+              // 内容区内导航（原版 catalog_navigation/library_detail 形态）：
+              // 详情/人物页在**内容区**内推进,侧栏保持可见;
+              // 切换分区时 pages 收缩,内层已推入的详情页自动出栈。
+              child: Navigator(
+                key: _contentNavKey,
+                pages: [
+                  MaterialPage(
+                    key: const ValueKey('app-shell-root'),
+                    child: KeyedSubtree(
+                      key: ValueKey('${_nav.name}:$_serverSourceId:$_fileSourceId:'
+                          '${S.locale.languageCode}:'
+                          '${LexinemaColors.isLight ? 'light' : 'dark'}:'
+                          '${LexinemaColors.interfaceStyle.wire}'),
+                      child: switch (_nav) {
+                        NavTarget.home => _serverSourceId != null
+                            ? ServerHomeScreen(
+                                sourceId: _serverSourceId!,
+                                onCloseBranch: () =>
+                                    setState(() => _serverSourceId = null),
+                              )
+                            : HomeScreen(collapsed: !_expanded),
+                        NavTarget.videos =>
+                          VideosScreen(collapsed: !_expanded),
+                        NavTarget.favorites =>
+                          FavoritesScreen(collapsed: !_expanded),
+                        NavTarget.search => const SearchScreen(),
+                        // 服务器分组头:管理页(分支打开走「首页」,见 openSourceBranch)。
+                        NavTarget.servers => SourcesScreen(
+                            collapsed: !_expanded,
+                            onOpenServerSource: (cfg) => _selectNav(
+                              NavTarget.home,
+                              serverSourceId: cfg.id,
                             ),
-                    },
+                          ),
+                        NavTarget.files => _fileSourceId == null
+                            ? SourcesScreen(
+                                scope: SourceScope.files,
+                                collapsed: !_expanded,
+                                onOpenFileSource: (cfg) => _selectNav(
+                                  NavTarget.files,
+                                  fileSourceId: cfg.id,
+                                ),
+                              )
+                            : BrowseScreen(
+                                initialSourceId: _fileSourceId,
+                                onBack: () => _selectNav(NavTarget.files),
+                              ),
+                      },
+                    ),
                   ),
-                ),
-              ],
-              onDidRemovePage: (page) {},
+                ],
+                onDidRemovePage: (page) {},
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 1.3.0：拖动侧边栏右边缘调整宽度，双击恢复默认宽度（220pt）。
+  Widget _buildSidebarResizeHandle(AppState app) {
+    final isLiquid = LexinemaColors.isLiquidGlass;
+    if (!_expanded) {
+      if (isLiquid) return const SizedBox(width: 8);
+      return VerticalDivider(width: 1, color: LexinemaColors.divider);
+    }
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeColumn,
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (_) => setState(() => _resizingSidebar = true),
+        onHorizontalDragUpdate: (details) {
+          setState(() {
+            _sidebarWidth = (_sidebarWidth + details.delta.dx).clamp(170.0, 340.0);
+          });
+        },
+        onHorizontalDragEnd: (_) {
+          setState(() => _resizingSidebar = false);
+          app.saveSetting((s) => s.setSidebarWidth(_sidebarWidth));
+        },
+        onDoubleTap: () {
+          setState(() => _sidebarWidth = 220.0);
+          app.saveSetting((s) => s.setSidebarWidth(220.0));
+        },
+        child: SizedBox(
+          width: isLiquid ? 10 : 5,
+          child: Center(
+            child: Container(
+              width: _resizingSidebar ? 2 : 1,
+              height: isLiquid ? (_resizingSidebar ? 120 : 40) : double.infinity,
+              decoration: BoxDecoration(
+                borderRadius: isLiquid ? BorderRadius.circular(2) : null,
+                color: _resizingSidebar
+                    ? LexinemaColors.accent
+                    : (isLiquid
+                        ? Colors.transparent
+                        : LexinemaColors.divider),
+              ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
 
   Widget _buildSidebar(AppState app) {
-    final width = _expanded ? 220.0 : 82.0;
+    final width = _expanded ? _sidebarWidth : 82.0;
+    final isLiquid = LexinemaColors.isLiquidGlass;
+    final isClassic = LexinemaColors.isClassic;
     final serverSources = app.sourceConfigs
         .where((s) => isServerSourceKind(s.kind))
         .where((s) => _sidebarVisible(app, s, isServer: true))
@@ -186,154 +244,187 @@ class _AppShellState extends State<AppShell> {
         .where((s) => _sidebarVisible(app, s, isServer: false))
         .toList();
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeOutCubic,
-      width: width,
-      color: LexinemaColors.sidebar,
-      child: Column(
-        children: [
-          // 展开：44pt 顶栏，折叠按钮在右上角（原版同款方框+「<」图标）。
-          // 收起：顶栏 88pt，按钮变成**居中汉堡图标**（原版收起态实测：
-          // 汉堡 17×10pt、中心 (41,68)，首项从 y=90 起）。
-          if (_expanded)
-            SizedBox(
-              height: 44,
-              child: Row(
-                children: [
-                  const Spacer(),
-                  InkWell(
-                    onTap: () => setState(() => _expanded = false),
-                    borderRadius: BorderRadius.circular(8),
-                    child: Padding(
-                      padding: const EdgeInsets.all(8),
-                      child: _sidebarToggleIcon(),
-                    ),
+    final sidebarColumn = Column(
+      children: [
+        // 展开：44pt 顶栏，折叠按钮在右上角（原版同款方框+「<」图标）。
+        // 收起：顶栏 88pt，按钮变成**居中汉堡图标**（原版收起态实测：
+        // 汉堡 17×10pt、中心 (41,68)，首项从 y=90 起）。
+        if (_expanded)
+          SizedBox(
+            height: isLiquid ? 36 : 44,
+            child: Row(
+              children: [
+                const Spacer(),
+                InkWell(
+                  onTap: () => setState(() => _expanded = false),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.controlRadius),
+                  child: Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: _sidebarToggleIcon(),
                   ),
-                  const SizedBox(width: 10),
-                ],
-              ),
-            )
-          else
-            SizedBox(
-              height: 88,
-              child: Align(
-                alignment: Alignment.bottomCenter,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 7),
-                  child: InkWell(
-                    onTap: () => setState(() => _expanded = true),
-                    borderRadius: BorderRadius.circular(8),
-                    child: const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: _SidebarHamburgerIcon(),
-                    ),
+                ),
+                const SizedBox(width: 10),
+              ],
+            ),
+          )
+        else
+          SizedBox(
+            height: isLiquid ? 52 : 88,
+            child: Align(
+              alignment: Alignment.bottomCenter,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 7),
+                child: InkWell(
+                  onTap: () => setState(() => _expanded = true),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.controlRadius),
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: _SidebarHamburgerIcon(),
                   ),
                 ),
               ),
             ),
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                children: [
-                  _navItem(
-                    icon: IconsaxPlusLinear.home_2,
-                    iconSelected: IconsaxPlusBold.home_2,
-                    label: S.home,
-                    target: NavTarget.home,
-                  ),
-                  _navItem(
-                    icon: IconsaxPlusLinear.play,
-                    iconSelected: IconsaxPlusBold.play, // 原版选中态为实心播放
-                    label: S.videos,
-                    target: NavTarget.videos,
-                  ),
-                  _navItem(
-                    icon: IconsaxPlusLinear.heart,
-                    iconSelected: IconsaxPlusBold.heart,
-                    label: S.favorites,
-                    target: NavTarget.favorites,
-                  ),
-                  _navItem(
-                    icon: IconsaxPlusLinear.search_normal,
-                    iconSelected: IconsaxPlusBold.search_normal,
-                    label: S.search,
-                    target: NavTarget.search,
-                  ),
-                  _groupItem(
-                    icon: IconsaxPlusLinear.driver, // 原版为双横条机架形
-                    label: S.servers,
-                    groupKey: 'servers',
-                    onOpen: () => _selectNav(NavTarget.servers),
-                    // G9:分组头长按/右键管理每源显隐。
-                    onVisibilityMenu: (pos) =>
-                        _showVisibilityMenu(context, pos, app, serverSources,
+          ),
+        Expanded(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                _navItem(
+                  icon: IconsaxPlusLinear.home_2,
+                  iconSelected: IconsaxPlusBold.home_2,
+                  label: S.home,
+                  target: NavTarget.home,
+                ),
+                _navItem(
+                  icon: IconsaxPlusLinear.play,
+                  iconSelected: IconsaxPlusBold.play, // 原版选中态为实心播放
+                  label: S.videos,
+                  target: NavTarget.videos,
+                ),
+                _navItem(
+                  icon: IconsaxPlusLinear.heart,
+                  iconSelected: IconsaxPlusBold.heart,
+                  label: S.favorites,
+                  target: NavTarget.favorites,
+                ),
+                _navItem(
+                  icon: IconsaxPlusLinear.search_normal,
+                  iconSelected: IconsaxPlusBold.search_normal,
+                  label: S.search,
+                  target: NavTarget.search,
+                ),
+                _groupItem(
+                  icon: IconsaxPlusLinear.driver, // 原版为双横条机架形
+                  label: S.servers,
+                  groupKey: 'servers',
+                  onOpen: () => _selectNav(NavTarget.servers),
+                  // G9:分组头长按/右键管理每源显隐。
+                  onVisibilityMenu: (pos) =>
+                      _showVisibilityMenu(context, pos, app, serverSources,
+                          isServer: true),
+                  children: [
+                    ...serverSources.map((s) => _subItem(
+                        s.name,
+                        () => _selectNav(
+                              NavTarget.home,
+                              serverSourceId: s.id,
+                            ),
+                        selected:
+                            _nav == NavTarget.home && _serverSourceId == s.id,
+                        leadingIcon: _serverBrandIcon(s.kind),
+                        onHide: () => _setSidebarVisible(app, s, false,
                             isServer: true),
-                    children: [
-                      ...serverSources.map((s) => _subItem(
+                        onManage: () => _selectNav(NavTarget.servers),
+                        onRefresh: () => app.catalogService.invalidate(s.id),
+                        onDelete: () async {
+                          if (_serverSourceId == s.id) {
+                            _selectNav(NavTarget.home);
+                          }
+                          await app.removeSource(s.id);
+                        })),
+                    // 固定入口:管理/删除服务器(否则无删除路径)
+                    _subItem(
+                        S.manageServers,
+                        () => _selectNav(NavTarget.servers),
+                        selected: _nav == NavTarget.servers),
+                  ],
+                ),
+                _groupItem(
+                  icon: IconsaxPlusLinear.folder_2,
+                  label: S.files,
+                  groupKey: 'files',
+                  onOpen: () => _selectNav(NavTarget.files),
+                  onVisibilityMenu: (pos) =>
+                      _showVisibilityMenu(context, pos, app, fileSources,
+                          isServer: false),
+                  children: fileSources
+                      .map((s) => _subItem(
                           s.name,
                           () => _selectNav(
-                                NavTarget.home,
-                                serverSourceId: s.id,
+                                NavTarget.files,
+                                fileSourceId: s.id,
                               ),
-                          selected:
-                              _nav == NavTarget.home && _serverSourceId == s.id,
+                          selected: _nav == NavTarget.files &&
+                              _fileSourceId == s.id,
                           onHide: () => _setSidebarVisible(app, s, false,
-                              isServer: true),
-                          onManage: () => _selectNav(NavTarget.servers),
-                          onRefresh: () => app.catalogService.invalidate(s.id),
+                              isServer: false),
+                          onManage: () => _selectNav(NavTarget.files),
                           onDelete: () async {
-                            if (_serverSourceId == s.id) {
-                              _selectNav(NavTarget.home);
+                            if (_fileSourceId == s.id) {
+                              _selectNav(NavTarget.files);
                             }
                             await app.removeSource(s.id);
-                          })),
-                      // 固定入口:管理/删除服务器(否则无删除路径)
-                      _subItem(
-                          S.manageServers,
-                          () => _selectNav(NavTarget.servers),
-                          selected: _nav == NavTarget.servers),
-                    ],
-                  ),
-                  _groupItem(
-                    icon: IconsaxPlusLinear.folder_2,
-                    label: S.files,
-                    groupKey: 'files',
-                    onOpen: () => _selectNav(NavTarget.files),
-                    onVisibilityMenu: (pos) =>
-                        _showVisibilityMenu(context, pos, app, fileSources,
-                            isServer: false),
-                    children: fileSources
-                        .map((s) => _subItem(
-                            s.name,
-                            () => _selectNav(
-                                  NavTarget.files,
-                                  fileSourceId: s.id,
-                                ),
-                            selected: _nav == NavTarget.files &&
-                                _fileSourceId == s.id,
-                            onHide: () => _setSidebarVisible(app, s, false,
-                                isServer: false),
-                            onManage: () => _selectNav(NavTarget.files),
-                            onDelete: () async {
-                              if (_fileSourceId == s.id) {
-                                _selectNav(NavTarget.files);
-                              }
-                              await app.removeSource(s.id);
-                            }))
-                        .toList(),
-                  ),
-                ],
-              ),
+                          }))
+                      .toList(),
+                ),
+              ],
             ),
           ),
-          // 底部固定:设置(独立窗口,对应原版菜单 ⌘, 的 900×820 设置窗口)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _settingsButton(app),
-          ),
-        ],
-      ),
+        ),
+        // 底部固定:设置(独立窗口,对应原版菜单 ⌘, 的 900×820 设置窗口)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _settingsButton(app),
+        ),
+      ],
+    );
+
+    final Widget panel;
+    if (isClassic) {
+      panel = ColoredBox(
+        color: LexinemaColors.sidebar,
+        child: sidebarColumn,
+      );
+    } else if (isLiquid) {
+      // 液态玻璃：macOS 26 悬浮圆角玻璃侧栏岛（top=34 让开红黄绿交通灯，不压边框）
+      panel = Padding(
+        padding: const EdgeInsets.fromLTRB(10, 34, 0, 10),
+        child: GlassSurface(
+          borderRadius: BorderRadius.circular(LexinemaColors.panelRadius),
+          color: LexinemaColors.styledSidebarSurface,
+          child: sidebarColumn,
+        ),
+      );
+    } else {
+      // 毛玻璃：贴边柔雾磨砂侧栏
+      panel = GlassSurface(
+        borderRadius: BorderRadius.zero,
+        color: LexinemaColors.styledSidebarSurface,
+        showShadow: false,
+        border: false,
+        child: sidebarColumn,
+      );
+    }
+
+    return AnimatedContainer(
+      duration: _resizingSidebar
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      width: isLiquid ? width + 10 : width,
+      child: panel,
     );
   }
 
@@ -437,15 +528,20 @@ class _AppShellState extends State<AppShell> {
     final selected = target == NavTarget.home
         ? _nav == NavTarget.home && _serverSourceId == null
         : _nav == target;
-    final content = Container(
+    final radius = LexinemaColors.controlRadius;
+    final content = AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
       height: 36,
       // 原版收起态选中块实测 62×36（侧栏 82 - 左右各 10），图标居中。
       margin: EdgeInsets.symmetric(horizontal: _expanded ? 8 : 10, vertical: 2),
       padding: EdgeInsets.symmetric(horizontal: _expanded ? 12 : 0),
       alignment: _expanded ? null : Alignment.center,
       decoration: BoxDecoration(
-        color: selected ? LexinemaColors.selected : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
+        color: selected
+            ? LexinemaColors.styledSidebarSelected
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(radius),
       ),
       child: Row(
         mainAxisAlignment:
@@ -591,41 +687,105 @@ class _AppShellState extends State<AppShell> {
         );
   }
 
+  /// 1.3.1：Emby / Jellyfin / Plex 侧栏彩色品牌图标。
+  Widget _serverBrandIcon(SourceKind kind) {
+    switch (kind) {
+      case SourceKind.emby:
+        return Transform.rotate(
+          angle: 0.785398, // 45°
+          child: Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              color: const Color(0xFF52B54B),
+              borderRadius: BorderRadius.circular(3),
+            ),
+            child: Transform.rotate(
+              angle: -0.785398,
+              child: const Icon(
+                Icons.play_arrow_rounded,
+                size: 11,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        );
+      case SourceKind.jellyfin:
+        return Container(
+          width: 16,
+          height: 16,
+          decoration: BoxDecoration(
+            gradient: const LinearGradient(
+              colors: [Color(0xFFAA5CC3), Color(0xFF00A4DC)],
+            ),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: const Icon(
+            Icons.play_arrow_rounded,
+            size: 12,
+            color: Colors.white,
+          ),
+        );
+      case SourceKind.plex:
+        return Container(
+          width: 16,
+          height: 16,
+          decoration: BoxDecoration(
+            color: const Color(0xFFE5A00D),
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: const Icon(
+            Icons.chevron_right_rounded,
+            size: 14,
+            color: Colors.black,
+          ),
+        );
+      default:
+        return Icon(Icons.dns_rounded,
+            size: 15, color: LexinemaColors.sidebarText);
+    }
+  }
+
   Widget _subItem(
     String label,
     VoidCallback onTap, {
     bool selected = false,
+    Widget? leadingIcon,
     VoidCallback? onHide,
     VoidCallback? onManage,
     VoidCallback? onRefresh,
     Future<void> Function()? onDelete,
   }) {
+    final radius = LexinemaColors.controlRadius;
     final item = InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(radius),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOutCubic,
-        height: 34,
-        margin: const EdgeInsets.fromLTRB(34, 2, 8, 2),
+        height: 36,
+        margin: EdgeInsets.fromLTRB(leadingIcon != null ? 16 : 34, 2, 8, 2),
         padding: const EdgeInsets.symmetric(horizontal: 10),
         alignment: Alignment.centerLeft,
         decoration: BoxDecoration(
-          color: selected ? LexinemaColors.selected : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
+          color: selected
+              ? LexinemaColors.styledSidebarSelected
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(radius),
         ),
         child: Row(
           children: [
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: selected
-                    ? LexinemaColors.accent
-                    : LexinemaColors.sidebarText.withValues(alpha: 0.35),
-              ),
-            ),
+            leadingIcon ??
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: selected
+                        ? LexinemaColors.accent
+                        : LexinemaColors.sidebarText.withValues(alpha: 0.35),
+                  ),
+                ),
             const SizedBox(width: 9),
             Expanded(
               child: Text(
@@ -829,14 +989,16 @@ class _PosterCardState extends State<PosterCard> {
                 duration: const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(LexinemaColors.cardRadius),
                   border: Border.all(
                     color: _hovered
                         ? LexinemaColors.accent.withValues(alpha: 0.55)
-                        : LexinemaColors.divider,
+                        : (LexinemaColors.isLiquidGlass
+                            ? LexinemaColors.glassBorder
+                            : LexinemaColors.divider),
                     width: _hovered ? 1.5 : 1,
                   ),
-                  boxShadow: _hovered
+                  boxShadow: _hovered && !LexinemaColors.isClassic
                       ? [
                           BoxShadow(
                             color: Colors.black.withValues(

@@ -1,5 +1,6 @@
 import Cocoa
 import FlutterMacOS
+import MediaPlayer
 import NaturalLanguage
 import multiview_desktop
 
@@ -35,6 +36,7 @@ class MainFlutterWindow: NSWindow {
   private var openFilesChannel: FlutterMethodChannel?
   private var textEncodingChannel: FlutterMethodChannel?
   private var languageDetectorChannel: FlutterMethodChannel?
+  private var nowPlayingChannel: FlutterMethodChannel?
   private var placementObservers: [NSObjectProtocol] = []
   /// 引擎就绪前收到的 openFiles 事件（冷启动双击文件）。
   private static var pendingOpenFiles: [String] = []
@@ -68,6 +70,8 @@ class MainFlutterWindow: NSWindow {
     self.titleVisibility = .hidden
     self.styleMask.insert(.fullSizeContentView)
     self.isMovableByWindowBackground = false
+    // 1.3.0：主窗口不在前台时也接收鼠标悬停移动事件，悬停态照常生效。
+    self.acceptsMouseMovedEvents = true
     // P15 vibrancy 尝试已回退（P16）：themeFrame 垫层与 multiview 的事件路由
     // 冲突（用户实测：vibrancy 构建全部点击失效，回退后恢复）——静态色板
     // 维持 P9 结论。完整坑位记录见 analysis/实施进度.md §0.6。
@@ -150,6 +154,91 @@ class MainFlutterWindow: NSWindow {
       MainFlutterWindow.handleLanguageDetection(call, result)
     }
     languageDetectorChannel = languageDetector
+
+    // 1.3.0：macOS 媒体键与控制中心 Now Playing 集成。
+    let nowPlaying =
+        FlutterMethodChannel(name: "lexinema/now_playing", binaryMessenger: messenger)
+    nowPlaying.setMethodCallHandler { [weak self] call, result in
+      self?.handleNowPlaying(call, result)
+    }
+    nowPlayingChannel = nowPlaying
+    installRemoteMediaCommands()
+  }
+
+  // MARK: - macOS 媒体键与控制中心 Now Playing（lexinema/now_playing）
+
+  private func installRemoteMediaCommands() {
+    let center = MPRemoteCommandCenter.shared()
+    center.playCommand.isEnabled = true
+    center.playCommand.addTarget { [weak self] _ in
+      self?.nowPlayingChannel?.invokeMethod("play", arguments: nil)
+      return .success
+    }
+    center.pauseCommand.isEnabled = true
+    center.pauseCommand.addTarget { [weak self] _ in
+      self?.nowPlayingChannel?.invokeMethod("pause", arguments: nil)
+      return .success
+    }
+    center.togglePlayPauseCommand.isEnabled = true
+    center.togglePlayPauseCommand.addTarget { [weak self] _ in
+      self?.nowPlayingChannel?.invokeMethod("togglePlayPause", arguments: nil)
+      return .success
+    }
+    center.nextTrackCommand.isEnabled = true
+    center.nextTrackCommand.addTarget { [weak self] _ in
+      self?.nowPlayingChannel?.invokeMethod("next", arguments: nil)
+      return .success
+    }
+    center.previousTrackCommand.isEnabled = true
+    center.previousTrackCommand.addTarget { [weak self] _ in
+      self?.nowPlayingChannel?.invokeMethod("previous", arguments: nil)
+      return .success
+    }
+    center.changePlaybackPositionCommand.isEnabled = true
+    center.changePlaybackPositionCommand.addTarget { [weak self] event in
+      guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
+        return .commandFailed
+      }
+      self?.nowPlayingChannel?.invokeMethod("seek", arguments: posEvent.positionTime)
+      return .success
+    }
+  }
+
+  private func handleNowPlaying(_ call: FlutterMethodCall, _ result: @escaping FlutterResult) {
+    let infoCenter = MPNowPlayingInfoCenter.default()
+    switch call.method {
+    case "update":
+      guard let args = call.arguments as? [String: Any] else {
+        result(nil)
+        return
+      }
+      let title = args["title"] as? String ?? "Lexinema"
+      let subtitle = args["subtitle"] as? String ?? ""
+      let durationSec = args["durationSec"] as? Double ?? 0
+      let positionSec = args["positionSec"] as? Double ?? 0
+      let rate = args["rate"] as? Double ?? 1.0
+      let playing = args["playing"] as? Bool ?? false
+      var info: [String: Any] = [
+        MPMediaItemPropertyTitle: title,
+        MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, positionSec),
+        MPNowPlayingInfoPropertyPlaybackRate: playing ? rate : 0.0,
+      ]
+      if !subtitle.isEmpty {
+        info[MPMediaItemPropertyArtist] = subtitle
+      }
+      if durationSec > 0 {
+        info[MPMediaItemPropertyPlaybackDuration] = durationSec
+      }
+      infoCenter.nowPlayingInfo = info
+      infoCenter.playbackState = playing ? .playing : .paused
+      result(nil)
+    case "clear":
+      infoCenter.nowPlayingInfo = nil
+      infoCenter.playbackState = .stopped
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
   }
 
   // MARK: - 语言检测（lexinema/language_detector）

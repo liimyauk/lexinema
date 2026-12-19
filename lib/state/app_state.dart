@@ -1982,9 +1982,19 @@ class AppState extends ChangeNotifier {
   }
 
   /// 会话写回源配置（`extra`）并落 defaults `source.session.<id>` 键。
+  /// 若会话字段与已落盘内容完全一致则跳过写盘与 `notifyListeners()`，避免
+  /// 每次进入媒体库/详情页触发无意义的全局路由树重建。
   Future<void> _persistSession(JellyfinEmbySource src) async {
     final extra = src.sessionExtra();
     if (extra.isEmpty) return;
+    var changed = false;
+    for (final entry in extra.entries) {
+      if (src.config.extra[entry.key] != entry.value) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
     src.config.extra = {...src.config.extra, ...extra};
     await _writeSourceKeys(src.config);
     notifyListeners();

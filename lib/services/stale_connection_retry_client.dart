@@ -42,15 +42,16 @@ class StaleConnectionRetryClient extends http.BaseClient {
 
     for (var attempt = 1;; attempt++) {
       final attemptRequest = attempt == 1 ? request : _clone(request, body);
+      final currentClient = _client;
       try {
-        return await _client.send(attemptRequest);
+        return await currentClient.send(attemptRequest);
       } catch (error) {
         final canRetry = body != null &&
             attempt < maxAttempts &&
             isStaleConnectionError(error);
         if (!canRetry) rethrow;
         retryCount++;
-        await _reset();
+        await _reset(currentClient);
         if (retryDelay > Duration.zero) await Future<void>.delayed(retryDelay);
       }
     }
@@ -58,11 +59,11 @@ class StaleConnectionRetryClient extends http.BaseClient {
 
   http.Client get _client => _inner ??= _clientFactory();
 
-  Future<void> _reset() async {
-    final old = _inner;
+  Future<void> _reset(http.Client failed) async {
+    if (!identical(_inner, failed)) return;
     _inner = null;
     try {
-      old?.close();
+      failed.close();
     } catch (_) {
       // 关闭脏连接本身失败无所谓。
     }

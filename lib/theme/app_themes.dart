@@ -30,6 +30,37 @@ ThemeData buildLexinemaTheme(Brightness brightness, Color accent) {
       elevation: 0,
     ),
     dividerColor: palette.divider,
+    dialogTheme: DialogThemeData(
+      backgroundColor: LexinemaColors.isClassic
+          ? palette.settingsCard
+          : Color.alphaBlend(
+              LexinemaColors.glassSurface,
+              palette.settingsCard,
+            ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(LexinemaColors.panelRadius),
+        side: BorderSide(
+          color: LexinemaColors.glassBorder,
+          width: LexinemaColors.isClassic ? 1.0 : 0.6,
+        ),
+      ),
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: LexinemaColors.isClassic
+          ? palette.settingsCard
+          : Color.alphaBlend(
+              LexinemaColors.glassSurface,
+              palette.settingsCard,
+            ),
+      elevation: LexinemaColors.isClassic ? 2 : 10,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(LexinemaColors.controlRadius + 2),
+        side: BorderSide(
+          color: LexinemaColors.glassBorder,
+          width: LexinemaColors.isClassic ? 1.0 : 0.6,
+        ),
+      ),
+    ),
   );
 }
 

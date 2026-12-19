@@ -105,7 +105,11 @@ class _LexinemaAppState extends State<LexinemaApp>
     final accent = app.accentColor.color;
     // 配色先于主题/页面构建：buildLexinemaTheme 与所有 `LexinemaColors.*` 都读它。
     final brightness = resolvedBrightness(app.settings.uiThemeMode);
-    LexinemaColors.configure(brightness: brightness, accent: accent);
+    LexinemaColors.configure(
+      brightness: brightness,
+      accent: accent,
+      interfaceStyle: app.settings.interfaceStyle,
+    );
     // 语言：`settings.language`（跟随系统 / English / 简体中文）→ ARB locale。
     // S.useLocale 在这里同步，保证本帧内所有 `S.xxx` 已切到新语言。
     final locale = applyAppLocale(app.settings.uiLanguage);

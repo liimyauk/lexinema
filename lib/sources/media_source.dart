@@ -268,6 +268,11 @@ class CatalogItem {
     required this.streamRef, // 播放引用(本地路径或 URL)
     this.posterUrl,
     this.stillUrl,
+    this.backdropUrl,
+    this.logoUrl,
+    this.communityRating,
+    this.officialRating,
+    this.genres = const [],
     this.year,
     this.headers = const {},
     this.played = false,
@@ -289,6 +294,15 @@ class CatalogItem {
 
   /// 单集横版剧照地址（优先展示每集各自截图；缺省或加载失败时回退至剧集背景/海报）。
   final String? stillUrl;
+
+  /// 16:9 背景大图（用于服务器首页轮播 Hero 与环境色扩散）。
+  final String? backdropUrl;
+
+  /// 透明片名 Logo 图（`Images/Logo`，用于 Vidzer 1.3.0+ 沉浸式 Hero）。
+  final String? logoUrl;
+  final double? communityRating;
+  final String? officialRating;
+  final List<String> genres;
   final int? year;
   final Map<String, String> headers;
 

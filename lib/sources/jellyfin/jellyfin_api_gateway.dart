@@ -460,7 +460,7 @@ class JellyfinApiGateway {
       uri(path, {
         'UserId': _requireUserId(),
         'Limit': '$limit',
-        'Fields': 'ProductionYear,Path,MediaSources',
+        'Fields': 'ProductionYear,Path,MediaSources,Overview,Genres,OfficialRating',
         if (session != null) 'api_key': session!.accessToken,
       }),
       headers: authHeaders,
@@ -487,7 +487,7 @@ class JellyfinApiGateway {
       uri(path, {
         if (parentId != null && parentId.isNotEmpty) 'ParentId': parentId,
         'Limit': '$limit',
-        'Fields': 'ProductionYear,Path,MediaSources',
+        'Fields': 'ProductionYear,Path,MediaSources,Overview,Genres,OfficialRating',
         if (session != null) 'api_key': session!.accessToken,
       }),
       headers: authHeaders,
@@ -509,7 +509,7 @@ class JellyfinApiGateway {
       uri(path, {
         'MediaTypes': 'Video',
         'Limit': '$limit',
-        'Fields': 'ProductionYear,Path,MediaSources',
+        'Fields': 'ProductionYear,Path,MediaSources,Overview,Genres,OfficialRating',
         if (session != null) 'api_key': session!.accessToken,
       }),
       headers: authHeaders,
@@ -545,7 +545,7 @@ class JellyfinApiGateway {
         'UserId': _requireUserId(),
         'Limit': '$limit',
         if (enableResumable != null) 'EnableResumable': '$enableResumable',
-        'Fields': 'ProductionYear,Path,MediaSources',
+        'Fields': 'ProductionYear,Path,MediaSources,Overview,Genres,OfficialRating',
         if (session != null) 'api_key': session!.accessToken,
       }),
       headers: authHeaders,
@@ -611,7 +611,7 @@ class JellyfinApiGateway {
         'Recursive': 'true',
         'IncludeItemTypes': 'Movie,Series,Episode,Video',
         'Limit': '$limit',
-        'Fields': 'ProductionYear,Path,MediaSources',
+        'Fields': 'ProductionYear,Path,MediaSources,Overview,Genres,OfficialRating',
         if (session != null) 'api_key': session!.accessToken,
       }),
       headers: authHeaders,
@@ -820,6 +820,12 @@ class JellyfinApiGateway {
     return '$base/Items/$itemId/Images/Backdrop?tag=$tag$size';
   }
 
+  String? logoUrl(String itemId, String tag, {int? maxWidth}) {
+    if (tag.isEmpty) return null;
+    final size = (maxWidth != null && maxWidth > 0) ? '&maxWidth=$maxWidth' : '';
+    return '$base/Items/$itemId/Images/Logo?tag=$tag$size';
+  }
+
   // ---------- 内部 ----------
 
   String _requireUserId() {
@@ -888,6 +894,29 @@ class JellyfinApiGateway {
     final posterItemId =
         episodeLike && seriesId != null && seriesTag != null ? seriesId : id;
     final posterTag = episodeLike ? (seriesTag ?? ownTag) : ownTag;
+    final ownBackdrops = _stringList(e['BackdropImageTags']);
+    final parentBackdrops = _stringList(e['ParentBackdropImageTags']);
+    final parentBackdropId = _string(e['ParentBackdropItemId']);
+    final backdropItemId = ownBackdrops.isNotEmpty
+        ? id
+        : (parentBackdrops.isNotEmpty && parentBackdropId != null
+            ? parentBackdropId
+            : null);
+    final backdropTag = ownBackdrops.isNotEmpty
+        ? ownBackdrops.first
+        : (parentBackdrops.isNotEmpty ? parentBackdrops.first : null);
+    final ownLogoTag = _string(imageTags['Logo']);
+    final parentLogoTag = _string(e['ParentLogoImageTag']);
+    final parentLogoId = _string(e['ParentLogoItemId']);
+    final logoItemId = ownLogoTag != null
+        ? id
+        : (parentLogoTag != null && (parentLogoId ?? seriesId) != null
+            ? (parentLogoId ?? seriesId)
+            : null);
+    final logoTag = ownLogoTag ?? parentLogoTag;
+    final communityRating = e['CommunityRating'] is num
+        ? (e['CommunityRating'] as num).toDouble()
+        : null;
     return CatalogItemData(
       id: id,
       name: _string(e['Name']) ?? '',
@@ -905,6 +934,11 @@ class JellyfinApiGateway {
       posterItemId: posterItemId,
       posterTag: posterTag,
       episodeImageTag: type == 'Episode' ? ownTag : null,
+      backdropItemId: backdropItemId,
+      backdropTag: backdropTag,
+      logoItemId: logoItemId,
+      logoTag: logoTag,
+      communityRating: communityRating,
       played: userData['Played'] == true,
       favorite: userData['IsFavorite'] == true,
       positionTicks:
@@ -1047,6 +1081,11 @@ class CatalogItemData {
     this.posterItemId,
     this.posterTag,
     this.episodeImageTag,
+    this.backdropItemId,
+    this.backdropTag,
+    this.logoItemId,
+    this.logoTag,
+    this.communityRating,
     this.played = false,
     this.favorite = false,
     this.positionTicks,
@@ -1075,6 +1114,11 @@ class CatalogItemData {
 
   /// 单集自身剧照 tag（`Episode` 条目的 `ImageTags.Primary`），用于横版剧集卡片。
   final String? episodeImageTag;
+  final String? backdropItemId;
+  final String? backdropTag;
+  final String? logoItemId;
+  final String? logoTag;
+  final double? communityRating;
   final bool played;
   final bool favorite;
   final int? positionTicks;

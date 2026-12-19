@@ -1,8 +1,7 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import '../../../theme/lexinema_colors.dart';
+import '../glass_surface.dart';
 
 /// 播放器控制栏的**锚定浮层**（原版 1.1.1 形态）。
 ///
@@ -71,6 +70,9 @@ class PlayerPopover extends StatelessWidget {
         ? (media.size.height - top! - 12).clamp(120.0, double.infinity)
         : null;
 
+    final panelRadius = LexinemaColors.isLiquidGlass
+        ? 16.0
+        : (LexinemaColors.isFrostedGlass ? 12.0 : radius);
     return Stack(
       children: [
         // 面板下是透明手势层：点击面板外关闭（原版实测语义）。
@@ -87,39 +89,18 @@ class PlayerPopover extends StatelessWidget {
           width: width,
           child: Material(
             color: Colors.transparent,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(radius),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x66000000),
-                    blurRadius: 20,
-                    offset: Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(radius),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: background.withValues(alpha: 0.82),
-                      borderRadius: BorderRadius.circular(radius),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.12),
-                      ),
+            child: GlassSurface(
+              darkOverlay: true,
+              borderRadius: BorderRadius.circular(panelRadius),
+              color: LexinemaColors.isClassic
+                  ? background
+                  : LexinemaColors.playerOverlaySurface,
+              child: maxHeight == null
+                  ? child
+                  : ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: maxHeight),
+                      child: SingleChildScrollView(child: child),
                     ),
-                    child: maxHeight == null
-                        ? child
-                        : ConstrainedBox(
-                            constraints:
-                                BoxConstraints(maxHeight: maxHeight),
-                            child: SingleChildScrollView(child: child),
-                          ),
-                  ),
-                ),
-              ),
             ),
           ),
         ),

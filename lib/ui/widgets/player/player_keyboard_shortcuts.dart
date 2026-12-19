@@ -35,6 +35,8 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
     this.onSpeedDown,
     this.onSpeedUp,
     this.onSpeedReset,
+    this.onToggleAlwaysOnTop,
+    this.onVideoVersions,
   });
 
   final Widget child;
@@ -63,6 +65,8 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
   final VoidCallback? onSpeedDown;
   final VoidCallback? onSpeedUp;
   final VoidCallback? onSpeedReset;
+  final VoidCallback? onToggleAlwaysOnTop;
+  final VoidCallback? onVideoVersions;
 
   /// 按键 → 回调映射（测试也用它核对按键集）。
   Map<ShortcutActivator, VoidCallback> bindings() =>
@@ -94,8 +98,16 @@ class PlayerKeyboardShortcuts extends StatelessWidget {
         },
         if (onRepeatSentence != null)
           const SingleActivator(LogicalKeyboardKey.keyR): onRepeatSentence!,
-        if (onToggleTranslation != null)
+        if (onToggleAlwaysOnTop != null) ...{
+          const SingleActivator(LogicalKeyboardKey.keyT): onToggleAlwaysOnTop!,
+          if (onToggleTranslation != null)
+            const SingleActivator(LogicalKeyboardKey.keyT, shift: true):
+                onToggleTranslation!,
+        } else if (onToggleTranslation != null)
           const SingleActivator(LogicalKeyboardKey.keyT): onToggleTranslation!,
+        if (onVideoVersions != null)
+          const SingleActivator(LogicalKeyboardKey.keyV, shift: true):
+              onVideoVersions!,
         if (onSpeedDown != null)
           const SingleActivator(LogicalKeyboardKey.bracketLeft): onSpeedDown!,
         if (onSpeedUp != null)

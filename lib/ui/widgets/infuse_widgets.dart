@@ -7,12 +7,17 @@ import '../../l10n/app_strings.dart';
 import '../../theme/lexinema_colors.dart';
 import 'cached_remote_image.dart';
 
-/// Infuse 风格顶部 Hero 轮播单页数据。
+/// Infuse / Vidzer 1.3 风格顶部 Hero 轮播单页数据。
 class InfuseHeroSlide {
   const InfuseHeroSlide({
     required this.title,
     required this.onPlay,
     this.imageUrl,
+    this.fallbackImageUrl,
+    this.logoUrl,
+    this.rating,
+    this.genres = const [],
+    this.officialRating,
     this.subtitle,
     this.overview,
     this.badges = const [],
@@ -24,6 +29,11 @@ class InfuseHeroSlide {
 
   final String title;
   final String? imageUrl;
+  final String? fallbackImageUrl;
+  final String? logoUrl;
+  final double? rating;
+  final List<String> genres;
+  final String? officialRating;
   final String? subtitle;
   final String? overview;
   final List<String> badges;
@@ -36,11 +46,11 @@ class InfuseHeroSlide {
   final double? progress;
 }
 
-/// Infuse for macOS 风格的顶部沉浸式 Hero 剧照轮播 Banner。
+/// Infuse / Vidzer 1.3 风格的顶部沉浸式 Hero 剧照轮播 Banner。
 ///
-/// * 支持多张精选轮播（悬停时暂停自动轮播，左右悬浮玻璃态切页箭头 + 底部胶囊指示器）；
-/// * 底部多段平滑渐变无缝融入 [LexinemaColors.background]；
-/// * 同时兼容亮/暗双主题，保持片名与按钮高对比可读。
+/// * 支持多张精选轮播（悬停或应用退到后台时自动暂停轮播，降低 GPU 占用）；
+/// * `fullBleed: true` 时无外边距全出血铺满顶部，底部柔和融入背景（对齐 Vidzer 1.3.1）；
+/// * 支持右键菜单回调（`onSecondaryTapUp` → 关闭轮播图）与切换回调（`onSlideChanged`）。
 class InfuseHeroBanner extends StatefulWidget {
   const InfuseHeroBanner({
     super.key,
@@ -48,6 +58,9 @@ class InfuseHeroBanner extends StatefulWidget {
     this.height = 340,
     this.autoPlayInterval = const Duration(seconds: 7),
     this.imageBuilder,
+    this.fullBleed = false,
+    this.onSecondaryTapUp,
+    this.onSlideChanged,
   });
 
   final List<InfuseHeroSlide> slides;
@@ -57,21 +70,39 @@ class InfuseHeroBanner extends StatefulWidget {
   /// 测试注入；缺省用 [CachedRemoteImage]。
   final Widget Function(BuildContext context, String url)? imageBuilder;
 
+  /// true 时全出血铺满顶部（Vidzer 1.3.1 服务器首页形态）。
+  final bool fullBleed;
+
+  /// 右键/长按回调（如「关闭轮播图」菜单）。
+  final void Function(Offset globalPosition)? onSecondaryTapUp;
+
+  /// 当前轮播索引变化回调（用于驱动下方环境模糊背景同步切换）。
+  final ValueChanged<int>? onSlideChanged;
+
   @override
   State<InfuseHeroBanner> createState() => _InfuseHeroBannerState();
 }
 
-class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
+class _InfuseHeroBannerState extends State<InfuseHeroBanner>
+    with WidgetsBindingObserver {
   late final PageController _pageController;
   Timer? _timer;
   int _index = 0;
   bool _hovered = false;
+  bool _appActive = true;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pageController = PageController();
     _armAutoPlay();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 1.3.0 GPU 优化：应用不在前台时暂停轮播图自动翻页。
+    _appActive = state == AppLifecycleState.resumed;
   }
 
   @override
@@ -91,7 +122,9 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
     final interval = widget.autoPlayInterval;
     if (interval == null || widget.slides.length <= 1) return;
     _timer = Timer.periodic(interval, (_) {
-      if (!mounted || _hovered || !_pageController.hasClients) return;
+      if (!mounted || !_appActive || _hovered || !_pageController.hasClients) {
+        return;
+      }
       final next = (_index + 1) % widget.slides.length;
       _pageController.animateToPage(
         next,
@@ -113,6 +146,7 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
     _pageController.dispose();
     super.dispose();
@@ -123,35 +157,47 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
     if (widget.slides.isEmpty) return const SizedBox.shrink();
     final multiple = widget.slides.length > 1;
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(28, 8, 28, 8),
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
+    final content = MouseRegion(
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onSecondaryTapUp: widget.onSecondaryTapUp == null
+            ? null
+            : (d) => widget.onSecondaryTapUp!(d.globalPosition),
         child: Container(
           height: widget.height,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: LexinemaColors.divider),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(
-                  alpha: LexinemaColors.isLight ? 0.12 : 0.42,
+          decoration: widget.fullBleed
+              ? null
+              : BoxDecoration(
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.panelRadius),
+                  border: Border.all(color: LexinemaColors.glassBorder),
+                  boxShadow: LexinemaColors.isClassic
+                      ? const []
+                      : [
+                          BoxShadow(
+                            color: Colors.black.withValues(
+                              alpha: LexinemaColors.isLight ? 0.12 : 0.42,
+                            ),
+                            blurRadius: 24,
+                            offset: const Offset(0, 10),
+                          ),
+                        ],
                 ),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
-              ),
-            ],
-          ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(17.5),
+            borderRadius: BorderRadius.circular(
+              widget.fullBleed ? 0 : LexinemaColors.panelRadius - 0.5,
+            ),
             child: Stack(
               fit: StackFit.expand,
               children: [
                 PageView.builder(
                   controller: _pageController,
                   itemCount: widget.slides.length,
-                  onPageChanged: (i) => setState(() => _index = i),
+                  onPageChanged: (i) {
+                    setState(() => _index = i);
+                    widget.onSlideChanged?.call(i);
+                  },
                   itemBuilder: (context, i) => _buildSlide(widget.slides[i]),
                 ),
                 if (multiple) ...[
@@ -186,8 +232,8 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
                     ),
                   ),
                   Positioned(
-                    right: 22,
-                    bottom: 20,
+                    right: 26,
+                    bottom: widget.fullBleed ? 24 : 20,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -198,12 +244,16 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
                               duration: const Duration(milliseconds: 220),
                               curve: Curves.easeOutCubic,
                               margin: const EdgeInsets.only(left: 6),
-                              width: i == _index ? 22 : 7,
+                              width: i == _index ? 20 : 7,
                               height: 7,
                               decoration: BoxDecoration(
                                 color: i == _index
-                                    ? Colors.white
-                                    : Colors.white.withValues(alpha: 0.35),
+                                    ? (widget.fullBleed && LexinemaColors.isLight
+                                        ? const Color(0xFF1D1D1F)
+                                        : Colors.white)
+                                    : (widget.fullBleed && LexinemaColors.isLight
+                                        ? Colors.black.withValues(alpha: 0.28)
+                                        : Colors.white.withValues(alpha: 0.35)),
                                 borderRadius: BorderRadius.circular(4),
                               ),
                             ),
@@ -218,15 +268,30 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
         ),
       ),
     );
+
+    if (widget.fullBleed) return content;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 8, 28, 8),
+      child: content,
+    );
   }
 
   Widget _buildSlide(InfuseHeroSlide slide) {
+    final bg = LexinemaColors.background;
+    final lightBleed = widget.fullBleed && LexinemaColors.isLight;
+    final primaryText = lightBleed ? const Color(0xFF1D1D1F) : Colors.white;
+    final secondaryText = lightBleed ? const Color(0xFF3A3A3C) : Colors.white70;
+
     return Stack(
       fit: StackFit.expand,
       children: [
         if (slide.imageUrl != null)
           widget.imageBuilder?.call(context, slide.imageUrl!) ??
-              CachedRemoteImage(url: slide.imageUrl!, fit: BoxFit.cover)
+              CachedRemoteImage(
+                url: slide.imageUrl!,
+                fallbackUrl: slide.fallbackImageUrl,
+                fit: BoxFit.cover,
+              )
         else
           Container(
             decoration: const BoxDecoration(
@@ -237,18 +302,24 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
               ),
             ),
           ),
-        // 左侧与底部影院级渐变暗角，确保任何剧照上文字始终锐利
+        // 左侧与底部影院级渐变；fullBleed 模式平滑融入底部页面背景色（对齐 Vidzer 1.3.1）
         DecoratedBox(
           decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.centerLeft,
               end: Alignment.centerRight,
-              stops: const [0.0, 0.55, 1.0],
-              colors: [
-                Colors.black.withValues(alpha: 0.80),
-                Colors.black.withValues(alpha: 0.36),
-                Colors.black.withValues(alpha: 0.08),
-              ],
+              stops: const [0.0, 0.52, 1.0],
+              colors: lightBleed
+                  ? [
+                      bg.withValues(alpha: 0.88),
+                      bg.withValues(alpha: 0.42),
+                      Colors.transparent,
+                    ]
+                  : [
+                      Colors.black.withValues(alpha: 0.80),
+                      Colors.black.withValues(alpha: 0.36),
+                      Colors.black.withValues(alpha: 0.08),
+                    ],
             ),
           ),
         ),
@@ -257,91 +328,179 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              stops: const [0.0, 0.55, 1.0],
-              colors: [
-                Colors.transparent,
-                Colors.black.withValues(alpha: 0.18),
-                Colors.black.withValues(alpha: 0.82),
-              ],
+              stops: widget.fullBleed
+                  ? const [0.0, 0.58, 0.88, 1.0]
+                  : const [0.0, 0.55, 1.0],
+              colors: widget.fullBleed
+                  ? [
+                      Colors.transparent,
+                      Colors.transparent,
+                      bg.withValues(alpha: 0.82),
+                      bg,
+                    ]
+                  : [
+                      Colors.transparent,
+                      Colors.black.withValues(alpha: 0.18),
+                      Colors.black.withValues(alpha: 0.82),
+                    ],
             ),
           ),
         ),
         // 左下角影院信息与主操作
         Padding(
-          padding: const EdgeInsets.fromLTRB(32, 24, 120, 26),
+          padding: EdgeInsets.fromLTRB(
+              28, widget.fullBleed ? 64 : 24, 120, widget.fullBleed ? 22 : 26),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              if (slide.badges.isNotEmpty) ...[
+              // 1.3.1：优先展示透明片名 Logo；无 Logo 时展示大标题
+              if (slide.logoUrl != null && widget.imageBuilder == null)
+                ConstrainedBox(
+                  constraints:
+                      const BoxConstraints(maxHeight: 74, maxWidth: 280),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: CachedRemoteImage(
+                      url: slide.logoUrl!,
+                      fit: BoxFit.contain,
+                      maxWidth: 560,
+                    ),
+                  ),
+                )
+              else ...[
+                if (slide.badges.isNotEmpty && !widget.fullBleed) ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final b in slide.badges)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 9, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.18),
+                            ),
+                          ),
+                          child: Text(
+                            b,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                Text(
+                  slide.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w800,
+                    height: 1.15,
+                    letterSpacing: -0.3,
+                    color: primaryText,
+                    shadows: lightBleed
+                        ? null
+                        : const [
+                            Shadow(color: Color(0x88000000), blurRadius: 12),
+                          ],
+                  ),
+                ),
+              ],
+              // 评分 · 类型 · 分级行（对齐 Vidzer 1.3.1 截图）
+              if (slide.rating != null ||
+                  slide.genres.isNotEmpty ||
+                  (slide.officialRating != null &&
+                      slide.officialRating!.isNotEmpty)) ...[
+                const SizedBox(height: 10),
                 Wrap(
-                  spacing: 6,
+                  spacing: 10,
                   runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    for (final b in slide.badges)
+                    if (slide.rating != null && slide.rating! > 0)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.star_rounded,
+                              size: 16, color: Color(0xFFFF3B30)),
+                          const SizedBox(width: 3),
+                          Text(
+                            slide.rating!.toStringAsFixed(1),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: primaryText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    if (slide.genres.isNotEmpty)
+                      Text(
+                        slide.genres.take(3).join(' · '),
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: primaryText,
+                        ),
+                      ),
+                    if (slide.officialRating != null &&
+                        slide.officialRating!.isNotEmpty)
                       Container(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 9, vertical: 3),
+                            horizontal: 6, vertical: 1.5),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(6),
+                          borderRadius: BorderRadius.circular(4),
                           border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.18),
+                            color: secondaryText.withValues(alpha: 0.65),
                           ),
                         ),
                         child: Text(
-                          b,
-                          style: const TextStyle(
+                          slide.officialRating!,
+                          style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
-                            color: Colors.white,
+                            color: primaryText,
                           ),
                         ),
                       ),
                   ],
                 ),
-                const SizedBox(height: 10),
               ],
-              Text(
-                slide.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  height: 1.15,
-                  letterSpacing: -0.3,
-                  color: Colors.white,
-                  shadows: [
-                    Shadow(color: Color(0x88000000), blurRadius: 12),
-                  ],
-                ),
-              ),
               if (slide.subtitle != null && slide.subtitle!.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Text(
                   slide.subtitle!,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w500,
-                    color: Colors.white70,
+                    color: secondaryText,
                   ),
                 ),
               ],
               if (slide.overview != null && slide.overview!.isNotEmpty) ...[
                 const SizedBox(height: 8),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 540),
+                  constraints: const BoxConstraints(maxWidth: 500),
                   child: Text(
                     slide.overview!,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 13,
                       height: 1.45,
-                      color: Colors.white70,
+                      color: secondaryText,
                     ),
                   ),
                 ),
@@ -355,7 +514,9 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
                     child: LinearProgressIndicator(
                       value: slide.progress!.clamp(0.0, 1.0),
                       minHeight: 4,
-                      backgroundColor: Colors.white24,
+                      backgroundColor: lightBleed
+                          ? Colors.black12
+                          : Colors.white24,
                       valueColor: AlwaysStoppedAnimation<Color>(
                         LexinemaColors.accent,
                       ),
@@ -372,17 +533,20 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
                     style: FilledButton.styleFrom(
                       backgroundColor: Colors.white,
                       foregroundColor: const Color(0xFF111114),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 20, vertical: 12),
+                      elevation: lightBleed ? 2 : 0,
+                      shadowColor: Colors.black26,
+                      padding: EdgeInsets.symmetric(
+                          horizontal: widget.fullBleed ? 36 : 20, vertical: 13),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius:
+                            BorderRadius.circular(LexinemaColors.pillRadius),
                       ),
                     ),
                     icon: const Icon(Icons.play_arrow_rounded, size: 20),
                     label: Text(
                       slide.playLabel ?? S.play,
                       style: const TextStyle(
-                        fontSize: 13.5,
+                        fontSize: 14,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -390,21 +554,25 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
                   if (slide.onDetails != null) ...[
                     const SizedBox(width: 10),
                     ClipRRect(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius:
+                          BorderRadius.circular(LexinemaColors.pillRadius),
                       child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                        filter: ImageFilter.blur(
+                          sigmaX: LexinemaColors.glassBlurSigma,
+                          sigmaY: LexinemaColors.glassBlurSigma,
+                        ),
                         child: TextButton.icon(
                           onPressed: slide.onDetails,
                           style: TextButton.styleFrom(
-                            backgroundColor:
-                                Colors.white.withValues(alpha: 0.16),
-                            foregroundColor: Colors.white,
+                            backgroundColor: LexinemaColors.glassSurface,
+                            foregroundColor: primaryText,
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 16, vertical: 12),
                             shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(
+                                  LexinemaColors.pillRadius),
                               side: BorderSide(
-                                color: Colors.white.withValues(alpha: 0.22),
+                                color: LexinemaColors.glassBorder,
                               ),
                             ),
                           ),
@@ -433,23 +601,26 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner> {
   }
 
   Widget _navArrow({required IconData icon, required VoidCallback onTap}) {
+    final sigma = LexinemaColors.glassBlurSigma;
+    final btn = Material(
+      color: LexinemaColors.playerOverlaySurface,
+      shape: CircleBorder(
+        side: BorderSide(color: LexinemaColors.playerOverlayBorder),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          width: 36,
+          height: 36,
+          child: Icon(icon, color: Colors.white, size: 22),
+        ),
+      ),
+    );
+    if (sigma <= 0) return ClipOval(child: btn);
     return ClipOval(
       child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-        child: Material(
-          color: Colors.black.withValues(alpha: 0.45),
-          shape: CircleBorder(
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.2)),
-          ),
-          child: InkWell(
-            onTap: onTap,
-            child: SizedBox(
-              width: 36,
-              height: 36,
-              child: Icon(icon, color: Colors.white, size: 22),
-            ),
-          ),
-        ),
+        filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+        child: btn,
       ),
     );
   }
@@ -702,14 +873,17 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                   duration: const Duration(milliseconds: 180),
                   curve: Curves.easeOutCubic,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius:
+                        BorderRadius.circular(LexinemaColors.cardRadius),
                     border: Border.all(
                       color: _hovered
                           ? LexinemaColors.accent.withValues(alpha: 0.6)
-                          : LexinemaColors.divider,
+                          : (LexinemaColors.isLiquidGlass
+                              ? LexinemaColors.glassBorder
+                              : LexinemaColors.divider),
                       width: _hovered ? 1.5 : 1,
                     ),
-                    boxShadow: _hovered
+                    boxShadow: _hovered && !LexinemaColors.isClassic
                         ? [
                             BoxShadow(
                               color: Colors.black.withValues(
@@ -722,7 +896,8 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                         : const [],
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(11),
+                    borderRadius:
+                        BorderRadius.circular(LexinemaColors.cardRadius - 1),
                     child: Stack(
                       fit: StackFit.expand,
                       children: [

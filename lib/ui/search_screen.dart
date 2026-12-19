@@ -135,6 +135,8 @@ class _SearchScreenState extends State<SearchScreen> {
                 _debounce?.cancel();
                 final q = v.trim();
                 if (q.isEmpty) return;
+                unawaited(
+                    context.read<AppState>().saveSetting((s) => s.addSearchHistory(q)));
                 setState(() {
                   _query = q;
                   _localResults = context.read<AppState>().searchLibrary(q);
@@ -169,14 +171,18 @@ class _SearchScreenState extends State<SearchScreen> {
                         },
                       ),
                 filled: true,
-                fillColor: LexinemaColors.card,
+                fillColor: LexinemaColors.isClassic
+                    ? LexinemaColors.card
+                    : LexinemaColors.styledSettingsCard,
                 contentPadding: const EdgeInsets.symmetric(vertical: 10),
                 enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
-                  borderSide: BorderSide(color: LexinemaColors.divider),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.pillRadius),
+                  borderSide: BorderSide(color: LexinemaColors.glassBorder),
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.pillRadius),
                   borderSide:
                       BorderSide(color: LexinemaColors.accent, width: 1.5),
                 ),
@@ -186,10 +192,7 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
         Expanded(
           child: _query.isEmpty
-              ? InfuseEmptyState(
-                  icon: Icons.search_rounded,
-                  title: S.searchInAllSources,
-                )
+              ? _buildSearchHistory(context, isZh)
               : !hasAnyResult && !_searchingRemote
                   ? InfuseEmptyState(
                       icon: Icons.search_off_rounded,
@@ -216,6 +219,90 @@ class _SearchScreenState extends State<SearchScreen> {
                     ),
         ),
       ],
+    );
+  }
+
+  Widget _buildSearchHistory(BuildContext context, bool isZh) {
+    final app = context.watch<AppState>();
+    final history = app.settings.searchHistory;
+    if (history.isEmpty) {
+      return InfuseEmptyState(
+        icon: Icons.search_rounded,
+        title: S.searchInAllSources,
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 14, 24, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                isZh ? '搜索历史' : 'Search History',
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  color: LexinemaColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () =>
+                    app.saveSetting((s) => s.clearSearchHistory()),
+                child: Text(
+                  isZh ? '清空全部' : 'Clear All',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: LexinemaColors.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final term in history)
+                InputChip(
+                  label: Text(
+                    term,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: LexinemaColors.textPrimary,
+                    ),
+                  ),
+                  backgroundColor: LexinemaColors.isClassic
+                      ? LexinemaColors.card
+                      : LexinemaColors.styledSettingsCard,
+                  shape: RoundedRectangleBorder(
+                    borderRadius:
+                        BorderRadius.circular(LexinemaColors.pillRadius),
+                  ),
+                  side: BorderSide(color: LexinemaColors.glassBorder),
+                  deleteIconColor: LexinemaColors.textSecondary,
+                  onPressed: () {
+                    _controller.text = term;
+                    _controller.selection =
+                        TextSelection.collapsed(offset: term.length);
+                    _debounce?.cancel();
+                    unawaited(
+                        app.saveSetting((s) => s.addSearchHistory(term)));
+                    setState(() {
+                      _query = term;
+                      _localResults = app.searchLibrary(term);
+                    });
+                    _searchRemoteSources(term);
+                  },
+                  onDeleted: () =>
+                      app.saveSetting((s) => s.removeSearchHistory(term)),
+                ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

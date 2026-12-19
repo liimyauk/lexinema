@@ -58,6 +58,13 @@ abstract class WindowHost {
   /// 否则关窗再开会拿到脏 restore，第一次点小窗被误判成还原）。
   bool get inPictureInPicture => false;
 
+  /// 1.3.0：播放器窗口置顶（Pin / Always on Top）。
+  bool get playerAlwaysOnTop => false;
+  Future<bool> setPlayerAlwaysOnTop(bool alwaysOnTop) async => false;
+
+  /// 1.3.0：按住视频画面拖动移动播放窗口（macOS/Windows）。
+  void startPlayerWindowDragging() {}
+
   /// 语言切换后同步已打开窗口的标题（设置/更新窗口标题随语言）。
   void syncTitles();
 }
@@ -99,6 +106,7 @@ class MultiviewWindowHost extends mvd.WindowObserver implements WindowHost {
       _pipRestore = null;
       _pipActive = false;
       _playerFullscreen = false;
+      _playerAlwaysOnTop = false;
     }
     if (_updateView == viewId) _updateView = null;
   }
@@ -149,6 +157,7 @@ class MultiviewWindowHost extends mvd.WindowObserver implements WindowHost {
     _pipRestore = null;
     _pipActive = false;
     _playerFullscreen = false;
+    _playerAlwaysOnTop = false;
     await mvd.MultiViewDesktop.fromId(id).closeWindow();
   }
 
@@ -208,7 +217,7 @@ class MultiviewWindowHost extends mvd.WindowObserver implements WindowHost {
         area.right - size.width - pipMargin,
         area.bottom - size.height - pipMargin,
       );
-      _pipRestore = (bounds: from, alwaysOnTop: false);
+      _pipRestore = (bounds: from, alwaysOnTop: _playerAlwaysOnTop);
       await win.setSize(size);
       await win.setPosition(at);
       win.setAlwaysOnTop(true);
@@ -240,6 +249,35 @@ class MultiviewWindowHost extends mvd.WindowObserver implements WindowHost {
       return true;
     } on Object {
       return false;
+    }
+  }
+
+  bool _playerAlwaysOnTop = false;
+
+  @override
+  bool get playerAlwaysOnTop => _playerAlwaysOnTop;
+
+  @override
+  Future<bool> setPlayerAlwaysOnTop(bool alwaysOnTop) async {
+    final id = _playerView;
+    if (id == null) return false;
+    try {
+      mvd.MultiViewDesktop.fromId(id).setAlwaysOnTop(alwaysOnTop);
+      _playerAlwaysOnTop = alwaysOnTop;
+      return true;
+    } on Object {
+      return false;
+    }
+  }
+
+  @override
+  void startPlayerWindowDragging() {
+    final id = _playerView;
+    if (id == null) return;
+    try {
+      mvd.MultiViewDesktop.fromId(id).startDragging();
+    } on Object {
+      // 窗口已关闭或不支持拖拽时静默忽略
     }
   }
 
@@ -359,6 +397,12 @@ class NoopWindowHost implements WindowHost {
   @override
   bool get inPictureInPicture => false;
   @override
+  bool get playerAlwaysOnTop => false;
+  @override
+  Future<bool> setPlayerAlwaysOnTop(bool alwaysOnTop) async => false;
+  @override
+  void startPlayerWindowDragging() {}
+  @override
   Future<bool> setPlayerFullscreen(bool fullscreen) async => false;
   @override
   bool get playerFullscreen => false;
@@ -376,6 +420,23 @@ class RecordingWindowHost implements WindowHost {
 
   @override
   bool get inPictureInPicture => false;
+
+  bool _alwaysOnTop = false;
+
+  @override
+  bool get playerAlwaysOnTop => _alwaysOnTop;
+
+  @override
+  Future<bool> setPlayerAlwaysOnTop(bool alwaysOnTop) async {
+    _alwaysOnTop = alwaysOnTop;
+    calls.add('setPlayerAlwaysOnTop:$alwaysOnTop');
+    return true;
+  }
+
+  @override
+  void startPlayerWindowDragging() {
+    calls.add('startPlayerWindowDragging');
+  }
 
   @override
   Future<void> openSettings() async => calls.add('openSettings');

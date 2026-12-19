@@ -24,6 +24,9 @@ enum SegmentSkipMode {
   /// 显示按钮：用服务器提供的片段，进入片段时显示跳过按钮。
   ask,
 
+  /// 倒计时自动跳过（1.3.0）：先显示按钮并倒计时 3 秒自动跳过，期间可取消或立即跳过。
+  countdown,
+
   /// 自动检测：服务器没有片段时用外部数据库（IntroDB / TheIntroDB）补查，
   /// 进入片段时显示跳过按钮。
   detect,
@@ -37,6 +40,8 @@ extension SegmentSkipModeLabel on SegmentSkipMode {
   String get label => switch (this) {
         SegmentSkipMode.never => S.skipModeOff,
         SegmentSkipMode.ask => S.skipModeShowButton,
+        SegmentSkipMode.countdown =>
+          S.locale.languageCode == 'zh' ? '倒计时跳过' : 'Countdown (3s)',
         SegmentSkipMode.detect => S.skipModeAutoDetect,
         SegmentSkipMode.auto => S.skipModeAutoSkip,
       };
@@ -51,8 +56,12 @@ SegmentSkipMode segmentSkipModeFromName(String? name) {
 
 /// 该模式是否需要外部数据库（IntroDB）兜底查询。
 bool segmentModeWantsExternalLookup(SegmentSkipMode mode) =>
-    mode == SegmentSkipMode.detect || mode == SegmentSkipMode.auto;
+    mode == SegmentSkipMode.detect ||
+    mode == SegmentSkipMode.countdown ||
+    mode == SegmentSkipMode.auto;
 
-/// 该模式是否在片段激活时显示按钮（ask/detect）。
+/// 该模式是否在片段激活时显示按钮（ask/countdown/detect）。
 bool segmentModeShowsButton(SegmentSkipMode mode) =>
-    mode == SegmentSkipMode.ask || mode == SegmentSkipMode.detect;
+    mode == SegmentSkipMode.ask ||
+    mode == SegmentSkipMode.countdown ||
+    mode == SegmentSkipMode.detect;

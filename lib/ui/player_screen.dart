@@ -53,8 +53,11 @@ import '../playback/trickplay_preview.dart';
 import 'dart:convert';
 
 import '../services/logging/app_log.dart';
+import '../services/now_playing_channel.dart';
 import '../sources/jellyfin/jellyfin_emby_source.dart';
+import '../sources/media_source.dart';
 import '../services/player_window_service.dart';
+import 'widgets/glass_surface.dart';
 import 'widgets/player/danmaku_layer.dart';
 import 'widgets/player/learning_subtitle_list.dart';
 import 'widgets/player/player_keyboard_shortcuts.dart';
@@ -139,10 +142,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
   PlaybackReporter? _reporter;
   String _activeItemKey = '';
 
-  // 片段跳过（1.1.1 `lexinema.playback.segments`）：当前条目的服务器/外部片段，
-  // 以及本会话内已经自动跳过的片段（防 seek 回区间时重复触发）。
+  // 片段跳过（1.1.1 / 1.3.0）：支持自动跳过、3 秒倒计时自动跳过，
+  // 以及「从正片拖回片头不强制跳走，停在拖到的位置并显示跳过按钮」。
   SegmentQueryResult? _segments;
   final Set<String> _autoSkippedSegments = <String>{};
+  final Set<String> _cancelledCountdownSegments = <String>{};
+  int _prevPositionMs = 0;
+  String? _countdownSegmentId;
+  int _countdownSeconds = 0;
+  Timer? _countdownTimer;
+  bool _alwaysOnTop = false;
+  final GlobalKey _pinButtonKey = GlobalKey();
 
   // 网速显示（1.1.1 `playback/network_speed.dart` + `settings.player.showNetworkSpeed`）：
   // 仅远端直连流有意义（经播放缓存的条目网络发生在缓存层，mpv 测到的是 localhost）。
@@ -327,12 +337,38 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _volume = app.settings.volume.toDouble();
     _baseVolume = _volume.clamp(0.0, 100.0);
     _hideTranslation = !app.settings.showTranslation;
+    // 1.3.0：记住播放速度（默认开启）与窗口置顶状态。
+    if (app.settings.rememberSpeed) {
+      _rate = app.settings.playbackSpeed;
+      unawaited(_player.setRate(_rate));
+    }
+    _alwaysOnTop = app.settings.playerAlwaysOnTop;
+    if (_alwaysOnTop) {
+      unawaited(app.windowHost.setPlayerAlwaysOnTop(true));
+    }
+    // 1.3.0：接入 macOS 媒体键与控制中心「正在播放」。
+    NowPlayingChannel.attach(
+      onPlay: () => unawaited(_player.play()),
+      onPause: () => unawaited(_player.pause()),
+      onTogglePlayPause: () => unawaited(_player.playOrPause()),
+      onNext: () {
+        final idx = _nextEpisodeIndex;
+        if (idx != null) _jumpEpisode(idx);
+      },
+      onPrevious: () {
+        final idx = _previousEpisodeIndex;
+        if (idx != null) _jumpEpisode(idx);
+      },
+      onSeek: (pos) => unawaited(_player.seek(pos)),
+    );
     _subs.addAll([
       _player.stream.position.listen((p) {
         final sentenceIndex = sentenceIndexAt(_cues, p);
         final sentenceChanged = sentenceIndex != _subtitleIndex;
         if (sentenceChanged) _subtitleIndex = sentenceIndex;
+        final prevMs = _position.inMilliseconds;
         final jumped = (p - _position).abs() > const Duration(seconds: 1);
+        _prevPositionMs = prevMs;
         _position = p;
         // 性能优化：控制栏隐藏且字幕句未切换时跳过整树 setState；
         // 控制栏显示时按 ~4Hz 节流刷新进度条，大幅降低播放期 CPU/GPU 占用。
@@ -364,7 +400,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
           _prefetchAhead(_cues.indexOf(cue));
         }
       }),
-      _player.stream.rate.listen((r) => setState(() => _rate = r)),
+      _player.stream.rate.listen((r) {
+        setState(() => _rate = r);
+        _syncNowPlaying();
+      }),
       // mpv 实际音量（含音量增强，可能 >100）。滑块和「基准音量」都按
       // 0–100 记：增强状态下来的是增强后的值，不能反向覆盖基准。
       _player.stream.volume.listen((v) => setState(() {
@@ -381,12 +420,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
         setState(() => _duration = d);
         // mpv 把章节表挂在内层 demuxer 上：时长就绪才读得到。
         if (d > Duration.zero && !_chaptersTried) unawaited(_loadChapters());
+        _syncNowPlaying();
       }),
       _player.stream.buffer.listen((b) => setState(() => _buffer = b)),
       _player.stream.playing.listen((v) {
         setState(() => _playing = v);
         // 暂停/恢复切换要立即上报一次(position 流暂停时不再触发)
         _reporter?.tick(position: _position, duration: _duration, paused: !v);
+        _syncNowPlaying();
       }),
       _player.stream.completed.listen((v) {
         setState(() => _completed = v);
@@ -492,6 +533,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     _hideTimer?.cancel();
     _osdTimer?.cancel();
+    _countdownTimer?.cancel();
     _speedTimer?.cancel();
     _lateAudioTimer?.cancel();
     _app?.onQuitFlush = null;
@@ -504,6 +546,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       _recordProgress(local.key, _position, finished: false);
     }
     unawaited(_mpvLogs.dispose());
+    NowPlayingChannel.detach();
     _preview.dispose();
     _sliderFocusNode.dispose();
     _disposeLastPreviewImage();
@@ -512,6 +555,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _playerWindow.reset();
     _player.dispose();
     super.dispose();
+  }
+
+  /// 1.3.0：同步当前播放标题、时长、进度与倍速到 macOS 控制中心 Now Playing。
+  void _syncNowPlaying() {
+    final app = _app;
+    if (app == null || app.queueIndex < 0 || app.queueIndex >= app.queue.length) {
+      return;
+    }
+    final it = app.queue[app.queueIndex];
+    unawaited(NowPlayingChannel.update(
+      title: it.title,
+      subtitle: it.seriesName ?? '',
+      duration: _duration,
+      position: _position,
+      rate: _rate,
+      playing: _playing,
+    ));
   }
 
   /// 屏幕逻辑尺寸（`PlayerWindowSession` 的可用区域来源）。
@@ -672,7 +732,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
         ((queue[current].startPosition ?? Duration.zero) > Duration.zero
             ? queue[current].startPosition
             : null);
-    await _player.setRate(app.defaultSpeed);
+    final targetRate = app.settings.rememberSpeed
+        ? app.settings.playbackSpeed
+        : 1.0;
+    await _player.setRate(targetRate);
     await _player.open(
       Playlist(
         [
@@ -680,7 +743,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
             Media(
               queue[i].target.localPath ?? queue[i].target.url ?? '',
               httpHeaders: queue[i].target.headers,
-              start: i == current ? resume : null,
+              // 1.3.1：卡片或播放列表切集时，每条都从自身展示的进度续播而非从头开始。
+              start: i == current
+                  ? resume
+                  : ((queue[i].startPosition ?? Duration.zero) > Duration.zero
+                      ? queue[i].startPosition
+                      : null),
             ),
         ],
         index: playlistStartIndex(index: current, mode: mode),
@@ -727,6 +795,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _chaptersTried = false;
     // 片段（片头/片尾）换片即重查：模式全关时 ensureSegments 不发请求。
     _segments = null;
+    _autoSkippedSegments.clear();
+    _cancelledCountdownSegments.clear();
+    _cancelSkipCountdown();
+    _prevPositionMs = 0;
     _autoSkippedSegments.clear();
     // 网速显示只跟远端直连流（经播放缓存的条目网络发生在缓存层）。
     _activeItemRemote = it.target.url != null && !it.throughCache;
@@ -815,23 +887,79 @@ class _PlayerScreenState extends State<PlayerScreen> {
     setState(() => _segments = result);
   }
 
-  /// 进度推进时检查「自动跳过」模式（ask/detect 只负责显示按钮）。
-  /// 每个片段只自动跳一次；seek 到片段末尾后不会再命中同区间。
+  void _cancelSkipCountdown({String? suppressSegmentId}) {
+    _countdownTimer?.cancel();
+    _countdownTimer = null;
+    if (suppressSegmentId != null) {
+      _cancelledCountdownSegments.add(suppressSegmentId);
+    }
+    if (_countdownSegmentId != null || _countdownSeconds != 0) {
+      _countdownSegmentId = null;
+      _countdownSeconds = 0;
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// 进度推进时检查「自动跳过 / 倒计时跳过」模式（1.3.0）。
+  /// * 向前拖进片头时自动跳过或启动 3 秒倒计时；
+  /// * 从正片（> segment.endMs）拖回片头时，不强制跳走，停在拖到的位置并显示跳过按钮。
   void _maybeAutoSkipSegment() {
     final app = _app;
     final segments = _segments;
     if (app == null || segments == null || !_playing) return;
     final positionMs = _position.inMilliseconds;
     final segment = segments.activeAt(positionMs);
-    if (segment == null || !segment.isSkippable) return;
-    final mode = segment.isIntro ? app.introSkipMode : app.creditsSkipMode;
-    if (mode != SegmentSkipMode.auto) return;
+    if (segment == null || !segment.isSkippable) {
+      if (_countdownSegmentId != null) _cancelSkipCountdown();
+      return;
+    }
     final id = '${segment.startMs}-${segment.endMs}';
-    if (!_autoSkippedSegments.add(id)) return;
-    unawaited(_player.seek(Duration(milliseconds: segment.endMs)));
+    // 1.3.0 修复：从正片往回拖进片头时，标记本片段不再自动跳过，仅保留手动按钮。
+    if (_prevPositionMs > segment.endMs + 500) {
+      _autoSkippedSegments.add(id);
+      _cancelledCountdownSegments.add(id);
+      _cancelSkipCountdown();
+      return;
+    }
+    final mode = segment.isIntro ? app.introSkipMode : app.creditsSkipMode;
+    if (mode == SegmentSkipMode.auto) {
+      if (!_autoSkippedSegments.add(id)) return;
+      unawaited(_player.seek(Duration(milliseconds: segment.endMs)));
+      return;
+    }
+    if (mode == SegmentSkipMode.countdown) {
+      if (_cancelledCountdownSegments.contains(id) ||
+          _autoSkippedSegments.contains(id) ||
+          _countdownSegmentId == id) {
+        return;
+      }
+      _countdownSegmentId = id;
+      _countdownSeconds = 3;
+      if (mounted) setState(() {});
+      _countdownTimer?.cancel();
+      _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+        if (!mounted || _countdownSegmentId != id) {
+          t.cancel();
+          return;
+        }
+        if (!_playing) return;
+        if (_countdownSeconds <= 1) {
+          t.cancel();
+          _countdownTimer = null;
+          _countdownSegmentId = null;
+          _countdownSeconds = 0;
+          _autoSkippedSegments.add(id);
+          unawaited(_player.seek(Duration(milliseconds: segment.endMs)));
+          setState(() {});
+        } else {
+          setState(() => _countdownSeconds--);
+        }
+      });
+    }
   }
 
   /// 当前激活且按模式应当显示按钮的片段（null = 不显示按钮）。
+  /// 若用户从正片拖回片头（即使处于 auto 模式），也展示手动跳过按钮。
   MediaSegment? _segmentButtonTarget() {
     final app = _app;
     final segments = _segments;
@@ -839,7 +967,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final segment = segments.activeAt(_position.inMilliseconds);
     if (segment == null || !segment.isSkippable) return null;
     final mode = segment.isIntro ? app.introSkipMode : app.creditsSkipMode;
-    return segmentModeShowsButton(mode) ? segment : null;
+    final id = '${segment.startMs}-${segment.endMs}';
+    if (segmentModeShowsButton(mode)) return segment;
+    if (mode == SegmentSkipMode.auto &&
+        _cancelledCountdownSegments.contains(id)) {
+      return segment;
+    }
+    return null;
   }
 
   // ───────────────────────── P3-2：轨记忆 / 章节 / 播放模式 ─────────────────────────
@@ -1306,9 +1440,29 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   Future<void> _setRate(double r) async {
     if (!mounted) return;
+    final clamped = r.clamp(0.5, 4.0);
     final app = context.read<AppState>();
-    await _player.setRate(r);
-    await app.updateSettings(defaultSpeed: r);
+    await _player.setRate(clamped);
+    await app.updateSettings(defaultSpeed: clamped);
+    if (app.settings.rememberSpeed) {
+      await app.saveSetting((s) => s.setPlaybackSpeed(clamped));
+    }
+  }
+
+  Future<void> _toggleAlwaysOnTop() async {
+    final app = context.read<AppState>();
+    final next = !_alwaysOnTop;
+    await app.windowHost.setPlayerAlwaysOnTop(next);
+    if (!mounted) return;
+    setState(() => _alwaysOnTop = next);
+    unawaited(app.saveSetting((s) => s.setPlayerAlwaysOnTop(next)));
+    final zh = S.locale.languageCode == 'zh';
+    _showOsd(
+      next
+          ? (zh ? '窗口已置顶' : 'Keep on top: On')
+          : (zh ? '已取消置顶' : 'Keep on top: Off'),
+      icon: next ? Icons.push_pin_rounded : Icons.push_pin_outlined,
+    );
   }
 
   /// 外挂字幕登记（P6 收尾：`external_subtitle_files` 接线）。
@@ -1440,7 +1594,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   void _nudgeRate(double delta) {
-    final next = (((_rate + delta) * 4).round() / 4.0).clamp(0.5, 3.0);
+    final next = (((_rate + delta) * 4).round() / 4.0).clamp(0.5, 4.0);
     unawaited(_setRate(next));
     final label = next == next.roundToDouble()
         ? '${next.toStringAsFixed(1)}x'
@@ -1713,6 +1867,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
           unawaited(_setRate(1.0));
           _showOsd('1.0x', icon: Icons.speed_rounded);
         },
+        onToggleAlwaysOnTop: _toggleAlwaysOnTop,
+        onVideoVersions: () => _openVideoVersionsDialog(context),
         child: MouseRegion(
           onHover: (e) {
             final overBar = _isOverLearningBar(e.position);
@@ -1763,6 +1919,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
           },
           child: GestureDetector(
             onTap: _pokeControls,
+            onPanStart: (_) {
+              final a = context.read<AppState>();
+              if (!a.windowHost.playerFullscreen &&
+                  a.settings.dragToMoveWindow) {
+                a.windowHost.startPlayerWindowDragging();
+              }
+            },
             child: Stack(
               children: [
                 // 视频层:黑色背景 + 居中 letterbox(对齐原版)
@@ -1894,51 +2057,33 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           curve: Curves.easeOutCubic,
                           child: _osdMessage == null
                               ? const SizedBox.shrink()
-                              : ClipRRect(
-                                  borderRadius: BorderRadius.circular(20),
-                                  child: BackdropFilter(
-                                    filter: ImageFilter.blur(
-                                        sigmaX: 18, sigmaY: 18),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 14, vertical: 7),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xB81C1C1E),
-                                        borderRadius: BorderRadius.circular(20),
-                                        border: Border.all(
-                                          color: Colors.white
-                                              .withValues(alpha: 0.16),
-                                        ),
-                                        boxShadow: const [
-                                          BoxShadow(
-                                            color: Color(0x55000000),
-                                            blurRadius: 16,
-                                            offset: Offset(0, 6),
-                                          ),
-                                        ],
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          if (_osdIcon != null) ...[
-                                            Icon(_osdIcon,
-                                                size: 16, color: Colors.white),
-                                            const SizedBox(width: 6),
+                              : GlassSurface(
+                                  darkOverlay: true,
+                                  borderRadius: BorderRadius.circular(
+                                    LexinemaColors.pillRadius,
+                                  ),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 7),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (_osdIcon != null) ...[
+                                        Icon(_osdIcon,
+                                            size: 16, color: Colors.white),
+                                        const SizedBox(width: 6),
+                                      ],
+                                      Text(
+                                        _osdMessage!,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                          fontFeatures: [
+                                            FontFeature.tabularFigures()
                                           ],
-                                          Text(
-                                            _osdMessage!,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w600,
-                                              color: Colors.white,
-                                              fontFeatures: [
-                                                FontFeature.tabularFigures()
-                                              ],
-                                            ),
-                                          ),
-                                        ],
+                                        ),
                                       ),
-                                    ),
+                                    ],
                                   ),
                                 ),
                         ),
@@ -1954,45 +2099,80 @@ class _PlayerScreenState extends State<PlayerScreen> {
                     bottom: _controlsVisible
                         ? (showSubtitleList ? 235 : 142)
                         : (showSubtitleList ? 145 : 40),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(22),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                        child: Material(
-                          color: const Color(0x9E1C1C1E),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(22),
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.24),
-                            ),
-                          ),
-                          child: InkWell(
-                            onTap: () => _player
-                                .seek(Duration(milliseconds: segment.endMs)),
-                            hoverColor: Colors.white.withValues(alpha: 0.12),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 16, vertical: 9),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const Icon(Icons.skip_next_rounded,
-                                      size: 18, color: Colors.white),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    segment.isIntro
-                                        ? S.skipIntro
-                                        : S.skipCredits,
-                                    style: const TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                      color: Colors.white,
+                    child: GlassSurface(
+                      darkOverlay: true,
+                      borderRadius:
+                          BorderRadius.circular(LexinemaColors.pillRadius),
+                      child: Material(
+                        color: Colors.transparent,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              onTap: () {
+                                final id = '${segment.startMs}-${segment.endMs}';
+                                _cancelSkipCountdown();
+                                _autoSkippedSegments.add(id);
+                                _player.seek(
+                                    Duration(milliseconds: segment.endMs));
+                              },
+                              hoverColor: Colors.white.withValues(alpha: 0.12),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 16, vertical: 9),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.skip_next_rounded,
+                                        size: 18, color: Colors.white),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      _countdownSegmentId ==
+                                                  '${segment.startMs}-${segment.endMs}' &&
+                                              _countdownSeconds > 0
+                                          ? '${segment.isIntro ? S.skipIntro : S.skipCredits} (${_countdownSeconds}s)'
+                                          : (segment.isIntro
+                                              ? S.skipIntro
+                                              : S.skipCredits),
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
+                            if (_countdownSegmentId ==
+                                    '${segment.startMs}-${segment.endMs}' &&
+                                _countdownSeconds > 0) ...[
+                              Container(
+                                width: 1,
+                                height: 18,
+                                color: Colors.white24,
+                              ),
+                              InkWell(
+                                onTap: () => _cancelSkipCountdown(
+                                  suppressSegmentId:
+                                      '${segment.startMs}-${segment.endMs}',
+                                ),
+                                hoverColor:
+                                    Colors.white.withValues(alpha: 0.12),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 9),
+                                  child: Text(
+                                    S.cancel,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
                     ),
@@ -2083,53 +2263,53 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                     ),
                                     const SizedBox(width: 8),
                                   ],
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(16),
-                                    child: BackdropFilter(
-                                      filter: ImageFilter.blur(
-                                          sigmaX: 16, sigmaY: 16),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 4, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0x781C1C1E),
-                                          borderRadius:
-                                              BorderRadius.circular(16),
-                                          border: Border.all(
-                                            color: Colors.white
-                                                .withValues(alpha: 0.14),
+                                  GlassSurface(
+                                    darkOverlay: true,
+                                    borderRadius: BorderRadius.circular(
+                                      LexinemaColors.pillRadius,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 4, vertical: 2),
+                                    showShadow: LexinemaColors.isLiquidGlass,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        _headerIcon(
+                                          key: _pinButtonKey,
+                                          tooltip: S.locale.languageCode == 'zh'
+                                              ? (_alwaysOnTop
+                                                  ? '取消置顶 (T)'
+                                                  : '窗口置顶 (T)')
+                                              : (_alwaysOnTop
+                                                  ? 'Unpin window (T)'
+                                                  : 'Keep on top (T)'),
+                                          icon: _alwaysOnTop
+                                              ? Icons.push_pin_rounded
+                                              : Icons.push_pin_outlined,
+                                          onTap: _toggleAlwaysOnTop,
+                                        ),
+                                        if (app.settings.danmakuEnabled)
+                                          _headerIcon(
+                                            key: _danmakuAnchorKey,
+                                            tooltip: S.danmaku,
+                                            icon: Icons.comment_outlined,
+                                            svg: 'danmaku',
+                                            onTap: () => _danmakuMenu(context),
                                           ),
+                                        _headerIcon(
+                                          key: _infoButtonKey,
+                                          tooltip: S.playbackDetails,
+                                          icon: Icons.info_outline,
+                                          onTap: () => _detailsMenu(context),
                                         ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            if (app.settings.danmakuEnabled)
-                                              _headerIcon(
-                                                key: _danmakuAnchorKey,
-                                                tooltip: S.danmaku,
-                                                icon: Icons.comment_outlined,
-                                                svg: 'danmaku',
-                                                onTap: () =>
-                                                    _danmakuMenu(context),
-                                              ),
-                                            _headerIcon(
-                                              key: _infoButtonKey,
-                                              tooltip: S.playbackDetails,
-                                              icon: Icons.info_outline,
-                                              onTap: () =>
-                                                  _detailsMenu(context),
-                                            ),
-                                            _headerIcon(
-                                              key: _playlistButtonKey,
-                                              tooltip: S.playlist,
-                                              icon: Icons.menu,
-                                              onTap: () => setState(() =>
-                                                  _showPlaylist =
-                                                      !_showPlaylist),
-                                            ),
-                                          ],
+                                        _headerIcon(
+                                          key: _playlistButtonKey,
+                                          tooltip: S.playlist,
+                                          icon: Icons.menu,
+                                          onTap: () => setState(() =>
+                                              _showPlaylist = !_showPlaylist),
                                         ),
-                                      ),
+                                      ],
                                     ),
                                   ),
                                 ],
@@ -2159,42 +2339,51 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             begin: Alignment.bottomCenter,
                             end: Alignment.topCenter,
                             stops: const [0.0, 0.55, 1.0],
-                            colors: [
-                              Colors.black.withValues(alpha: 0.72),
-                              Colors.black.withValues(alpha: 0.24),
-                              Colors.transparent,
-                            ],
+                            colors: LexinemaColors.isClassic
+                                ? [
+                                    Colors.black.withValues(alpha: 0.86),
+                                    Colors.black.withValues(alpha: 0.42),
+                                    Colors.transparent,
+                                  ]
+                                : [
+                                    Colors.black.withValues(
+                                      alpha: LexinemaColors.isLiquidGlass
+                                          ? 0.48
+                                          : 0.68,
+                                    ),
+                                    Colors.black.withValues(alpha: 0.18),
+                                    Colors.transparent,
+                                  ],
                           ),
                         ),
-                        padding: const EdgeInsets.fromLTRB(18, 22, 18, 14),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(
-                              sigmaX: _controlsVisible ? 22 : 0,
-                              sigmaY: _controlsVisible ? 22 : 0,
-                            ),
-                            child: Container(
-                              padding:
-                                  const EdgeInsets.fromLTRB(14, 6, 14, 6),
-                              decoration: BoxDecoration(
-                                color: const Color(0xA618181B),
-                                borderRadius: BorderRadius.circular(16),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.14),
-                                ),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Color(0x59000000),
-                                    blurRadius: 24,
-                                    offset: Offset(0, 8),
-                                  ),
-                                ],
+                        padding: LexinemaColors.isClassic
+                            ? const EdgeInsets.fromLTRB(12, 24, 12, 8)
+                            : EdgeInsets.fromLTRB(
+                                LexinemaColors.isLiquidGlass ? 22 : 16,
+                                22,
+                                LexinemaColors.isLiquidGlass ? 22 : 16,
+                                LexinemaColors.isLiquidGlass ? 16 : 12,
                               ),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _trickSlider(),
+                        child: GlassSurface(
+                          darkOverlay: true,
+                          sigma: _controlsVisible
+                              ? LexinemaColors.glassBlurSigma
+                              : 0.0,
+                          borderRadius: BorderRadius.circular(
+                            LexinemaColors.isClassic
+                                ? 0
+                                : LexinemaColors.pillRadius,
+                          ),
+                          color: LexinemaColors.isClassic
+                              ? Colors.transparent
+                              : LexinemaColors.playerOverlaySurface,
+                          border: !LexinemaColors.isClassic,
+                          showShadow: !LexinemaColors.isClassic,
+                          padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _trickSlider(),
                             Row(
                               children: [
                                 // 左组（原版取证：快退15 / 播放 / 快进15 / 时间）。
@@ -2341,9 +2530,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                 ),
                               ],
                             ),
-                                ],
-                              ),
-                            ),
+                            ],
                           ),
                         ),
                       ),
@@ -3179,6 +3366,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
             setState(() => _controlsLocked = next);
             if (!next) _pokeControls();
           },
+          onOpenVideoVersions: () {
+            Navigator.of(ctx).pop();
+            unawaited(_openVideoVersionsDialog(context));
+          },
           onTogglePictureInPicture: () {
             Navigator.of(ctx).pop();
             unawaited(_togglePictureInPicture());
@@ -3625,8 +3816,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
-  /// 右侧「播放详情」面板（贴在信息栏 ⓘ 按钮下方，并行采集 mpv 音视频/HDR/解码/缓冲属性）。
+  /// 右侧「播放详情」面板（1.3.0：打开时收起其他已展开侧栏，避免叠在一起）。
   Future<void> _detailsMenu(BuildContext context) async {
+    if (_showPlaylist) {
+      setState(() => _showPlaylist = false);
+    }
     final rows = await _collectDetails();
     if (!mounted || !context.mounted) return;
     await showPlayerPopover(
@@ -3741,18 +3935,226 @@ class _PlayerScreenState extends State<PlayerScreen> {
     return snapshot.buildRows();
   }
 
-  /// 播放速度浮层（原版 `_RateMenu`）：六档竖排，当前档打勾。
+  /// 播放速度浮层（1.3.0：扩展 3.0x / 4.0x + 自定义 0.5x–4.0x 步长 0.05）。
   Future<void> _rateMenu(BuildContext context) async {
     await showPlayerPopover(
       context: context,
       anchor: _anchorOf(_rateButtonKey),
-      width: 110,
+      width: 136,
       builder: (ctx) => RateMenuPanel(
         rate: _rate,
+        extended: true,
         onSelect: (value) {
           Navigator.of(ctx).pop();
           unawaited(_setRate(value));
         },
+        onCustom: () {
+          Navigator.of(ctx).pop();
+          unawaited(_customRateDialog(context));
+        },
+      ),
+    );
+  }
+
+  Future<void> _customRateDialog(BuildContext context) async {
+    final zh = S.locale.languageCode == 'zh';
+    var value = ((_rate * 20).round() / 20.0).clamp(0.5, 4.0);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(zh ? '自定义播放速度' : 'Custom playback speed'),
+          content: SizedBox(
+            width: 320,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '${value.toStringAsFixed(2)}×',
+                  style: const TextStyle(
+                      fontSize: 22, fontWeight: FontWeight.w700),
+                ),
+                Slider(
+                  min: 0.5,
+                  max: 4.0,
+                  divisions: 70, // 0.05 步长
+                  value: value,
+                  onChanged: (v) {
+                    final snapped = ((v * 20).round() / 20.0).clamp(0.5, 4.0);
+                    setDialogState(() => value = snapped);
+                    unawaited(_setRate(snapped));
+                  },
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    TextButton(
+                      onPressed: () {
+                        setDialogState(() => value = 1.0);
+                        unawaited(_setRate(1.0));
+                      },
+                      child: Text(S.resetDefaults),
+                    ),
+                    FilledButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: Text(S.close),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 1.3.0：播放中切换视频版本（Shift+V）——支持同服务器多版本与跨服务器同名影片切换，保留当前播放进度。
+  Future<void> _openVideoVersionsDialog(BuildContext context) async {
+    final app = context.read<AppState>();
+    final current = (app.queueIndex >= 0 && app.queueIndex < app.queue.length)
+        ? app.queue[app.queueIndex]
+        : null;
+    if (current == null) return;
+    final zh = S.locale.languageCode == 'zh';
+    final pos = _position;
+
+    final choices = <({
+      String title,
+      String subtitle,
+      Future<void> Function() apply,
+    })>[];
+
+    // 1. 当前条目所属服务器的多版本（MediaSources）
+    if (current.sourceId != null && current.remoteItemId != null) {
+      final src = app.sourceInstance(current.sourceId!);
+      if (src is JellyfinEmbySource) {
+        try {
+          final detail = await src.itemDetail(current.remoteItemId!);
+          final versions = detail?.item.mediaVersions ?? const <MediaVersion>[];
+          for (final v in versions) {
+            choices.add((
+              title: v.displayLabel,
+              subtitle: zh ? '当前服务器版本' : 'Same server version',
+              apply: () async {
+                final next = await app.makeQueueItem(
+                  key: current.key,
+                  title: current.title,
+                  target: StreamTarget(url: v.streamRef, headers: v.headers),
+                  posterUrl: current.posterUrl,
+                  sourceId: current.sourceId,
+                  remoteItemId: current.remoteItemId,
+                  startPosition: pos,
+                  entryKind: current.entryKind,
+                  year: current.year,
+                  overview: current.overview,
+                  seriesId: current.seriesId,
+                  seriesName: current.seriesName,
+                  seasonNumber: current.seasonNumber,
+                  episodeNumber: current.episodeNumber,
+                );
+                final q = List<QueueItem>.of(app.queue);
+                q[app.queueIndex] = next;
+                app.playNow(q, index: app.queueIndex);
+              },
+            ));
+          }
+        } catch (_) {}
+      }
+    }
+
+    // 2. 跨其他媒体服务器搜索同名影片/剧集
+    final query = (current.seriesName?.isNotEmpty == true
+            ? current.seriesName!
+            : current.title)
+        .trim();
+    if (query.isNotEmpty) {
+      for (final cfg in app.sourceConfigs) {
+        if (!isServerSourceKind(cfg.kind) || cfg.id == current.sourceId) {
+          continue;
+        }
+        final src = app.sourceInstance(cfg.id);
+        if (src is! JellyfinEmbySource) continue;
+        try {
+          await app.loginSource(cfg.id);
+          final hits = await app.catalogService.search(src, query);
+          for (final hit in hits.where((h) => !h.isFolder).take(5)) {
+            choices.add((
+              title: hit.title,
+              subtitle: cfg.name,
+              apply: () async {
+                final next = await app.makeQueueItem(
+                  key: '${cfg.id}:${hit.id}',
+                  title: hit.title,
+                  target: StreamTarget(url: hit.streamRef, headers: hit.headers),
+                  posterUrl: hit.stillUrl ?? hit.posterUrl,
+                  sourceId: cfg.id,
+                  remoteItemId: hit.id,
+                  startPosition: pos,
+                  entryKind: hit.type,
+                  year: hit.year,
+                  overview: hit.overview,
+                  seriesId: hit.seriesId,
+                  seriesName: hit.seriesName,
+                  seasonNumber: hit.seasonNumber,
+                  episodeNumber: hit.episodeNumber,
+                );
+                final q = List<QueueItem>.of(app.queue);
+                q[app.queueIndex] = next;
+                app.playNow(q, index: app.queueIndex);
+              },
+            ));
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!mounted || !context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(zh ? '切换视频版本' : 'Video versions'),
+        content: SizedBox(
+          width: 420,
+          child: choices.isEmpty
+              ? Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 16),
+                  child: Text(
+                    zh
+                        ? '当前条目暂无其他可切换的视频版本。'
+                        : 'No other video versions found for this item.',
+                  ),
+                )
+              : ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 340),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: choices.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final c = choices[i];
+                      return ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.video_file_outlined, size: 18),
+                        title: Text(c.title,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(c.subtitle,
+                            style: const TextStyle(fontSize: 11.5)),
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          unawaited(c.apply());
+                        },
+                      );
+                    },
+                  ),
+                ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(S.close),
+          ),
+        ],
       ),
     );
   }
@@ -3844,13 +4246,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// `序号  标题  … 时间`，当前章节整行高亮（白字 + 浅底）。
   Widget _chaptersPanel() {
     final current = _currentChapterIndex();
+    final isLiquid = LexinemaColors.isLiquidGlass;
     return Positioned(
-      top: 0,
-      right: 0,
-      bottom: 0,
+      top: isLiquid ? 12 : 0,
+      right: isLiquid ? 12 : 0,
+      bottom: isLiquid ? 12 : 0,
       width: 300,
-      child: Container(
-        color: LexinemaColors.overlaySidebar,
+      child: GlassSurface(
+        darkOverlay: true,
+        borderRadius: isLiquid
+            ? BorderRadius.circular(LexinemaColors.panelRadius)
+            : BorderRadius.zero,
+        color: LexinemaColors.isClassic
+            ? LexinemaColors.overlaySidebar
+            : LexinemaColors.playerOverlaySurface,
+        border: isLiquid,
+        showShadow: isLiquid,
         child: Column(
           children: [
             SizedBox(
@@ -3946,13 +4357,22 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Widget _playlistPanel(AppState app) {
     // 原版形态：右侧滑出的抽屉（取证 2026-10-18）。Stack 的非定位子项
     // 默认落左上角，必须显式 Positioned 贴右。
+    final isLiquid = LexinemaColors.isLiquidGlass;
     return Positioned(
-      top: 0,
-      right: 0,
-      bottom: 0,
-      child: Container(
-        width: 300,
-        color: LexinemaColors.overlaySidebar,
+      top: isLiquid ? 12 : 0,
+      right: isLiquid ? 12 : 0,
+      bottom: isLiquid ? 12 : 0,
+      width: 300,
+      child: GlassSurface(
+        darkOverlay: true,
+        borderRadius: isLiquid
+            ? BorderRadius.circular(LexinemaColors.panelRadius)
+            : BorderRadius.zero,
+        color: LexinemaColors.isClassic
+            ? LexinemaColors.overlaySidebar
+            : LexinemaColors.playerOverlaySurface,
+        border: isLiquid,
+        showShadow: isLiquid,
         child: Column(
           children: [
             ListTile(

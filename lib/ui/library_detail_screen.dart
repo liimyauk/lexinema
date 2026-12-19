@@ -87,6 +87,8 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
   String _error = '';
   bool _needsReauth = false;
   CatalogFilters? _filters;
+  bool _filtersLoaded = false;
+  int _reloadSeq = 0;
   final ScrollController _scroll = ScrollController();
 
   /// 库详情页自己的 Scaffold（嵌在 AppShell 的 Scaffold 里；
@@ -105,8 +107,7 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
     super.initState();
     _query = _loadPrefs();
     _scroll.addListener(_onScroll);
-    _reload();
-    _loadFilters();
+    _reload(initial: true);
   }
 
   @override
@@ -197,18 +198,36 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
   /// （重）取第一页。排序/筛选变化、收藏/已看动作、手动刷新后都走这里；
   /// 清空旧条目立即转圈（P17 实测反馈：旧条目保留时数据不变，
   /// 用户把刷新当成「点了没反应」）。
-  Future<void> _reload({bool keepScroll = false}) async {
+  ///
+  /// [initial] = true 时在 `initState` 中调用，避免同步触发 `setState`；
+  /// 首屏列表完成后再后台拉取筛选维度，避免并发 `Items/Filters` 404 回退
+  /// `Limit=2000` 与首屏列表争抢连接。
+  Future<void> _reload({bool keepScroll = false, bool initial = false}) async {
     final src = _source;
-    if (src == null) return;
-    setState(() {
-      _loading = true;
-      _items = const [];
-      _error = '';
-    });
+    if (src == null) {
+      if (!initial && mounted) {
+        setState(() {
+          _loading = false;
+          _error = S.serverUnavailable;
+        });
+      } else {
+        _loading = false;
+        _error = S.serverUnavailable;
+      }
+      return;
+    }
+    final seq = ++_reloadSeq;
+    if (!initial) {
+      setState(() {
+        _loading = true;
+        _items = const [];
+        _error = '';
+      });
+    }
     try {
       await _app.loginSource(widget.sourceId);
       _needsReauth = false;
-      final page = await _app.catalogService.page(
+      var page = await _app.catalogService.page(
         src,
         _parentId,
         _query,
@@ -217,7 +236,24 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
         recursive: _recursive,
         includeItemTypes: _includeItemTypes,
       );
-      if (!mounted) return;
+      // 无活跃筛选时若偶发返回空页，短延迟自动重试一次（防止瞬时响应异常留白）。
+      if (mounted &&
+          seq == _reloadSeq &&
+          !_query.isActive &&
+          (page == null || page.items.isEmpty)) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted || seq != _reloadSeq) return;
+        page = await _app.catalogService.page(
+          src,
+          _parentId,
+          _query,
+          startIndex: 0,
+          limit: _pageSize,
+          recursive: _recursive,
+          includeItemTypes: _includeItemTypes,
+        );
+      }
+      if (!mounted || seq != _reloadSeq) return;
       _scrollToTop(keepScroll);
       setState(() {
         _items = page?.items ?? const [];
@@ -225,7 +261,11 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
         _loading = false;
         _loadMoreFailed = false;
       });
+      if (!_filtersLoaded) {
+        _loadFilters();
+      }
     } catch (e) {
+      if (!mounted || seq != _reloadSeq) return;
       _handleError(e);
     }
   }
@@ -279,6 +319,8 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
   /// 筛选抽屉的动态维度（`/Items/Filters`；404 的老版 Emby 从库条目
   /// 本地推导，见 [RemoteMediaCatalogService.filtersRelaxed]）。
   Future<void> _loadFilters() async {
+    if (_filtersLoaded) return;
+    _filtersLoaded = true;
     final src = _source;
     if (src == null) return;
     try {
@@ -288,6 +330,7 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
       if (mounted) setState(() => _filters = filters);
     } catch (_) {
       // 维度拉取失败不打断浏览；抽屉里显示为空。
+      _filtersLoaded = false;
     }
   }
 
@@ -384,7 +427,10 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
               tooltip: S.filter,
               icon: Icons.filter_list_rounded,
               active: _query.isActive,
-              onTap: () => _scaffoldKey.currentState?.openEndDrawer(),
+              onTap: () {
+                _loadFilters();
+                _scaffoldKey.currentState?.openEndDrawer();
+              },
             ),
             const SizedBox(width: 6),
             _sortButton(),
@@ -405,12 +451,13 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
       child: Material(
         color: active
             ? LexinemaColors.accent.withValues(alpha: 0.16)
-            : LexinemaColors.card,
+            : LexinemaColors.glassSurface,
         shape: CircleBorder(
           side: BorderSide(
             color: active
                 ? LexinemaColors.accent.withValues(alpha: 0.5)
-                : LexinemaColors.divider,
+                : LexinemaColors.glassBorder,
+            width: LexinemaColors.isClassic ? 1.0 : 0.6,
           ),
         ),
         child: InkWell(
@@ -514,6 +561,11 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
       return InfuseEmptyState(
         icon: Icons.filter_alt_off_rounded,
         title: S.emptyLibraryFilter,
+        action: OutlinedButton.icon(
+          onPressed: () => _reload(),
+          icon: const Icon(Icons.refresh_rounded, size: 16),
+          label: Text(S.refresh),
+        ),
       );
     }
     return GridView.builder(

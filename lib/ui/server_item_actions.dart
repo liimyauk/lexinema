@@ -85,7 +85,7 @@ class ServerItemActions {
           posterUrl: e.stillUrl ?? e.posterUrl,
           sourceId: sourceId,
           remoteItemId: e.id,
-          startPosition: isTarget && pos != null && pos > 0
+          startPosition: pos != null && pos > 0
               ? Duration(microseconds: pos ~/ 10)
               : null,
           entryKind: e.type,

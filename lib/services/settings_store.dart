@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -801,6 +802,91 @@ class SettingsStore {
     }
     return null;
   }
+
+  // ---------- 1.3.0 外观 / 播放 / 搜索历史 / 弹幕源记忆 ----------
+
+  static const String keyInterfaceStyle = 'settings.appearance.style';
+  static const String keyShowServerCarousel =
+      'settings.appearance.showServerCarousel';
+  static const String keySidebarWidth = 'settings.appearance.sidebarWidth';
+  static const String keyRememberSpeed = 'settings.player.rememberSpeed';
+  static const String keyPlaybackSpeed = 'settings.player.playbackSpeed';
+  static const String keyDragToMoveWindow = 'settings.player.dragToMoveWindow';
+  static const String keyPlayerAlwaysOnTop = 'settings.player.alwaysOnTop';
+  static const String keySearchHistory = 'settings.search.history';
+  static const String keyLastDanmakuSource = 'settings.danmaku.lastSearchSource';
+
+  static const double defaultSidebarWidth = 220.0;
+  static const int maxSearchHistory = 20;
+
+  InterfaceStyle get interfaceStyle =>
+      InterfaceStyle.fromWire(_values[keyInterfaceStyle] as String?);
+  Future<void> setInterfaceStyle(InterfaceStyle style) =>
+      setValue(keyInterfaceStyle, style.wire);
+
+  bool get showServerCarousel => _bool(keyShowServerCarousel, true);
+  Future<void> setShowServerCarousel(bool value) =>
+      setValue(keyShowServerCarousel, value);
+
+  double get sidebarWidth =>
+      _double(keySidebarWidth, defaultSidebarWidth).clamp(170.0, 340.0);
+  Future<void> setSidebarWidth(double value) =>
+      setValue(keySidebarWidth, value.clamp(170.0, 340.0));
+
+  bool get rememberSpeed => _bool(keyRememberSpeed, true);
+  Future<void> setRememberSpeed(bool value) =>
+      setValue(keyRememberSpeed, value);
+
+  double get playbackSpeed => _double(keyPlaybackSpeed, 1.0).clamp(0.5, 4.0);
+  Future<void> setPlaybackSpeed(double value) =>
+      setValue(keyPlaybackSpeed, value.clamp(0.5, 4.0));
+
+  bool get dragToMoveWindow => _bool(keyDragToMoveWindow, true);
+  Future<void> setDragToMoveWindow(bool value) =>
+      setValue(keyDragToMoveWindow, value);
+
+  bool get playerAlwaysOnTop => _bool(keyPlayerAlwaysOnTop, false);
+  Future<void> setPlayerAlwaysOnTop(bool value) =>
+      setValue(keyPlayerAlwaysOnTop, value);
+
+  String get lastDanmakuSource => _string(keyLastDanmakuSource, '');
+  Future<void> setLastDanmakuSource(String value) =>
+      setValue(keyLastDanmakuSource, value);
+
+  /// 全局搜索与各服务器搜索共用的搜索历史（最多保留 20 条，最新在前）。
+  List<String> get searchHistory {
+    final raw = _string(keySearchHistory, '');
+    if (raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .take(maxSearchHistory)
+            .toList(growable: false);
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  Future<void> addSearchHistory(String query) async {
+    final clean = query.trim();
+    if (clean.isEmpty) return;
+    final list = searchHistory.where((e) => e != clean).toList();
+    list.insert(0, clean);
+    if (list.length > maxSearchHistory) {
+      list.removeRange(maxSearchHistory, list.length);
+    }
+    await setValue(keySearchHistory, jsonEncode(list));
+  }
+
+  Future<void> removeSearchHistory(String query) async {
+    final list = searchHistory.where((e) => e != query).toList();
+    await setValue(keySearchHistory, jsonEncode(list));
+  }
+
+  Future<void> clearSearchHistory() => setValue(keySearchHistory, '[]');
 
   // ---------- 类型读取 ----------
 

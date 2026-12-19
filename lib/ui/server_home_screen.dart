@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -17,6 +18,7 @@ import 'section_items_screen.dart';
 import 'server_item_actions.dart';
 import 'widgets/cached_remote_image.dart';
 import 'widgets/catalog_card.dart';
+import 'widgets/glass_surface.dart';
 import 'widgets/infuse_widgets.dart';
 
 /// Infuse 风格的媒体服务器首页：
@@ -53,6 +55,8 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
   String _error = '';
   bool _needsReauth = false;
   bool _busy = false;
+  /// 1.3.1 服务器顶部胶囊分段：0=首页，1=收藏，2=搜索。
+  int _serverTab = 0;
   String _searchTerm = '';
   final _search = TextEditingController();
   List<CatalogItem>? _searchResults;
@@ -313,15 +317,18 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
 
   Future<void> _searchServer(String term) async {
     final src = _source;
-    if (src == null || term.trim().isEmpty) return;
+    final clean = term.trim();
+    if (src == null || clean.isEmpty) return;
+    unawaited(_app.saveSetting((s) => s.addSearchHistory(clean)));
     setState(() {
+      _serverTab = 2;
       _busy = true;
       _error = '';
-      _searchTerm = term.trim();
+      _searchTerm = clean;
       _searchResults = null;
     });
     try {
-      final items = await _app.catalogService.search(src, term.trim());
+      final items = await _app.catalogService.search(src, clean);
       if (mounted) setState(() => _searchResults = items);
     } catch (e) {
       _handleError(e);
@@ -332,8 +339,10 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
 
   void _clearSearch() {
     _search.clear();
-    setState(() => _searchTerm = '');
-    _load(force: true);
+    setState(() {
+      _searchTerm = '';
+      _searchResults = null;
+    });
   }
 
   Future<void> _relogin() async {
@@ -405,16 +414,36 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
   }
 
   List<InfuseHeroSlide> _buildHeroSlides() {
-    final pool = <CatalogItem>[];
+    // 1.3.0：轮播图交替展示最新电影和最近更新的剧集（无最新时兜底继续观看/接下来）。
+    final movies = <CatalogItem>[];
+    final shows = <CatalogItem>[];
+    final others = <CatalogItem>[];
     final seen = <String>{};
     for (final it in [
+      ...?_latest,
       ...?_resume,
       ...?_nextUp,
-      ...?_latest,
     ]) {
-      if (seen.add(it.id)) pool.add(it);
-      if (pool.length >= 5) break;
+      if (!seen.add(it.id)) continue;
+      if (it.type == 'Movie') {
+        movies.add(it);
+      } else if (it.isSeries || it.isEpisode) {
+        shows.add(it);
+      } else {
+        others.add(it);
+      }
     }
+    final pool = <CatalogItem>[];
+    var mi = 0, si = 0;
+    while (pool.length < 8 && (mi < movies.length || si < shows.length)) {
+      if (mi < movies.length) pool.add(movies[mi++]);
+      if (pool.length < 8 && si < shows.length) pool.add(shows[si++]);
+    }
+    for (final it in others) {
+      if (pool.length >= 8) break;
+      pool.add(it);
+    }
+
     return [
       for (final it in pool)
         InfuseHeroSlide(
@@ -423,9 +452,14 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
               : it.title,
           subtitle: it.seriesName != null && it.seriesName!.isNotEmpty
               ? _cleanEpisodeName(it)
-              : (it.year != null && it.year! > 0 ? '${it.year}' : null),
+              : null,
           overview: it.overview,
-          imageUrl: it.stillUrl ?? it.posterUrl,
+          imageUrl: it.backdropUrl ?? it.stillUrl ?? it.posterUrl,
+          fallbackImageUrl: it.posterUrl,
+          logoUrl: it.logoUrl,
+          rating: it.communityRating,
+          genres: it.genres,
+          officialRating: it.officialRating,
           badges: [
             if (it.year != null && it.year! > 0) '${it.year}',
             if (_episodeCode(it) != null) _episodeCode(it)!,
@@ -438,6 +472,32 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
     ];
   }
 
+  Future<void> _showCarouselContextMenu(Offset position) async {
+    final zh = S.locale.languageCode == 'zh';
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final action = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(
+        position.dx,
+        position.dy,
+        overlay.size.width - position.dx,
+        overlay.size.height - position.dy,
+      ),
+      items: [
+        PopupMenuItem<String>(
+          value: 'disable_carousel',
+          child: Text(
+            zh ? '关闭轮播图' : 'Turn off carousel',
+            style: TextStyle(fontSize: 13, color: LexinemaColors.textPrimary),
+          ),
+        ),
+      ],
+    );
+    if (action == 'disable_carousel' && mounted) {
+      await _app.saveSetting((s) => s.setShowServerCarousel(false));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
@@ -448,117 +508,271 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
         break;
       }
     }
-    return Column(
+    final showHero = _serverTab == 0 &&
+        app.settings.showServerCarousel &&
+        _error.isEmpty &&
+        _resume != null &&
+        _buildHeroSlides().isNotEmpty;
+
+    return Stack(
       children: [
-        PageHeader(
-          title: cfg?.name ?? S.servers,
-          leading: widget.onCloseBranch == null
-              ? null
-              : IconButton(
-                  tooltip: S.home,
-                  onPressed: widget.onCloseBranch,
-                  icon: Icon(Icons.home_outlined,
-                      size: 20, color: LexinemaColors.textSecondary),
-                ),
-          actions: [
-            SizedBox(
-              width: 240,
-              height: 34,
-              child: TextField(
-                controller: _search,
-                style:
-                    TextStyle(fontSize: 13, color: LexinemaColors.textPrimary),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: S.searchInServer,
-                  hintStyle: TextStyle(
-                      fontSize: 12.5, color: LexinemaColors.textSecondary),
-                  prefixIcon: Icon(Icons.search,
-                      size: 16, color: LexinemaColors.textSecondary),
-                  suffixIcon: _searchTerm.isEmpty
-                      ? null
-                      : IconButton(
-                          padding: EdgeInsets.zero,
-                          icon: Icon(Icons.close,
-                              size: 15, color: LexinemaColors.textSecondary),
-                          onPressed: _clearSearch,
-                        ),
-                  filled: true,
-                  fillColor: LexinemaColors.card,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 6),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-                onSubmitted: _searchServer,
-              ),
-            ),
-            const SizedBox(width: 8),
-            if (app.sourceNeedsReauth(widget.sourceId) || _needsReauth)
-              TextButton(
-                onPressed: _relogin,
-                child: Text(S.relogin),
-              ),
-            if (_views != null && _views!.isNotEmpty)
-              IconButton(
-                tooltip: S.locale.languageCode == 'zh'
-                    ? '管理媒体库'
-                    : 'Manage libraries',
-                onPressed: _openManageLibrariesDialog,
-                icon: Icon(Icons.tune_rounded,
-                    size: 20, color: LexinemaColors.textSecondary),
-              ),
-            IconButton(
-              tooltip: S.refresh,
-              onPressed: () => _load(force: true),
-              icon: Icon(Icons.refresh,
-                  size: 20, color: LexinemaColors.textSecondary),
-            ),
-          ],
+        Positioned.fill(
+          child: _body(
+            showHero: showHero,
+            topContentPadding: showHero ? 0 : 62,
+          ),
         ),
-        Expanded(child: _body()),
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          child: _floatingTopBar(app, cfg?.name ?? S.servers),
+        ),
       ],
     );
   }
 
-  Widget _body() {
+  /// Vidzer 1.3.1 悬浮毛玻璃/液态玻璃顶栏：左服务器名 + 中胶囊分段 + 右圆形工具按钮。
+  Widget _floatingTopBar(AppState app, String serverName) {
+    final sigma = LexinemaColors.glassBlurSigma;
+    final tabs = [S.home, S.favorites, S.search];
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final narrow = constraints.maxWidth < 540;
+            return Row(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: _glassPill(
+                          sigma: sigma,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 14, vertical: 7),
+                            child: Text(
+                              serverName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: LexinemaColors.textPrimary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // 中央胶囊分段（窄窗下收成下拉菜单防止顶栏溢出，对齐 1.3.0）
+                if (narrow)
+                  _glassPill(
+                    sigma: sigma,
+                    child: PopupMenuButton<int>(
+                      tooltip: tabs[_serverTab],
+                      initialValue: _serverTab,
+                      onSelected: (i) => setState(() => _serverTab = i),
+                      itemBuilder: (_) => [
+                        for (var i = 0; i < tabs.length; i++)
+                          CheckedPopupMenuItem<int>(
+                            value: i,
+                            checked: _serverTab == i,
+                            child: Text(tabs[i]),
+                          ),
+                      ],
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              tabs[_serverTab],
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: LexinemaColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(Icons.keyboard_arrow_down_rounded,
+                                size: 16, color: LexinemaColors.textSecondary),
+                          ],
+                        ),
+                      ),
+                    ),
+                  )
+                else
+                  _glassPill(
+                    sigma: sigma,
+                    child: Padding(
+                      padding: const EdgeInsets.all(3),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < tabs.length; i++)
+                            MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () => setState(() => _serverTab = i),
+                                behavior: HitTestBehavior.opaque,
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  curve: Curves.easeOutCubic,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16, vertical: 6),
+                                  decoration: BoxDecoration(
+                                    color: _serverTab == i
+                                        ? (LexinemaColors.isLight
+                                            ? Colors.black.withValues(alpha: 0.09)
+                                            : Colors.white.withValues(alpha: 0.16))
+                                        : Colors.transparent,
+                                    borderRadius: BorderRadius.circular(
+                                      LexinemaColors.isLiquidGlass
+                                          ? 18
+                                          : (LexinemaColors.isClassic ? 5 : 10),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    tabs[i],
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: _serverTab == i
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                      color: LexinemaColors.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                Expanded(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      if (app.sourceNeedsReauth(widget.sourceId) || _needsReauth)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: _glassPill(
+                            sigma: sigma,
+                            child: TextButton(
+                              onPressed: _relogin,
+                              child: Text(S.relogin),
+                            ),
+                          ),
+                        ),
+                      if (_views != null && _views!.isNotEmpty) ...[
+                        _glassCircleButton(
+                          sigma: sigma,
+                          tooltip: S.locale.languageCode == 'zh'
+                              ? '管理媒体库'
+                              : 'Manage libraries',
+                          icon: Icons.filter_list_rounded,
+                          onTap: _openManageLibrariesDialog,
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      _glassCircleButton(
+                        sigma: sigma,
+                        tooltip: S.refresh,
+                        icon: Icons.refresh_rounded,
+                        onTap: () => _load(force: true),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _glassPill({required double sigma, required Widget child}) {
+    return GlassSurface(
+      sigma: sigma,
+      borderRadius: BorderRadius.circular(LexinemaColors.pillRadius),
+      child: child,
+    );
+  }
+
+  Widget _glassCircleButton({
+    required double sigma,
+    required String tooltip,
+    required IconData icon,
+    required VoidCallback onTap,
+  }) {
+    final radius = BorderRadius.circular(LexinemaColors.isClassic ? 8 : 18);
+    return Tooltip(
+      message: tooltip,
+      child: GlassSurface(
+        sigma: sigma,
+        borderRadius: radius,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: radius,
+            onTap: onTap,
+            child: SizedBox(
+              width: 36,
+              height: 36,
+              child: Icon(icon, size: 18, color: LexinemaColors.textPrimary),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _body({required bool showHero, required double topContentPadding}) {
     if (_error.isNotEmpty) {
-      return Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          EmptyHint(text: _error, icon: Icons.cloud_off_outlined),
-          if (_needsReauth) ...[
-            const SizedBox(height: 12),
-            FilledButton(onPressed: _relogin, child: Text(S.relogin)),
+      return Padding(
+        padding: EdgeInsets.only(top: topContentPadding),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            EmptyHint(text: _error, icon: Icons.cloud_off_outlined),
+            if (_needsReauth) ...[
+              const SizedBox(height: 12),
+              FilledButton(onPressed: _relogin, child: Text(S.relogin)),
+            ],
           ],
-        ],
+        ),
       );
     }
-    if (_busy && _resume == null && _searchResults == null) {
+    if (_serverTab == 1) {
+      return _favoritesTabBody(topContentPadding);
+    }
+    if (_serverTab == 2) {
+      return _searchTabBody(topContentPadding);
+    }
+    if (_busy && _resume == null) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-    }
-    if (_searchTerm.isNotEmpty) {
-      final results = _searchResults;
-      if (results == null) return const SizedBox.shrink();
-      if (results.isEmpty) {
-        return EmptyHint(text: S.noMatches, icon: Icons.search_off_rounded);
-      }
-      return CatalogGrid(
-        items: results,
-        onOpen: (item) => _actions().open(context, item),
-        onToggleFavorite: (item) => _actions().toggleFavorite(item),
-        onTogglePlayed: (item) => _actions().togglePlayed(item),
-      );
     }
     if (_resume == null) return const SizedBox.shrink();
 
-    final heroSlides = _buildHeroSlides();
+    final heroSlides = showHero ? _buildHeroSlides() : const <InfuseHeroSlide>[];
     return ListView(
-      padding: const EdgeInsets.only(bottom: 32),
+      padding: EdgeInsets.only(top: topContentPadding, bottom: 32),
       children: [
-        if (heroSlides.isNotEmpty) InfuseHeroBanner(slides: heroSlides),
-        _viewsSection(),
+        if (heroSlides.isNotEmpty)
+          InfuseHeroBanner(
+            slides: heroSlides,
+            height: 360,
+            fullBleed: true,
+            onSecondaryTapUp: _showCarouselContextMenu,
+          ),
         _landscapeSection(
           title: S.tabContinue,
           items: _resume,
@@ -568,6 +782,7 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
             loader: () async => _resume!,
           ),
         ),
+        _viewsSection(),
         _landscapeSection(
           title: S.nextUpSection,
           items: _nextUp,
@@ -604,6 +819,178 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _favoritesTabBody(double topPadding) {
+    final favs = _favorites;
+    if (_busy && favs == null) {
+      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+    }
+    if (favs == null || favs.isEmpty) {
+      return Padding(
+        padding: EdgeInsets.only(top: topPadding),
+        child: EmptyHint(text: S.emptyFavorites, icon: Icons.favorite_border),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.only(top: topPadding),
+      child: CatalogGrid(
+        items: favs,
+        onOpen: (item) => _actions().open(context, item),
+        onToggleFavorite: (item) => _actions().toggleFavorite(item),
+        onTogglePlayed: (item) => _actions().togglePlayed(item),
+      ),
+    );
+  }
+
+  Widget _searchTabBody(double topPadding) {
+    final zh = S.locale.languageCode == 'zh';
+    final app = context.watch<AppState>();
+    final history = app.settings.searchHistory;
+    return Padding(
+      padding: EdgeInsets.only(top: topPadding),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(28, 8, 28, 8),
+            child: SizedBox(
+              height: 42,
+              child: TextField(
+                controller: _search,
+                autofocus: true,
+                style:
+                    TextStyle(fontSize: 14, color: LexinemaColors.textPrimary),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: S.searchInServer,
+                  hintStyle: TextStyle(
+                      fontSize: 13.5, color: LexinemaColors.textSecondary),
+                  prefixIcon: Icon(Icons.search_rounded,
+                      size: 19, color: LexinemaColors.textSecondary),
+                  suffixIcon: _searchTerm.isEmpty
+                      ? null
+                      : IconButton(
+                          icon: Icon(Icons.close_rounded,
+                              size: 16, color: LexinemaColors.textSecondary),
+                          onPressed: _clearSearch,
+                        ),
+                  filled: true,
+                  fillColor: LexinemaColors.isClassic
+                      ? LexinemaColors.card
+                      : LexinemaColors.styledSettingsCard,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius:
+                        BorderRadius.circular(LexinemaColors.pillRadius),
+                    borderSide: BorderSide(color: LexinemaColors.glassBorder),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius:
+                        BorderRadius.circular(LexinemaColors.pillRadius),
+                    borderSide:
+                        BorderSide(color: LexinemaColors.accent, width: 1.5),
+                  ),
+                ),
+                onSubmitted: _searchServer,
+              ),
+            ),
+          ),
+          Expanded(
+            child: _searchTerm.isEmpty
+                ? (history.isEmpty
+                    ? EmptyHint(
+                        text: S.searchInServer,
+                        icon: Icons.search_rounded,
+                      )
+                    : Padding(
+                        padding: const EdgeInsets.fromLTRB(28, 12, 28, 24),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Text(
+                                  zh ? '搜索历史' : 'Search History',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                    color: LexinemaColors.textPrimary,
+                                  ),
+                                ),
+                                const Spacer(),
+                                TextButton(
+                                  onPressed: () => app.saveSetting(
+                                      (s) => s.clearSearchHistory()),
+                                  child: Text(
+                                    zh ? '清空全部' : 'Clear All',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: LexinemaColors.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final term in history)
+                                  InputChip(
+                                    label: Text(
+                                      term,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: LexinemaColors.textPrimary,
+                                      ),
+                                    ),
+                                    backgroundColor: LexinemaColors.isClassic
+                                        ? LexinemaColors.card
+                                        : LexinemaColors.styledSettingsCard,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        LexinemaColors.pillRadius,
+                                      ),
+                                    ),
+                                    side: BorderSide(
+                                        color: LexinemaColors.glassBorder),
+                                    deleteIconColor:
+                                        LexinemaColors.textSecondary,
+                                    onPressed: () {
+                                      _search.text = term;
+                                      _search.selection =
+                                          TextSelection.collapsed(
+                                              offset: term.length);
+                                      _searchServer(term);
+                                    },
+                                    onDeleted: () => app.saveSetting(
+                                        (s) => s.removeSearchHistory(term)),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ))
+                : _busy && _searchResults == null
+                    ? const Center(
+                        child: CircularProgressIndicator(strokeWidth: 2))
+                    : (_searchResults == null || _searchResults!.isEmpty)
+                        ? EmptyHint(
+                            text: S.noMatches, icon: Icons.search_off_rounded)
+                        : CatalogGrid(
+                            items: _searchResults!,
+                            onOpen: (item) => _actions().open(context, item),
+                            onToggleFavorite: (item) =>
+                                _actions().toggleFavorite(item),
+                            onTogglePlayed: (item) =>
+                                _actions().togglePlayed(item),
+                          ),
+          ),
+        ],
+      ),
     );
   }
 

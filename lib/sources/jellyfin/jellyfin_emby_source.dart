@@ -464,6 +464,12 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
       stillUrl: d.isEpisode && d.episodeImageTag != null
           ? gateway.posterUrl(d.id, tag: d.episodeImageTag)
           : null,
+      backdropUrl: d.backdropItemId != null && d.backdropTag != null
+          ? gateway.backdropUrl(d.backdropItemId!, d.backdropTag!)
+          : null,
+      logoUrl: d.logoItemId != null && d.logoTag != null
+          ? gateway.logoUrl(d.logoItemId!, d.logoTag!, maxWidth: 640)
+          : null,
       headers: isPrimaryRemote ? const {} : serverHeaders,
       mediaVersions: versions,
     );

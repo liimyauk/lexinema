@@ -57,6 +57,7 @@ class PlaybackSettingsPanel extends StatelessWidget {
     this.onSelectVideoFit,
     this.controlsLocked = false,
     this.onToggleControlsLocked,
+    this.onOpenVideoVersions,
   });
 
   /// 当前播放模式（决定四个方块哪个高亮）。
@@ -81,6 +82,9 @@ class PlaybackSettingsPanel extends StatelessWidget {
 
   /// 切换锁定；null = 该行不显示。
   final VoidCallback? onToggleControlsLocked;
+
+  /// 1.3.0：切换视频版本（Shift+V）；null = 该行不显示（保留老测试契约）。
+  final VoidCallback? onOpenVideoVersions;
 
   /// 画面比例三片的显示顺序与文案（原版「适应 / 填满 / 拉伸」）。
   static const List<VideoFit> fitOrder = <VideoFit>[
@@ -194,6 +198,25 @@ class PlaybackSettingsPanel extends StatelessWidget {
               size: 18, color: LexinemaColors.overlayTextSecondary),
           onTap: onOpenChapters,
         ),
+        if (onOpenVideoVersions != null)
+          PlayerPopoverRow(
+            icon: Icons.video_settings_rounded,
+            title: S.locale.languageCode == 'zh' ? '视频版本' : 'Video versions',
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: const [
+                Text(
+                  '⇧V',
+                  style: TextStyle(
+                      fontSize: 11, color: LexinemaColors.overlayTextSecondary),
+                ),
+                SizedBox(width: 2),
+                Icon(Icons.chevron_right,
+                    size: 18, color: LexinemaColors.overlayTextSecondary),
+              ],
+            ),
+            onTap: onOpenVideoVersions,
+          ),
         const SizedBox(height: 9),
         PlayerPopoverRow(
           icon: Icons.play_circle_outline,
@@ -331,13 +354,29 @@ class RateMenuPanel extends StatelessWidget {
     super.key,
     required this.rate,
     required this.onSelect,
+    this.extended = false,
+    this.onCustom,
   });
 
   /// 原版菜单的六档（真机截图逐项核对）。
   static const List<double> presets = <double>[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
+  /// 1.3.0 扩展档位：新增 3.0× / 4.0×。
+  static const List<double> extendedPresets = <double>[
+    0.5,
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    2.0,
+    3.0,
+    4.0,
+  ];
+
   final double rate;
   final ValueChanged<double> onSelect;
+  final bool extended;
+  final VoidCallback? onCustom;
 
   /// 原版标签形态：`0.5x` / `0.75x` / `1.0x` / `1.25x` / `1.5x` / `2.0x`
   /// （真机截图逐项；整档**保留一位小数**，不写成 `1x`）。
@@ -350,12 +389,14 @@ class RateMenuPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final options = extended ? extendedPresets : presets;
+    final matchedPreset = options.any((v) => (rate - v).abs() < 0.001);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          for (final value in presets)
+          for (final value in options)
             InkWell(
               key: ValueKey<String>('rate-option-$value'),
               onTap: () => onSelect(value),
@@ -379,6 +420,45 @@ class RateMenuPanel extends StatelessWidget {
                 ),
               ),
             ),
+          if (onCustom != null) ...[
+            const PlayerPopoverDivider(),
+            InkWell(
+              key: const ValueKey<String>('rate-option-custom'),
+              onTap: onCustom,
+              child: SizedBox(
+                height: 36,
+                child: Row(
+                  children: [
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      width: 22,
+                      child: !matchedPreset
+                          ? const Icon(Icons.check, size: 14, color: Colors.white)
+                          : null,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        S.locale.languageCode == 'zh' ? '自定义' : 'Custom',
+                        style: const TextStyle(fontSize: 13.5, color: Colors.white),
+                      ),
+                    ),
+                    if (!matchedPreset)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: Text(
+                          '${rate.toStringAsFixed(2)}x',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: LexinemaColors.overlayTextSecondary,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

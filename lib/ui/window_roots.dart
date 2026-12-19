@@ -28,6 +28,7 @@ class LexinemaSubApp extends StatelessWidget {
     LexinemaColors.configure(
       brightness: resolvedBrightness(app.settings.uiThemeMode),
       accent: accent,
+      interfaceStyle: app.settings.interfaceStyle,
     );
     final locale = applyAppLocale(app.settings.uiLanguage);
     return MaterialApp(

@@ -10,6 +10,7 @@ import '../services/updates/update_service.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
 import 'widgets/cached_remote_image.dart';
+import 'widgets/glass_surface.dart';
 import 'widgets/lexinema_switch.dart';
 
 /// 设置页 —— 对齐原版独立「设置」窗口（900×820，AX 名称「设置」）的分区布局：
@@ -113,36 +114,43 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
+    final isLiquid = LexinemaColors.isLiquidGlass;
     // 设置窗口是独立 MaterialApp 的 home：这里必须有 Material 祖先，否则
     // Flutter 会给所有 Text 画上「缺失 Material」的黄色双下划线
     //（2026-10-18 真机截图暴露；主窗口内嵌时由 AppShell 的 Scaffold 兜住）。
     return Material(
       color: LexinemaColors.settingsBackground,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _rail(),
-          VerticalDivider(
-              width: 1, thickness: 1, color: LexinemaColors.settingsSeparator),
-          Expanded(
-            child: Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 780),
-                child: ListView(
-                  padding: const EdgeInsets.fromLTRB(26, 20, 26, 36),
-                  children: switch (_section) {
-                _SettingsSection.general => _generalSection(app),
-                _SettingsSection.play => _playSection(app),
-                _SettingsSection.danmaku => _danmakuSection(app),
-                _SettingsSection.extensions => _extensionsSection(app),
-                _SettingsSection.about => _aboutSection(app),
-              },
+      child: AmbientStyleBackdrop(
+        baseColor: LexinemaColors.settingsBackground,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _rail(),
+            if (!isLiquid)
+              VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: LexinemaColors.settingsSeparator),
+            Expanded(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 780),
+                  child: ListView(
+                    padding: const EdgeInsets.fromLTRB(26, 20, 26, 36),
+                    children: switch (_section) {
+                      _SettingsSection.general => _generalSection(app),
+                      _SettingsSection.play => _playSection(app),
+                      _SettingsSection.danmaku => _danmakuSection(app),
+                      _SettingsSection.extensions => _extensionsSection(app),
+                      _SettingsSection.about => _aboutSection(app),
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -150,34 +158,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // ══════════════════════════ 左侧分区导航 ══════════════════════════
 
   Widget _rail() {
-    return SizedBox(
-      // 原版导航宽 180（独立设置窗口取证）；windowed=false 为主窗口内嵌
-      // 的兼容口径（widget 测试），沿用 120。
-      width: widget.windowed ? 192 : 124,
-      child: Container(
-        color: LexinemaColors.settingsNav,
-        padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (widget.windowed) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 4, 10, 14),
-                child: Text(
-                  S.settings,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.3,
-                    color: LexinemaColors.settingsNavSelectedText,
-                  ),
+    final isLiquid = LexinemaColors.isLiquidGlass;
+    final isClassic = LexinemaColors.isClassic;
+    final navColumn = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 18, horizontal: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.windowed) ...[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 4, 10, 14),
+              child: Text(
+                S.settings,
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                  color: LexinemaColors.settingsNavSelectedText,
                 ),
               ),
-            ],
-            for (final section in _SettingsSection.values)
-              _railItem(section, _iconOf(section)),
+            ),
           ],
+          for (final section in _SettingsSection.values)
+            _railItem(section, _iconOf(section)),
+        ],
+      ),
+    );
+
+    final baseWidth = widget.windowed ? 192.0 : 124.0;
+    if (isClassic) {
+      return SizedBox(
+        width: baseWidth,
+        child: ColoredBox(
+          color: LexinemaColors.settingsNav,
+          child: navColumn,
         ),
+      );
+    }
+    if (isLiquid) {
+      return SizedBox(
+        width: baseWidth + (widget.windowed ? 12 : 8),
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            widget.windowed ? 12 : 8,
+            widget.windowed ? 12 : 8,
+            0,
+            widget.windowed ? 12 : 8,
+          ),
+          child: GlassSurface(
+            borderRadius: BorderRadius.circular(LexinemaColors.panelRadius),
+            color: LexinemaColors.styledSidebarSurface,
+            child: navColumn,
+          ),
+        ),
+      );
+    }
+    return SizedBox(
+      width: baseWidth,
+      child: GlassSurface(
+        borderRadius: BorderRadius.zero,
+        color: LexinemaColors.styledSidebarSurface,
+        showShadow: false,
+        border: false,
+        child: navColumn,
       ),
     );
   }
@@ -191,14 +234,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _SettingsSection.about => Icons.info_outline,
       };
 
+  Color _iconColorOf(_SettingsSection section) => switch (section) {
+        _SettingsSection.general => const Color(0xFF0A84FF),
+        _SettingsSection.play => const Color(0xFFFF9F0A),
+        _SettingsSection.danmaku => const Color(0xFF30D158),
+        _SettingsSection.extensions => const Color(0xFFBF5AF2),
+        _SettingsSection.about => const Color(0xFF64D2FF),
+      };
+
   Widget _railItem(_SettingsSection section, IconData icon) {
     final selected = _section == section;
+    final tint = _iconColorOf(section);
+    final radius = LexinemaColors.controlRadius;
     return Padding(
       padding: const EdgeInsets.only(bottom: 4),
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: InkWell(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(radius),
           onTap: () => setState(() => _section = section),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 160),
@@ -206,20 +259,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
             height: 38,
             padding: const EdgeInsets.symmetric(horizontal: 10),
             decoration: BoxDecoration(
-              color: selected ? LexinemaColors.tabSelected : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-              border: selected
+              color: selected
+                  ? LexinemaColors.styledSidebarSelected
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(radius),
+              border: selected && LexinemaColors.isClassic
                   ? Border.all(color: LexinemaColors.settingsSeparator)
                   : null,
             ),
             child: Row(
               children: [
-                Icon(
-                  icon,
-                  size: 18,
-                  color: selected
-                      ? LexinemaColors.accent
-                      : LexinemaColors.settingsNavText,
+                Container(
+                  width: 24,
+                  height: 24,
+                  decoration: BoxDecoration(
+                    color: selected ? tint : tint.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 14.5,
+                    color: selected ? Colors.white : tint,
+                  ),
                 ),
                 const SizedBox(width: 9),
                 Expanded(
@@ -268,6 +329,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: (color) =>
                 app.saveSetting((s) => s.setUiAccentColor(color)),
           ),
+        ),
+        _Row(
+          title: S.locale.languageCode == 'zh' ? '界面风格' : 'Interface Style',
+          subtitle: S.locale.languageCode == 'zh'
+              ? '切换液态玻璃、毛玻璃与经典简约界面风格'
+              : 'Choose between Liquid Glass, Frosted Glass, and Classic',
+          trailing: _Segment<InterfaceStyle>(
+            options: InterfaceStyle.values,
+            value: store.interfaceStyle,
+            labelOf: (style) => style.label,
+            onChanged: (style) =>
+                app.saveSetting((s) => s.setInterfaceStyle(style)),
+          ),
+        ),
+        _SwitchRow(
+          title: S.locale.languageCode == 'zh'
+              ? '服务器首页轮播图'
+              : 'Server home carousel',
+          subtitle: S.locale.languageCode == 'zh'
+              ? '在媒体服务器首页顶部轮流展示最新电影与最近更新剧集'
+              : 'Show featured movies and recently updated shows carousel on server home',
+          value: store.showServerCarousel,
+          onChanged: (v) =>
+              app.saveSetting((s) => s.setShowServerCarousel(v)),
         ),
         _Row(
           title: S.language,
@@ -398,6 +483,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: (language) => app.saveSetting(
                 (s) => s.setPreferredSubtitleLanguageValue(language)),
           ),
+        ),
+      ]),
+      _SectionTitle(S.locale.languageCode == 'zh' ? '倍速与窗口' : 'Speed & Window'),
+      _Card(children: [
+        _SwitchRow(
+          title: S.locale.languageCode == 'zh'
+              ? '记住播放速度'
+              : 'Remember playback speed',
+          subtitle: S.locale.languageCode == 'zh'
+              ? '下次播放时沿用上次使用的倍速'
+              : 'Reuse your last playback speed for the next video',
+          value: store.rememberSpeed,
+          onChanged: (v) => app.saveSetting((s) => s.setRememberSpeed(v)),
+        ),
+        _SwitchRow(
+          title: S.locale.languageCode == 'zh'
+              ? '按住画面拖动播放窗口'
+              : 'Drag video to move player window',
+          subtitle: S.locale.languageCode == 'zh'
+              ? '在播放画面空白区域按住拖拽即可移动播放窗口'
+              : 'Drag on the video area to reposition the player window',
+          value: store.dragToMoveWindow,
+          onChanged: (v) => app.saveSetting((s) => s.setDragToMoveWindow(v)),
         ),
       ]),
 
@@ -924,13 +1032,21 @@ class _Card extends StatelessWidget {
       }
       separated.add(children[i]);
     }
-    return Container(
-      decoration: BoxDecoration(
-        color: LexinemaColors.settingsCard,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: LexinemaColors.settingsSeparator),
-      ),
-      clipBehavior: Clip.antiAlias,
+    if (LexinemaColors.isClassic) {
+      return Container(
+        decoration: BoxDecoration(
+          color: LexinemaColors.settingsCard,
+          borderRadius: BorderRadius.circular(LexinemaColors.panelRadius),
+          border: Border.all(color: LexinemaColors.settingsSeparator),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: Column(children: separated),
+      );
+    }
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(LexinemaColors.panelRadius),
+      color: LexinemaColors.styledSettingsCard,
+      borderColor: LexinemaColors.glassBorder,
       child: Column(children: separated),
     );
   }
@@ -1110,14 +1226,21 @@ class _Link extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final radius = LexinemaColors.controlRadius;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: Material(
-        color: accent.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(8),
+        color: accent.withValues(
+            alpha: LexinemaColors.isLiquidGlass ? 0.16 : 0.12),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(radius),
+          side: LexinemaColors.isLiquidGlass
+              ? BorderSide(color: accent.withValues(alpha: 0.35))
+              : BorderSide.none,
+        ),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(radius),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
             child: Text(
@@ -1167,18 +1290,27 @@ class _Segment<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = Theme.of(context).colorScheme.primary;
+    final isLiquid = LexinemaColors.isLiquidGlass;
+    final isClassic = LexinemaColors.isClassic;
+    final outerRadius = LexinemaColors.pillRadius;
+    final innerRadius = isLiquid ? 18.0 : (isClassic ? 5.0 : 9.0);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: LexinemaColors.settingsSegment,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: LexinemaColors.settingsSegmentBorder),
+        color: LexinemaColors.styledSettingsSegment,
+        borderRadius: BorderRadius.circular(outerRadius),
+        border: Border.all(
+          color: isClassic
+              ? LexinemaColors.settingsSegmentBorder
+              : LexinemaColors.glassBorder,
+          width: isClassic ? 1.0 : 0.6,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           for (var i = 0; i < options.length; i++) ...[
-            if (i > 0 && LexinemaColors.isLight)
+            if (i > 0 && isClassic && LexinemaColors.isLight)
               Container(width: 1, height: 14, color: LexinemaColors.divider),
             MouseRegion(
               cursor: SystemMouseCursors.click,
@@ -1192,11 +1324,28 @@ class _Segment<T> extends StatelessWidget {
                       const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
                   decoration: BoxDecoration(
                     color: options[i] == value
-                        ? Color.alphaBlend(
-                            accent.withValues(alpha: 0.24),
-                            LexinemaColors.settingsSegment)
+                        ? (isLiquid
+                            ? Color.alphaBlend(
+                                accent.withValues(alpha: 0.22),
+                                LexinemaColors.glassSurface,
+                              )
+                            : Color.alphaBlend(
+                                accent.withValues(alpha: 0.24),
+                                LexinemaColors.settingsSegment,
+                              ))
                         : Colors.transparent,
-                    borderRadius: BorderRadius.circular(7),
+                    borderRadius: BorderRadius.circular(innerRadius),
+                    boxShadow: options[i] == value && !isClassic
+                        ? [
+                            BoxShadow(
+                              color: Colors.black.withValues(
+                                alpha: LexinemaColors.isLight ? 0.06 : 0.22,
+                              ),
+                              blurRadius: isLiquid ? 10 : 6,
+                              offset: const Offset(0, 2),
+                            ),
+                          ]
+                        : null,
                   ),
                   // 1.2.1 修复：按加粗字重预留固定宽度，英文界面切换选中项时
                   // 不再因字重变化而变宽闪动，同时保持单 Text 节点（无重复语义节点）。
@@ -1370,18 +1519,23 @@ class _Dropdown<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final radius = LexinemaColors.controlRadius;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
       decoration: BoxDecoration(
-        color: LexinemaColors.settingsSegment,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: LexinemaColors.settingsSegmentBorder),
+        color: LexinemaColors.styledSettingsSegment,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(
+          color: LexinemaColors.isClassic
+              ? LexinemaColors.settingsSegmentBorder
+              : LexinemaColors.glassBorder,
+        ),
       ),
       child: DropdownButton<T>(
         value: options.contains(value) ? value : options.first,
         isDense: true,
         underline: const SizedBox.shrink(),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(LexinemaColors.controlRadius + 2),
         dropdownColor: LexinemaColors.settingsCard,
         style: TextStyle(fontSize: 12, color: LexinemaColors.settingsRowTitle),
         iconSize: 14,

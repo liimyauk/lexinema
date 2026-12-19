@@ -416,6 +416,28 @@ enum SourceProxyMode {
       );
 }
 
+/// 界面风格（1.3.0：`settings.appearance.style` —— 液态玻璃 / 毛玻璃 / 经典简约）。
+enum InterfaceStyle {
+  liquidGlass('liquidGlass'),
+  frostedGlass('frostedGlass'),
+  classic('classic');
+
+  const InterfaceStyle(this.wire);
+
+  final String wire;
+
+  String get label => switch (this) {
+        liquidGlass => S.locale.languageCode == 'zh' ? '液态玻璃' : 'Liquid Glass',
+        frostedGlass => S.locale.languageCode == 'zh' ? '毛玻璃' : 'Frosted Glass',
+        classic => S.locale.languageCode == 'zh' ? '经典简约' : 'Classic',
+      };
+
+  static InterfaceStyle fromWire(String? value) => values.firstWhere(
+        (s) => s.wire == value,
+        orElse: () => InterfaceStyle.liquidGlass,
+      );
+}
+
 /// 字节数 → 原版「通用 → 存储」的占用文本（`22.1 MB` / `10.6 KB`）。
 ///
 /// 原版实测：图片缓存 `已占用 22.1 MB`、日志 `已占用 10.6 KB`（1024 进制、1 位小数）。

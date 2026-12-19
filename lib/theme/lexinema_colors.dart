@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../models/app_settings.dart';
+
 /// 一套界面配色（亮/暗各一份）。
 ///
 /// 色值证据（原版真机截图逐像素采样，不做主观估计）：
@@ -134,6 +136,7 @@ class LexinemaColors {
 
   static LexinemaPalette _palette = LexinemaPalette.dark;
   static Color _accent = accentFallback;
+  static InterfaceStyle _interfaceStyle = InterfaceStyle.liquidGlass;
 
   /// 暗色下的强调色兜底（亮色由 `settings.accentColor` 提供）。
   static const Color accentFallback = Color(0xFF4C8DFF);
@@ -144,13 +147,222 @@ class LexinemaColors {
   /// 当前是否亮色（内容页 key 用它强制 const 页面重建）。
   static bool get isLight => identical(_palette, LexinemaPalette.light);
 
+  /// 当前界面风格（液态玻璃 / 毛玻璃 / 经典简约）。
+  static InterfaceStyle get interfaceStyle => _interfaceStyle;
+
+  static bool get isLiquidGlass =>
+      _interfaceStyle == InterfaceStyle.liquidGlass;
+  static bool get isFrostedGlass =>
+      _interfaceStyle == InterfaceStyle.frostedGlass;
+  static bool get isClassic => _interfaceStyle == InterfaceStyle.classic;
+
+  /// 浮层与胶囊模糊强度（Classic=0，Frosted=14，LiquidGlass=24）。
+  static double get glassBlurSigma => switch (_interfaceStyle) {
+        InterfaceStyle.liquidGlass => 24.0,
+        InterfaceStyle.frostedGlass => 14.0,
+        InterfaceStyle.classic => 0.0,
+      };
+
+  /// 通用面板圆角（侧边栏岛 / 设置分组卡 / 展开面板 / 弹窗）。
+  static double get panelRadius => switch (_interfaceStyle) {
+        InterfaceStyle.liquidGlass => 18.0,
+        InterfaceStyle.frostedGlass => 13.0,
+        InterfaceStyle.classic => 8.0,
+      };
+
+  /// 悬浮胶囊/搜索栏/分段底槽圆角。
+  static double get pillRadius => switch (_interfaceStyle) {
+        InterfaceStyle.liquidGlass => 22.0,
+        InterfaceStyle.frostedGlass => 13.0,
+        InterfaceStyle.classic => 8.0,
+      };
+
+  /// 按钮/徽章/选中行圆角。
+  static double get controlRadius => switch (_interfaceStyle) {
+        InterfaceStyle.liquidGlass => 12.0,
+        InterfaceStyle.frostedGlass => 9.0,
+        InterfaceStyle.classic => 6.0,
+      };
+
+  /// 媒体卡片圆角。
+  static double get cardRadius => switch (_interfaceStyle) {
+        InterfaceStyle.liquidGlass => 14.0,
+        InterfaceStyle.frostedGlass => 11.0,
+        InterfaceStyle.classic => 7.0,
+      };
+
+  /// 悬浮胶囊/按钮表面底色（随界面风格与明暗主题变化）。
+  static Color get glassSurface {
+    if (_interfaceStyle == InterfaceStyle.classic) {
+      return isLight
+          ? const Color(0xF8F5F5F7)
+          : const Color(0xF5252528);
+    }
+    if (_interfaceStyle == InterfaceStyle.frostedGlass) {
+      return isLight
+          ? Colors.white.withValues(alpha: 0.74)
+          : const Color(0xFF232327).withValues(alpha: 0.74);
+    }
+    // Liquid Glass：更通透的高折射玻璃底色
+    return isLight
+        ? Colors.white.withValues(alpha: 0.56)
+        : const Color(0xFF202026).withValues(alpha: 0.52);
+  }
+
+  /// 悬浮胶囊/按钮高光描边色（Retina 0.5pt 柔和发丝边，避免生硬亮白框）。
+  static Color get glassBorder {
+    if (_interfaceStyle == InterfaceStyle.classic) {
+      return isLight ? const Color(0xFFDCDCE0) : const Color(0xFF3A3A3E);
+    }
+    if (isLight) {
+      return const Color(0xFF0F172A).withValues(
+        alpha: _interfaceStyle == InterfaceStyle.liquidGlass ? 0.065 : 0.08,
+      );
+    }
+    return Colors.white.withValues(
+      alpha: _interfaceStyle == InterfaceStyle.liquidGlass ? 0.11 : 0.08,
+    );
+  }
+
+  /// 液态玻璃专属的顶部折射高光渐变（柔和微光，毛玻璃与经典简约返回 null）。
+  static LinearGradient? get liquidSpecularGradient {
+    if (!isLiquidGlass) return null;
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      stops: const [0.0, 0.28, 1.0],
+      colors: isLight
+          ? [
+              Colors.white.withValues(alpha: 0.34),
+              Colors.white.withValues(alpha: 0.06),
+              Colors.white.withValues(alpha: 0.0),
+            ]
+          : [
+              Colors.white.withValues(alpha: 0.09),
+              Colors.white.withValues(alpha: 0.02),
+              Colors.white.withValues(alpha: 0.0),
+            ],
+    );
+  }
+
+  /// 面板投影（Classic 无投影，Frosted 轻投影，LiquidGlass 柔和漫反射阴影）。
+  static List<BoxShadow> get glassShadows {
+    if (isClassic) return const [];
+    if (isFrostedGlass) {
+      return [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: isLight ? 0.045 : 0.18),
+          blurRadius: 14,
+          offset: const Offset(0, 4),
+        ),
+      ];
+    }
+    return [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: isLight ? 0.06 : 0.30),
+        blurRadius: 28,
+        spreadRadius: -2,
+        offset: const Offset(0, 10),
+      ),
+      BoxShadow(
+        color: _accent.withValues(alpha: isLight ? 0.04 : 0.06),
+        blurRadius: 20,
+        spreadRadius: -6,
+        offset: const Offset(0, 2),
+      ),
+    ];
+  }
+
+  /// 侧边栏表面色（主窗口与设置窗口左栏通用）。
+  static Color get styledSidebarSurface {
+    if (isClassic) return sidebar;
+    if (isFrostedGlass) {
+      return isLight
+          ? const Color(0xFFF3F5F8).withValues(alpha: 0.86)
+          : const Color(0xFF252528).withValues(alpha: 0.84);
+    }
+    return isLight
+        ? const Color(0xFFF4F6FA).withValues(alpha: 0.78)
+        : const Color(0xFF242429).withValues(alpha: 0.72);
+  }
+
+  /// 侧边栏选中项底色。
+  static Color get styledSidebarSelected {
+    if (isClassic) return selected;
+    if (isFrostedGlass) {
+      return isLight
+          ? _accent.withValues(alpha: 0.13)
+          : Colors.white.withValues(alpha: 0.13);
+    }
+    return isLight
+        ? _accent.withValues(alpha: 0.17)
+        : Colors.white.withValues(alpha: 0.18);
+  }
+
+  /// 设置分组卡片表面色。
+  static Color get styledSettingsCard {
+    if (isClassic) return settingsCard;
+    if (isFrostedGlass) {
+      return isLight
+          ? Colors.white.withValues(alpha: 0.78)
+          : const Color(0xFF27272C).withValues(alpha: 0.76);
+    }
+    return isLight
+        ? Colors.white.withValues(alpha: 0.64)
+        : const Color(0xFF26262E).withValues(alpha: 0.54);
+  }
+
+  /// 设置分段控件外框底色。
+  static Color get styledSettingsSegment {
+    if (isClassic) return settingsSegment;
+    if (isFrostedGlass) {
+      return isLight
+          ? Colors.black.withValues(alpha: 0.05)
+          : Colors.white.withValues(alpha: 0.07);
+    }
+    return isLight
+        ? Colors.black.withValues(alpha: 0.06)
+        : Colors.white.withValues(alpha: 0.09);
+  }
+
+  /// 播放器暗色浮层（底部栏 / 顶部工具胶囊 / HUD / 弹出面板）表面色。
+  static Color get playerOverlaySurface {
+    if (isClassic) return const Color(0xF0222225);
+    if (isFrostedGlass) return const Color(0xBA1E1E22);
+    return const Color(0x881A1A20);
+  }
+
+  /// 播放器暗色浮层描边色。
+  static Color get playerOverlayBorder {
+    if (isClassic) return const Color(0xFF3A3A3E);
+    if (isFrostedGlass) return Colors.white.withValues(alpha: 0.09);
+    return Colors.white.withValues(alpha: 0.13);
+  }
+
+  /// 播放器暗色浮层顶部折射高光渐变（仅 Liquid Glass）。
+  static LinearGradient? get playerSpecularGradient {
+    if (!isLiquidGlass) return null;
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      stops: const [0.0, 0.30, 1.0],
+      colors: [
+        Colors.white.withValues(alpha: 0.10),
+        Colors.white.withValues(alpha: 0.02),
+        Colors.transparent,
+      ],
+    );
+  }
+
   /// 由两个 MaterialApp 在 build 首行调用（幂等）。
   static void configure({
     required Brightness brightness,
     required Color accent,
+    InterfaceStyle interfaceStyle = InterfaceStyle.liquidGlass,
   }) {
     _palette = LexinemaPalette.of(brightness);
     _accent = accent;
+    _interfaceStyle = interfaceStyle;
   }
 
   static Color get background => _palette.background;

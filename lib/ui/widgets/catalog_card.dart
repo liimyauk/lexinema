@@ -61,14 +61,17 @@ class _CatalogCardState extends State<CatalogCard> {
                 duration: const Duration(milliseconds: 180),
                 curve: Curves.easeOutCubic,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.cardRadius),
                   border: Border.all(
                     color: _hovered
                         ? LexinemaColors.accent.withValues(alpha: 0.55)
-                        : LexinemaColors.divider,
+                        : (LexinemaColors.isLiquidGlass
+                            ? LexinemaColors.glassBorder
+                            : LexinemaColors.divider),
                     width: _hovered ? 1.5 : 1,
                   ),
-                  boxShadow: _hovered
+                  boxShadow: _hovered && !LexinemaColors.isClassic
                       ? [
                           BoxShadow(
                             color: Colors.black.withValues(
@@ -81,7 +84,8 @@ class _CatalogCardState extends State<CatalogCard> {
                       : const [],
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.cardRadius - 1),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
