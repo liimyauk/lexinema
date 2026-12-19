@@ -31,6 +31,7 @@ class RemoteMediaCatalogService {
 
   final Map<String, _CacheEntry<List<CatalogView>>> _viewsCache = {};
   final Map<String, _CacheEntry<List<CatalogItem>>> _itemsCache = {};
+  final Map<String, _CacheEntry<CatalogFilters>> _filtersCache = {};
 
   /// 媒体库视图列表。
   Future<List<CatalogView>> views(
@@ -116,22 +117,26 @@ class RemoteMediaCatalogService {
       source.filters(parentId: parentId);
 
   /// 可筛选字段，带本地推导兜底（`/Items/Filters` 404 的老版 Emby
-  /// 从库条目全集收集维度；不缓存，进库详情页时取一次）。
+  /// 从库条目全集收集维度；缓存 5 分钟避免每次进媒体库重复触发 404 与 2000 条拉取）。
   Future<CatalogFilters> filtersRelaxed(
     JellyfinEmbySource source,
-    String parentId,
-  ) =>
-      source.filtersWithFallback(parentId: parentId);
+    String parentId, {
+    bool force = false,
+  }) =>
+      _cached(_filtersCache, '${source.id}:filters:$parentId', force,
+          () => source.filtersWithFallback(parentId: parentId));
 
   /// 清掉某个源的全部缓存（登出、手动刷新、条目被改后调用）。
   void invalidate(String sourceId) {
     _viewsCache.remove(sourceId);
     _itemsCache.removeWhere((key, _) => key.startsWith('$sourceId:'));
+    _filtersCache.removeWhere((key, _) => key.startsWith('$sourceId:'));
   }
 
   void clear() {
     _viewsCache.clear();
     _itemsCache.clear();
+    _filtersCache.clear();
   }
 
   Future<T> _cached<T>(

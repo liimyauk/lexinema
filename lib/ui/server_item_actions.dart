@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/queue_item.dart';
 import '../sources/jellyfin/jellyfin_emby_source.dart';
 import '../sources/media_source.dart';
 import '../state/app_state.dart';
@@ -51,11 +52,62 @@ class ServerItemActions {
 
   Future<void> play(BuildContext context, CatalogItem item) async {
     final app = context.read<AppState>();
+    // 单集从「继续观看 / 接下来 / 搜索」直接开播时，拉取同季剧集一起入队，
+    // 确保播放器内「上一集 / 下一集」与播完自动连播可用；超时或失败则直接播当前集。
+    List<CatalogItem> seasonEpisodes = const [];
+    final src = _source;
+    if (item.isEpisode &&
+        item.seriesId != null &&
+        item.seriesId!.isNotEmpty &&
+        src != null) {
+      try {
+        final all = await src
+            .catalogEpisodes(item.seriesId!, recursive: true)
+            .timeout(const Duration(seconds: 2));
+        final sameSeason = item.seasonNumber == null
+            ? all
+            : all.where((e) => e.seasonNumber == item.seasonNumber).toList();
+        if (sameSeason.any((e) => e.id == item.id)) {
+          seasonEpisodes = sameSeason;
+        }
+      } catch (_) {}
+    }
+
+    if (seasonEpisodes.length > 1) {
+      final queue = <QueueItem>[];
+      for (final e in seasonEpisodes) {
+        final isTarget = e.id == item.id;
+        final pos = isTarget ? item.positionTicks : e.positionTicks;
+        queue.add(await app.makeQueueItem(
+          key: '$sourceId:${e.id}',
+          title: e.title,
+          target: StreamTarget(url: e.streamRef, headers: e.headers),
+          posterUrl: e.stillUrl ?? e.posterUrl,
+          sourceId: sourceId,
+          remoteItemId: e.id,
+          startPosition: isTarget && pos != null && pos > 0
+              ? Duration(microseconds: pos ~/ 10)
+              : null,
+          entryKind: e.type,
+          year: e.year,
+          overview: e.overview,
+          seriesId: e.seriesId,
+          seriesName: e.seriesName,
+          seasonNumber: e.seasonNumber,
+          episodeNumber: e.episodeNumber,
+        ));
+      }
+      final idx = seasonEpisodes.indexWhere((e) => e.id == item.id);
+      app.playNow(queue, index: idx < 0 ? 0 : idx);
+      if (context.mounted) openPlayerScreen(context);
+      return;
+    }
+
     final qi = await app.makeQueueItem(
       key: '$sourceId:${item.id}',
       title: item.title,
       target: StreamTarget(url: item.streamRef, headers: item.headers),
-      posterUrl: item.posterUrl,
+      posterUrl: item.stillUrl ?? item.posterUrl,
       sourceId: sourceId,
       remoteItemId: item.id,
       // 「继续观看」的条目带着服务器进度续播。

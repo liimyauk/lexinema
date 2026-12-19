@@ -241,9 +241,8 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
                   child: ReorderableListView.builder(
                     shrinkWrap: true,
                     itemCount: ordered.length,
-                    onReorder: (oldIndex, newIndex) {
+                    onReorderItem: (oldIndex, newIndex) {
                       setDialogState(() {
-                        if (newIndex > oldIndex) newIndex -= 1;
                         final moved = ordered.removeAt(oldIndex);
                         ordered.insert(newIndex, moved);
                       });
@@ -379,6 +378,32 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
     return 'S${item.seasonNumber.toString().padLeft(2, '0')}E${item.episodeNumber.toString().padLeft(2, '0')}';
   }
 
+  /// 剥离目录标题里已重复的「剧名 · SxxExx」前缀，返回干净的单集名称。
+  String _cleanEpisodeName(CatalogItem it) {
+    var text = it.title.trim();
+    final code = _episodeCode(it);
+    if (code != null) {
+      final marker = ' · $code';
+      final idx = text.indexOf(marker);
+      if (idx >= 0) {
+        text = text.substring(idx + marker.length).trim();
+      } else if (text.startsWith(code)) {
+        text = text.substring(code.length).trim();
+      }
+    }
+    if (it.seriesName != null &&
+        it.seriesName!.isNotEmpty &&
+        text.startsWith('${it.seriesName!} · ')) {
+      text = text.substring(it.seriesName!.length + 3).trim();
+    }
+    if (text.isEmpty && it.episodeNumber != null) {
+      return S.locale.languageCode == 'zh'
+          ? '第 ${it.episodeNumber} 集'
+          : 'Episode ${it.episodeNumber}';
+    }
+    return text;
+  }
+
   List<InfuseHeroSlide> _buildHeroSlides() {
     final pool = <CatalogItem>[];
     final seen = <String>{};
@@ -397,13 +422,10 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
               ? it.seriesName!
               : it.title,
           subtitle: it.seriesName != null && it.seriesName!.isNotEmpty
-              ? [
-                  if (_episodeCode(it) != null) _episodeCode(it)!,
-                  it.title,
-                ].join(' · ')
+              ? _cleanEpisodeName(it)
               : (it.year != null && it.year! > 0 ? '${it.year}' : null),
           overview: it.overview,
-          imageUrl: it.posterUrl,
+          imageUrl: it.stillUrl ?? it.posterUrl,
           badges: [
             if (it.year != null && it.year! > 0) '${it.year}',
             if (_episodeCode(it) != null) _episodeCode(it)!,
@@ -625,7 +647,7 @@ class _ServerHomeScreenState extends State<ServerHomeScreen> {
                 ? it.seriesName!
                 : it.title,
             subtitle: it.seriesName != null && it.seriesName!.isNotEmpty
-                ? it.title
+                ? _cleanEpisodeName(it)
                 : (it.year != null && it.year! > 0 ? '${it.year}' : null),
             badge: _episodeCode(it),
             remainingText: _remainingTextOf(it),
