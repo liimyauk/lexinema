@@ -81,6 +81,42 @@ void main() {
       await dir.delete(recursive: true);
     }
   });
+
+  testWidgets('主图加载失败时自动回退到 fallbackUrl', (tester) async {
+    final loader = _MapCoverImageLoader({
+      'http://host/fallback.png': pngBytes,
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: SizedBox(
+        width: 120,
+        height: 80,
+        child: CachedRemoteImage(
+          url: 'http://host/missing.png',
+          fallbackUrl: 'http://host/fallback.png',
+          loader: loader,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(loader.requested, [
+      'http://host/missing.png',
+      'http://host/fallback.png',
+    ]);
+    expect(find.byType(Image), findsOneWidget);
+  });
+}
+
+class _MapCoverImageLoader implements CoverImageLoader {
+  _MapCoverImageLoader(this.responses);
+  final Map<String, Uint8List> responses;
+  final List<String> requested = [];
+
+  @override
+  Future<Uint8List?> load(String url) async {
+    requested.add(url);
+    return responses[url];
+  }
 }
 
 class FlakyCoverImageLoader implements CoverImageLoader {

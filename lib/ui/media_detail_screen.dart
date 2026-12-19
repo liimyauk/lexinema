@@ -180,14 +180,34 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
       final n = e.seasonNumber;
       if (n != null) set.add(n);
     }
-    final out = set.toList()..sort();
+    // 正片季（1, 2, ...）优先排在前面，特别篇（Season 0）排在末尾，
+    // 避免带特别篇的剧集默认落到第 0 季。
+    final out = set.toList()
+      ..sort((a, b) {
+        if (a == 0 && b != 0) return 1;
+        if (b == 0 && a != 0) return -1;
+        return a.compareTo(b);
+      });
     return out;
+  }
+
+  static int _compareEpisodes(CatalogItem a, CatalogItem b) {
+    final sa = a.seasonNumber ?? 0x7fffffff;
+    final sb = b.seasonNumber ?? 0x7fffffff;
+    if (sa != sb) return sa.compareTo(sb);
+    final ea = a.episodeNumber ?? 0x7fffffff;
+    final eb = b.episodeNumber ?? 0x7fffffff;
+    if (ea != eb) return ea.compareTo(eb);
+    return a.title.compareTo(b.title);
   }
 
   List<CatalogItem> get _visibleEpisodes {
     final season = _selectedSeason;
-    if (season == null) return _episodes;
-    return _episodes.where((e) => e.seasonNumber == season).toList();
+    final list = season == null
+        ? List<CatalogItem>.of(_episodes)
+        : _episodes.where((e) => e.seasonNumber == season).toList();
+    list.sort(_compareEpisodes);
+    return list;
   }
 
   CatalogItem? get _primaryEpisode {
@@ -929,6 +949,7 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
         )
       else
         InfuseShelf(
+          key: ValueKey('episodes-season-$_selectedSeason'),
           title: '',
           showHeader: false,
           height: 190,
@@ -936,6 +957,13 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
           itemCount: eps.length,
           itemBuilder: (context, i) {
             final ep = eps[i];
+            final seriesBackdrop = (_detail?.backdropUrls.isNotEmpty ?? false)
+                ? _detail!.backdropUrls.first
+                : null;
+            final primaryImg = ep.stillUrl ?? seriesBackdrop ?? ep.posterUrl;
+            final fallbackImg = ep.stillUrl != null
+                ? (seriesBackdrop ?? ep.posterUrl)
+                : (seriesBackdrop != null ? ep.posterUrl : null);
             return InfuseLandscapeCard(
               width: 240,
               title: _episodeTitle(ep),
@@ -943,7 +971,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
               remainingText: _runtime(ep.runTimeTicks),
               progress: _progress(ep),
               played: ep.played,
-              imageUrl: ep.posterUrl,
+              imageUrl: primaryImg,
+              fallbackImageUrl: fallbackImg,
               imageBuilder: widget.coverBuilder,
               onTap: () => _play(ep),
             );
@@ -983,7 +1012,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                   ),
                 ),
                 child: Text(
-                  S.seasonTitle('$season'),
+                  season == 0
+                      ? (S.locale.languageCode == 'zh' ? '特别篇' : 'Specials')
+                      : S.seasonTitle('$season'),
                   style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -1091,15 +1122,26 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
     );
   }
 
-  /// 剧集标题在目录里是 `Series · SxxExx Name`；徽章已有代号，
-  /// 这里去掉重复的 `Series · SxxExx ` 前缀。
+  /// 剧集标题在目录里是 `Series · SxxExx Name` 或 `SxxExx Name`；
+  /// 徽章已有代号，这里去掉重复前缀，避免标题为空时回退到集数文案。
   static String _episodeTitle(CatalogItem e) {
     final code = _episodeLabel(e);
-    if (code.isEmpty) return e.title;
-    final marker = ' · $code ';
-    final index = e.title.indexOf(marker);
-    if (index >= 0) return e.title.substring(index + marker.length);
-    return e.title;
+    var title = e.title.trim();
+    if (code.isNotEmpty) {
+      final marker = ' · $code';
+      final index = title.indexOf(marker);
+      if (index >= 0) {
+        title = title.substring(index + marker.length).trim();
+      } else if (title.startsWith(code)) {
+        title = title.substring(code.length).trim();
+      }
+    }
+    if (title.isEmpty && e.episodeNumber != null) {
+      return S.locale.languageCode == 'zh'
+          ? '第 ${e.episodeNumber} 集'
+          : 'Episode ${e.episodeNumber}';
+    }
+    return title.isEmpty ? e.title : title;
   }
 
   static String _episodeLabel(CatalogItem e) {

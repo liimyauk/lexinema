@@ -33,6 +33,7 @@ CatalogItem mapCatalogItem(
   CatalogItemData d, {
   required String streamRef,
   String? posterUrl,
+  String? stillUrl,
   Map<String, String> headers = const {},
   List<MediaVersion> mediaVersions = const [],
 }) =>
@@ -41,6 +42,7 @@ CatalogItem mapCatalogItem(
       title: catalogItemTitle(d),
       streamRef: streamRef,
       posterUrl: posterUrl,
+      stillUrl: stillUrl,
       year: d.productionYear,
       headers: headers,
       played: d.played,

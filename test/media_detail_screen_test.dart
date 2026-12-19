@@ -110,6 +110,41 @@ void main() {
       await pump(tester, episodes: const []);
       expect(find.text('这部剧集还没有可播放的剧集。'), findsOneWidget);
     });
+
+    testWidgets('含特别篇（第 0 季）时默认展示第 1 季，特别篇排末尾且剧集按集号排序',
+        (tester) async {
+      CatalogItem? played;
+      List<CatalogItem>? queue;
+      await pump(
+        tester,
+        episodes: [
+          episode('e0', 0, 1),
+          episode('e10', 1, 10),
+          episode('e2', 1, 2),
+          episode('e1', 1, 1),
+        ],
+        onPlay: (e, list) async {
+          played = e;
+          queue = list;
+        },
+      );
+
+      // 默认选中第 1 季，而非第 0 季；特别篇标签展示为「特别篇」。
+      expect(find.text('S01E01'), findsOneWidget);
+      expect(find.text('S00E01'), findsNothing);
+      expect(find.text('特别篇'), findsOneWidget);
+
+      // 点击剧集时队列按集号严格递增（E01 -> E02 -> E10）。
+      await tester.tap(find.text('S01E02'));
+      await tester.pumpAndSettle();
+      expect(played?.id, 'e2');
+      expect(queue?.map((e) => e.id), ['e1', 'e2', 'e10']);
+
+      // 切到特别篇可正常看到 S00E01。
+      await tester.tap(find.text('特别篇'));
+      await tester.pumpAndSettle();
+      expect(find.text('S00E01'), findsOneWidget);
+    });
   });
 
   group('Movie 详情（新）', () {

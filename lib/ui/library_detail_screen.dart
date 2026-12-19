@@ -9,7 +9,6 @@ import '../sources/media_source.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
 import '../l10n/app_strings.dart';
-import 'app_shell.dart';
 import 'server_item_actions.dart';
 import 'widgets/catalog_card.dart';
 import 'widgets/infuse_widgets.dart';
@@ -581,9 +580,9 @@ class _LibraryDetailScreenState extends State<LibraryDetailScreen> {
     return const SizedBox.shrink();
   }
 
-  /// Series/Season/文件夹下钻（容器模式同屏）；Movie/Episode 直接进详情/播放。
+  /// 文件夹下钻（容器模式同屏）；Series/Season/Movie 进媒体详情页，Episode 直接播放。
   void _open(CatalogItem item) {
-    if (item.isFolder || item.type == 'CollectionFolder' || item.type == 'Folder') {
+    if (item.type == 'CollectionFolder' || item.type == 'Folder') {
       Navigator.of(context).push<void>(MaterialPageRoute<void>(
         builder: (_) => LibraryDetailScreen(
           sourceId: widget.sourceId,

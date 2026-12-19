@@ -904,6 +904,7 @@ class JellyfinApiGateway {
       runTimeTicks: e['RunTimeTicks'] is int ? e['RunTimeTicks'] as int : null,
       posterItemId: posterItemId,
       posterTag: posterTag,
+      episodeImageTag: type == 'Episode' ? ownTag : null,
       played: userData['Played'] == true,
       favorite: userData['IsFavorite'] == true,
       positionTicks:
@@ -1045,6 +1046,7 @@ class CatalogItemData {
     this.runTimeTicks,
     this.posterItemId,
     this.posterTag,
+    this.episodeImageTag,
     this.played = false,
     this.favorite = false,
     this.positionTicks,
@@ -1070,6 +1072,9 @@ class CatalogItemData {
 
   /// 封面图片 tag（`ImageTags.Primary`，剧集/季用 `SeriesPrimaryImageTag`）。
   final String? posterTag;
+
+  /// 单集自身剧照 tag（`Episode` 条目的 `ImageTags.Primary`），用于横版剧集卡片。
+  final String? episodeImageTag;
   final bool played;
   final bool favorite;
   final int? positionTicks;

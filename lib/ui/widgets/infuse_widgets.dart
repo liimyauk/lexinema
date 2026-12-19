@@ -655,6 +655,7 @@ class InfuseLandscapeCard extends StatefulWidget {
     this.badge,
     this.remainingText,
     this.imageUrl,
+    this.fallbackImageUrl,
     this.progress,
     this.played = false,
     this.width = 256,
@@ -666,6 +667,7 @@ class InfuseLandscapeCard extends StatefulWidget {
   final String? badge;
   final String? remainingText;
   final String? imageUrl;
+  final String? fallbackImageUrl;
   final double? progress;
   final bool played;
   final double width;
@@ -730,8 +732,11 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                               ? (widget.imageBuilder
                                       ?.call(context, widget.imageUrl!) ??
                                   CachedRemoteImage(
-                                      url: widget.imageUrl!,
-                                      fit: BoxFit.cover))
+                                    url: widget.imageUrl!,
+                                    fallbackUrl: widget.fallbackImageUrl,
+                                    maxWidth: 480,
+                                    fit: BoxFit.cover,
+                                  ))
                               : Center(
                                   child: Icon(
                                     Icons.movie_outlined,

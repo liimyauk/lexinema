@@ -280,6 +280,8 @@ void main() {
                 'IndexNumber': 2,
                 'Overview': '剧集简介',
                 'RunTimeTicks': 2700000000,
+                'SeriesPrimaryImageTag': 'seriesTag',
+                'ImageTags': {'Primary': 'epStillTag'},
                 'UserData': {'Played': false, 'PlaybackPositionTicks': 100},
               }
             ],
@@ -295,6 +297,7 @@ void main() {
       expect(q['ParentId'], 's9');
       expect(q['IncludeItemTypes'], 'Episode');
       expect(q['Recursive'], 'true');
+      expect(q['SortBy'], 'ParentIndexNumber,IndexNumber,SortName');
       expect(q['api_key'], 'T0K');
       expect(episodes.single.type, 'Episode');
       expect(episodes.single.isEpisode, isTrue);
@@ -303,6 +306,10 @@ void main() {
       expect(episodes.single.episodeNumber, 2);
       expect(episodes.single.overview, '剧集简介');
       expect(episodes.single.hasResume, isTrue);
+      expect(episodes.single.posterUrl,
+          'http://srv:8096/Items/s9/Images/Primary?tag=seriesTag');
+      expect(episodes.single.stillUrl,
+          'http://srv:8096/Items/e1/Images/Primary?tag=epStillTag');
     });
 
     test('views / items / latest / filters 的路径与参数', () async {

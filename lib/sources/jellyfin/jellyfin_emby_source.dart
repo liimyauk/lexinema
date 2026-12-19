@@ -326,9 +326,19 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
           parentId: parentId,
           includeItemTypes: 'Episode',
           recursive: recursive,
-          sortBy: 'SortName',
+          sortBy: 'ParentIndexNumber,IndexNumber,SortName',
         ));
-    return items.map(_toCatalogItem).toList();
+    final out = items.map(_toCatalogItem).toList();
+    out.sort((a, b) {
+      final sa = a.seasonNumber ?? 0x7fffffff;
+      final sb = b.seasonNumber ?? 0x7fffffff;
+      if (sa != sb) return sa.compareTo(sb);
+      final ea = a.episodeNumber ?? 0x7fffffff;
+      final eb = b.episodeNumber ?? 0x7fffffff;
+      if (ea != eb) return ea.compareTo(eb);
+      return a.title.compareTo(b.title);
+    });
+    return out;
   }
 
   /// 条目详情（`GET /Users/{uid}/Items/{id}`）：演职人员头像走
@@ -451,6 +461,9 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
       d,
       streamRef: primaryStreamRef,
       posterUrl: gateway.posterUrl(d.posterItemId ?? d.id, tag: d.posterTag),
+      stillUrl: d.isEpisode && d.episodeImageTag != null
+          ? gateway.posterUrl(d.id, tag: d.episodeImageTag)
+          : null,
       headers: isPrimaryRemote ? const {} : serverHeaders,
       mediaVersions: versions,
     );

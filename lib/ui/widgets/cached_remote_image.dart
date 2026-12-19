@@ -233,12 +233,16 @@ class CachedRemoteImage extends StatefulWidget {
   const CachedRemoteImage({
     super.key,
     required this.url,
+    this.fallbackUrl,
     this.fit = BoxFit.cover,
     this.maxWidth,
     this.loader,
   });
 
   final String url;
+
+  /// 主图加载失败（例如部分 Emby 服务端单集缩图 404/500）时的回退图片地址。
+  final String? fallbackUrl;
   final BoxFit fit;
 
   /// 可选显示像素上限（用于 Emby/Jellyfin 缩图参数与内存解码尺寸）。
@@ -255,31 +259,42 @@ class _CachedRemoteImageState extends State<CachedRemoteImage> {
   MemoryImage? _image;
   bool _failed = false;
   bool _inProgress = false;
+  bool _usingFallback = false;
   late String _requestUrl;
 
   CoverImageLoader get _loader =>
       widget.loader ?? AppStateCoverImageLoader(context.read<AppState>());
 
-  String _computeRequestUrl() => widget.loader == null
+  String _computeRequestUrl(String rawUrl) => widget.loader == null
       ? AppStateCoverImageLoader.sizedImageUrl(
-          widget.url,
+          rawUrl,
           displayPx: widget.maxWidth,
         )
-      : widget.url;
+      : rawUrl;
+
+  String? get _effectiveFallbackUrl {
+    final fb = widget.fallbackUrl;
+    if (fb == null || fb.isEmpty || fb == widget.url) return null;
+    return fb;
+  }
 
   @override
   void initState() {
     super.initState();
-    _requestUrl = _computeRequestUrl();
+    _usingFallback = false;
+    _requestUrl = _computeRequestUrl(widget.url);
     _startLoad();
   }
 
   @override
   void didUpdateWidget(CachedRemoteImage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final nextUrl = _computeRequestUrl();
-    if (nextUrl != _requestUrl) {
-      _requestUrl = nextUrl;
+    final primaryChanged = oldWidget.url != widget.url ||
+        oldWidget.maxWidth != widget.maxWidth ||
+        oldWidget.fallbackUrl != widget.fallbackUrl;
+    if (primaryChanged) {
+      _usingFallback = false;
+      _requestUrl = _computeRequestUrl(widget.url);
       _image = null;
       _failed = false;
       _inProgress = false;
@@ -305,6 +320,17 @@ class _CachedRemoteImageState extends State<CachedRemoteImage> {
     _load(target);
   }
 
+  bool _tryFallback() {
+    if (_usingFallback) return false;
+    final fb = _effectiveFallbackUrl;
+    if (fb == null) return false;
+    _usingFallback = true;
+    _requestUrl = _computeRequestUrl(fb);
+    _failed = false;
+    _startLoad();
+    return true;
+  }
+
   Future<void> _load(String targetUrl) async {
     _inProgress = true;
     try {
@@ -313,18 +339,26 @@ class _CachedRemoteImageState extends State<CachedRemoteImage> {
         return;
       }
       _inProgress = false;
-      setState(() {
-        if (bytes == null || bytes.isEmpty) {
-          _failed = true;
-        } else {
+      if (bytes == null || bytes.isEmpty) {
+        if (_tryFallback()) {
+          if (_image != null && mounted) setState(() {});
+          return;
+        }
+        setState(() => _failed = true);
+      } else {
+        setState(() {
           _image = MemoryImage(bytes);
           _failed = false;
-        }
-      });
+        });
+      }
     } catch (e) {
       AppLog.w('lexinema.media', 'Image load exception ($targetUrl): $e');
       if (mounted && _requestUrl == targetUrl) {
         _inProgress = false;
+        if (_tryFallback()) {
+          if (_image != null && mounted) setState(() {});
+          return;
+        }
         setState(() => _failed = true);
       }
     }

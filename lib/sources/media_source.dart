@@ -267,6 +267,7 @@ class CatalogItem {
     required this.title,
     required this.streamRef, // 播放引用(本地路径或 URL)
     this.posterUrl,
+    this.stillUrl,
     this.year,
     this.headers = const {},
     this.played = false,
@@ -285,6 +286,9 @@ class CatalogItem {
   final String title;
   final String streamRef;
   final String? posterUrl;
+
+  /// 单集横版剧照地址（优先展示每集各自截图；缺省或加载失败时回退至剧集背景/海报）。
+  final String? stillUrl;
   final int? year;
   final Map<String, String> headers;
 
