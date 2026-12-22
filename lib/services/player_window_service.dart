@@ -59,10 +59,10 @@ class PlayerWindowService {
       available: _screenSize(),
       fillWindow: _fillWindow(),
       chromeHeight: chromeHeight,
+      maxWidth: maxWidth,
     );
     if (target == null) return false;
     if (_last == target) return false;
-    _last = target;
 
     AppLog.i(
       PlayerWindowSession.subsystem,
@@ -70,10 +70,12 @@ class PlayerWindowService {
     );
 
     try {
-      return await _applier(
+      final applied = await _applier(
         target.width.toDouble(),
         target.height.toDouble(),
       );
+      if (applied) _last = target;
+      return applied;
     } on Object {
       // 窗口不可控（无原生实现）时保留日志：目标是可观测的，调整失败不影响播放。
       return false;

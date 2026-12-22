@@ -318,6 +318,7 @@ class MkvSubtitleIndex {
     int clusterBaseMs, {
     required bool allowKeyframeFlag,
   }) {
+    if (payload.isEmpty) return null;
     // 轨号 VINT（保持 marker 位）。
     final first = payload[0];
     var idLen = 0;
@@ -334,7 +335,8 @@ class MkvSubtitleIndex {
     }
     if (trackId != _blockTrackId(track.trackNumber)) return null;
     final p = idLen;
-    final relMs = (payload[p] << 8) | payload[p + 1];
+    final rawRel = (payload[p] << 8) | payload[p + 1];
+    final relMs = rawRel >= 0x8000 ? rawRel - 0x10000 : rawRel;
     final flags = payload[p + 2];
     if (allowKeyframeFlag == false && (flags & 0x80) != 0) {
       // BlockGroup 的 Block 没有关键帧位；出现了按垃圾处理。
@@ -345,7 +347,7 @@ class MkvSubtitleIndex {
       return null;
     }
     final textBytes = Uint8List.sublistView(payload, p + 3);
-    final startMs = clusterBaseMs + relMs;
+    final startMs = clusterBaseMs + relMs < 0 ? 0 : clusterBaseMs + relMs;
     final text = utf8.decode(textBytes, allowMalformed: true).trim();
     if (text.isEmpty) return null;
     return _cueFromBlockText(track, startMs, text);

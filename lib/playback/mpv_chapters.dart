@@ -43,7 +43,7 @@ List<MpvChapter> parseMpvChapters(String? raw) {
   for (final body in _mapBodies(text)) {
     final fields = _fields(body);
     final seconds = _doubleValue(fields['time']);
-    if (seconds == null) continue;
+    if (seconds == null || !seconds.isFinite) continue;
     chapters.add(MpvChapter(
       start: Duration(milliseconds: (seconds * 1000).round()),
       title: _stringValue(fields['title']) ?? '',

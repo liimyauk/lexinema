@@ -140,14 +140,16 @@ Future<String> movieHash(String filePath) async {
   try {
     final head = await raf.read(65536);
     hash = _hashChunk(hash, head);
-    final tailOffset = size < 131072 ? 0 : size - 65536;
+    final tailOffset = size < 65536 ? 0 : size - 65536;
     await raf.setPosition(tailOffset);
     final tail = await raf.read(65536);
     hash = _hashChunk(hash, tail);
   } finally {
     await raf.close();
   }
-  return hash.toRadixString(16).padLeft(16, '0');
+  final hi = ((hash >>> 32) & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
+  final lo = (hash & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
+  return '$hi$lo';
 }
 
 int _hashChunk(int hash, Uint8List bytes) {

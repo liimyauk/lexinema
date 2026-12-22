@@ -221,7 +221,9 @@ class MediaCacheServer {
       h ^= (byte >> 8) & 0xff;
       h = (h * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
     }
-    return h.toRadixString(16).padLeft(16, '0');
+    final hi = ((h >>> 32) & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
+    final lo = (h & 0xFFFFFFFF).toRadixString(16).padLeft(8, '0');
+    return '$hi$lo';
   }
 
   Future<void> _handle(HttpRequest req) async {
@@ -279,7 +281,32 @@ class MediaCacheServer {
       await response.close();
       return;
     }
+    if (total == 0) {
+      if (range != null) {
+        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes */0',
+        );
+        response.contentLength = 0;
+      } else {
+        response.statusCode = HttpStatus.ok;
+        response.contentLength = 0;
+      }
+      await response.close();
+      return;
+    }
     final resolved = range?.resolve(total);
+    if (range != null && resolved == null) {
+      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes */$total',
+      );
+      response.contentLength = 0;
+      await response.close();
+      return;
+    }
     final start = resolved?.start ?? 0;
     final end = resolved?.end ?? total - 1;
     if (range != null) {
@@ -290,12 +317,24 @@ class MediaCacheServer {
       response.statusCode = HttpStatus.ok;
     }
     response.contentLength = end - start + 1;
-    await _pump(response, entry, start, end);
+    final completed = await _pump(response, entry, start, end);
+    if (!completed) {
+      try {
+        final socket = await response.detachSocket(writeHeaders: false);
+        socket.destroy();
+      } catch (_) {
+        try {
+          await response.close();
+        } catch (_) {}
+      }
+      return;
+    }
     await response.close();
   }
 
   /// 按块号把 `[start, end]` 写出：命中磁盘直接发，未命中就挂在块填充上边收边发。
-  Future<void> _pump(
+  /// 返回 true 表示 `[start, end]` 已完整写出。
+  Future<bool> _pump(
     HttpResponse response,
     MediaCacheEntry entry,
     int start,
@@ -308,7 +347,7 @@ class MediaCacheServer {
       final cached = await store.read(entry.token, index);
       if (cached != null && cached.isNotEmpty) {
         final from = pos - blockStart;
-        if (from >= cached.length) break; // 短块 = 文件尾
+        if (from >= cached.length) break; // 短块 = 文件尾或缓存不完整
         var to = cached.length;
         if (end - pos + 1 < to - from) to = from + (end - pos + 1);
         response.add(cached.sublist(from, to));
@@ -323,9 +362,10 @@ class MediaCacheServer {
       // 只能串行爬；探 1 KiB 头部（wantTo 远小于 blockEnd）不触发。
       if (wantTo >= blockEnd) _prefetchAhead(entry, index);
       final ok = await _serveFromFill(response, entry, index, pos, wantTo);
-      if (!ok) break;
+      if (!ok) return false;
       pos = wantTo + 1;
     }
+    return pos > end;
   }
 
   /// 订阅某块的填充流，把 `[from, to]` 内的字节边收边发给客户端。
@@ -345,12 +385,13 @@ class MediaCacheServer {
     if (onDisk != null && onDisk.isNotEmpty) {
       final start = from - blockStart;
       if (start < onDisk.length) {
-        final end = math.min(onDisk.length, to - blockStart + 1);
+        final wantEnd = to - blockStart + 1;
+        final end = math.min(onDisk.length, wantEnd);
         response.add(onDisk.sublist(start, end));
         await response.flush();
-        return true;
+        return end >= wantEnd;
       }
-      return false; // 短块 = 文件尾
+      return false; // 短块 = 文件尾或缓存不完整
     }
     final fill = _fillFor(entry, index);
     var cursor = from;
@@ -364,9 +405,9 @@ class MediaCacheServer {
         cursor += chunk.length;
         continue;
       }
-      if (fill.done) return cursor > from;
+      if (fill.done) return cursor > to;
       final gotData = await fill.waitForData();
-      if (!gotData && fill.done) return cursor > from;
+      if (!gotData && fill.done) return cursor > to;
     }
     // 已发到本块末尾且这是文件尾块：等填充收尾（含落盘）再返回。
     // 否则客户端紧接着关连接，尾块可能来不及落盘，下一次读取又得回源。
@@ -459,7 +500,12 @@ class MediaCacheServer {
     try {
       if (fill.cancelled) return;
       final res = await _send(entry, 'bytes=${fill.start}-$blockEnd');
-      if (res == null || res.statusCode >= 400) return;
+      if (res == null) return;
+      if (res.statusCode >= 400) {
+        await res.stream.listen(null).cancel();
+        fill.discard();
+        return;
+      }
       if (res.statusCode != HttpStatus.partialContent) {
         // 上游忽略 Range（200 = 整文件）：这条流不能当块用，丢弃。
         await res.stream.listen(null).cancel();
@@ -499,6 +545,21 @@ class MediaCacheServer {
     if (!c.isCompleted) c.complete();
   }
 
+  static const Set<String> _sensitiveHeaders = {
+    'authorization',
+    'x-emby-token',
+    'x-mediabrowser-token',
+    'x-plex-token',
+    'cookie',
+  };
+
+  static bool _isSameOrigin(Uri a, Uri b) {
+    int portOf(Uri u) => u.hasPort ? u.port : (u.scheme == 'https' ? 443 : 80);
+    return a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+        a.host.toLowerCase() == b.host.toLowerCase() &&
+        portOf(a) == portOf(b);
+  }
+
   /// 发一条带 Range 的上游请求；307/302 只解一次并把签名地址缓存到条目上。
   Future<http.StreamedResponse?> _send(
     MediaCacheEntry entry,
@@ -507,10 +568,14 @@ class MediaCacheServer {
   }) async {
     try {
       final target = entry.resolvedUpstream ?? entry.upstream;
+      final sameOrigin = _isSameOrigin(target, entry.upstream);
       final request = http.Request('GET', target)
         ..headers[HttpHeaders.rangeHeader] = range
         ..followRedirects = false;
       for (final h in entry.headers.entries) {
+        if (!sameOrigin && _sensitiveHeaders.contains(h.key.toLowerCase())) {
+          continue;
+        }
         request.headers.putIfAbsent(h.key, () => h.value);
       }
       final res = await _http.send(request);
@@ -520,7 +585,7 @@ class MediaCacheServer {
         final location = res.headers[HttpHeaders.locationHeader];
         await res.stream.drain<void>();
         if (location == null || location.isEmpty) return null;
-        entry.rememberRedirect(location);
+        entry.rememberRedirect(location, base: target);
         return await _send(entry, range, allowResolve: false);
       }
       if ((code == 401 || code == 403) &&
@@ -544,7 +609,11 @@ class MediaCacheServer {
     int start,
   ) async {
     final res = await _send(entry, 'bytes=$start-');
-    if (res == null || res.statusCode >= 400) return;
+    if (res == null) return;
+    if (res.statusCode >= 400) {
+      await res.stream.listen(null).cancel();
+      return;
+    }
     await for (final chunk in res.stream) {
       response.add(chunk);
       await response.flush();
@@ -636,9 +705,13 @@ class MediaCacheEntry {
   /// 记住重定向目标，并按上游给的过期线索算失效时刻。
   ///
   /// 云盘签名串里是 `X-Amz-Expires=<秒>`；没有就按 10 分钟保守值（留 60s 余量）。
-  void rememberRedirect(String location) {
-    final uri = Uri.tryParse(location);
-    if (uri == null) return;
+  void rememberRedirect(String location, {Uri? base}) {
+    final Uri uri;
+    try {
+      uri = (base ?? upstream).resolve(location);
+    } on FormatException {
+      return;
+    }
     _resolved = uri;
     final expiresIn = int.tryParse(uri.queryParameters['X-Amz-Expires'] ?? '');
     var ttl = const Duration(minutes: 10);

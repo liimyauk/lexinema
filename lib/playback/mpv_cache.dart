@@ -55,6 +55,10 @@ bool isCacheableTarget({String? localPath, String? url}) {
   if (!url.startsWith('http://') && !url.startsWith('https://')) return false;
   final uri = Uri.tryParse(url);
   final pathLower = (uri?.path ?? url).toLowerCase();
+  if ((uri?.host == '127.0.0.1' || uri?.host == 'localhost') &&
+      pathLower.startsWith('/bridge/')) {
+    return false;
+  }
   if (pathLower.endsWith('.m3u8') || pathLower.contains('.m3u8')) {
     return false;
   }

@@ -50,10 +50,8 @@ class _DanmakuLayerState extends State<DanmakuLayer> {
       _live.clear();
       return;
     }
-    // 进场：上一次位置到现在窗口内的新弹幕（窗口上限 1.5s，防暂停后堆积）。
-    final fromMs = prevMs;
-    final toMs = prevMs + 1500 < posMs ? prevMs + 1500 : posMs;
-    for (final c in widget.session.commentsIn(fromMs, toMs)) {
+    // 进场：在 _seekResetMs（2.5s）内的跳变直接覆盖完整区间，避免中间弹幕被截断丢失。
+    for (final c in widget.session.commentsIn(prevMs, posMs)) {
       final lane = c.isScroll
           ? pickScrollLane(_live, posMs, lifetime)
           : pickFixedLane(_live, posMs,

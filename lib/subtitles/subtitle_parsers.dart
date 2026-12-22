@@ -12,13 +12,17 @@ class SubtitleCue {
       text.replaceAll(RegExp(r'<[^>]+>'), '').replaceAll('\\N', ' ').trim();
 }
 
-Duration _parseClock(String h, String m, String s, {String sep = ','}) =>
-    Duration(
-      hours: int.parse(h),
-      minutes: int.parse(m),
-      seconds: int.parse(s.split(sep).first),
-      milliseconds: int.parse(s.split(sep).length > 1 ? s.split(sep).last : '0'),
-    );
+Duration _parseClock(String? h, String m, String s, {String sep = ','}) {
+  final parts = s.split(sep);
+  final frac = parts.length > 1 ? parts.last : '0';
+  final ms = int.parse(frac.padRight(3, '0').substring(0, 3));
+  return Duration(
+    hours: h == null ? 0 : int.parse(h),
+    minutes: int.parse(m),
+    seconds: int.parse(parts.first),
+    milliseconds: ms,
+  );
+}
 
 List<SubtitleCue> parseSrt(String raw) {
   final body = raw.startsWith('WEBVTT')
@@ -26,23 +30,35 @@ List<SubtitleCue> parseSrt(String raw) {
       : raw;
   final cues = <SubtitleCue>[];
   final blockRe = RegExp(
-      r'(\d{1,2}):(\d{2}):(\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2}[,.]\d{1,3})',
+      r'(?:(\d{1,2}):)?(\d{2}):(\d{2}[,.]\d{1,3})\s*-->\s*(?:(\d{1,2}):)?(\d{2}):(\d{2}[,.]\d{1,3})',
       multiLine: true);
   final matches = blockRe.allMatches(body).toList();
   for (var i = 0; i < matches.length; i++) {
     final m = matches[i];
-    final start = _parseClock(m.group(1)!, m.group(2)!, m.group(3)!,
+    final start = _parseClock(m.group(1), m.group(2)!, m.group(3)!,
         sep: m.group(3)!.contains('.') ? '.' : ',');
-    final end = _parseClock(m.group(4)!, m.group(5)!, m.group(6)!,
+    final end = _parseClock(m.group(4), m.group(5)!, m.group(6)!,
         sep: m.group(6)!.contains('.') ? '.' : ',');
     final textStart = m.end;
     final textEnd = i + 1 < matches.length ? matches[i + 1].start : body.length;
-    final text = body
+    final rawLines = body
         .substring(textStart, textEnd)
         .split('\n')
         .map((l) => l.trim())
-        .where((l) => l.isNotEmpty && !RegExp(r'^\d+$').hasMatch(l))
-        .join('\n');
+        .toList();
+    if (i + 1 < matches.length) {
+      // matches[i + 1].start 位于下一条时间戳行首，其前面最后一个 '\n' 之后为空串。
+      if (rawLines.isNotEmpty && rawLines.last.isEmpty) {
+        rawLines.removeLast();
+      }
+      // 仅剥离紧邻下一条时间戳、且前面有空行分隔的纯数字序号行，保留 "3" / "1984" 等纯数字对白。
+      if (rawLines.length >= 3 &&
+          RegExp(r'^\d+$').hasMatch(rawLines.last) &&
+          rawLines[rawLines.length - 2].isEmpty) {
+        rawLines.removeLast();
+      }
+    }
+    final text = rawLines.where((l) => l.isNotEmpty).join('\n');
     if (text.isNotEmpty) {
       cues.add(SubtitleCue(start: start, end: end, text: text));
     }

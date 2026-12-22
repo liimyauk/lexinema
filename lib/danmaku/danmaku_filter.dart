@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import 'danmaku_comment.dart';
 
 /// 弹幕设置快照 —— 对应原版 1.2.0 `models/danmaku_settings.dart`。
@@ -79,6 +81,40 @@ class DanmakuSettings {
         conversion: conversion ?? this.conversion,
         blockRules: blockRules ?? this.blockRules,
         offsetMs: offsetMs ?? this.offsetMs,
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      other is DanmakuSettings &&
+      other.enabled == enabled &&
+      other.fontSize == fontSize &&
+      other.opacity == opacity &&
+      other.area == area &&
+      other.speed == speed &&
+      other.showScroll == showScroll &&
+      other.showTop == showTop &&
+      other.showBottom == showBottom &&
+      other.showFixed == showFixed &&
+      other.showColored == showColored &&
+      other.conversion == conversion &&
+      listEquals(other.blockRules, blockRules) &&
+      other.offsetMs == offsetMs;
+
+  @override
+  int get hashCode => Object.hash(
+        enabled,
+        fontSize,
+        opacity,
+        area,
+        speed,
+        showScroll,
+        showTop,
+        showBottom,
+        showFixed,
+        showColored,
+        conversion,
+        Object.hashAll(blockRules),
+        offsetMs,
       );
 }
 

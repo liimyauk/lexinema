@@ -282,10 +282,12 @@ class NativeFrameGrabberLibrary implements FrameGrabberLibrary {
       final result = _subtitleExtract(
           pathPtr, headersPtr, trackIndex, timeoutMs, outError);
       if (result.address == 0) return null;
-      final text = result.cast<Utf8>().toDartString();
-      // 原生结果是 malloc 缓冲，读完必须 free（对应 vz_subtitle_free）。
-      _subtitleFree(result.cast<ffi.Void>());
-      return text;
+      try {
+        return result.cast<Utf8>().toDartString();
+      } finally {
+        // 原生结果是 malloc 缓冲，读完或解码失败都必须 free（对应 vz_subtitle_free）。
+        _subtitleFree(result.cast<ffi.Void>());
+      }
     } finally {
       malloc.free(pathPtr);
       if (headersPtr.address != 0) malloc.free(headersPtr);
@@ -345,11 +347,26 @@ GrabbedFrame copyGrabbedFrame(
 }) {
   final w = lib.frameWidth(handle);
   final h = lib.frameHeight(handle);
+  if (w <= 0 || h <= 0) {
+    return GrabbedFrame(
+      timestampMs: timestampMs,
+      width: 0,
+      height: 0,
+      rgba: Uint8List(0),
+    );
+  }
+  final px = lib.framePixels(handle);
+  if (px.address == 0) {
+    return GrabbedFrame(
+      timestampMs: timestampMs,
+      width: 0,
+      height: 0,
+      rgba: Uint8List(0),
+    );
+  }
   final size = w * h * 4;
   final out = Uint8List(size);
-  if (size > 0) {
-    out.setAll(0, lib.framePixels(handle).asTypedList(size));
-  }
+  out.setAll(0, px.asTypedList(size));
   return GrabbedFrame(
     timestampMs: timestampMs,
     width: w,

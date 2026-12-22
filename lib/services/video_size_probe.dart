@@ -92,5 +92,6 @@ class DefaultVideoSizeProbe implements VideoSizeProbe {
   @override
   Future<VideoSize?> probe(String pathOrUrl,
           {Map<String, String> headers = const {}}) =>
-      const FfmpegVideoSizeProbe().probe(pathOrUrl, headers: headers);
+      FfmpegVideoSizeProbe(frameworkPath: frameworkPath)
+          .probe(pathOrUrl, headers: headers);
 }

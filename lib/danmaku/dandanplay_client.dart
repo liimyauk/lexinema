@@ -23,6 +23,7 @@ class DandanplayClient {
   })  : apiBase = (apiBase == null || apiBase.trim().isEmpty)
             ? defaultApiBase
             : apiBase.trim().replaceAll(RegExp(r'/+$'), ''),
+        _ownsClient = client == null,
         client = client ?? http.Client();
 
   /// 官方默认源（1.0.0 契约 `contract/endpoints.txt` 的
@@ -34,6 +35,12 @@ class DandanplayClient {
 
   final String apiBase;
   final http.Client client;
+  final bool _ownsClient;
+
+  /// 关闭自建的 HTTP 客户端（注入外部 client 时不关闭）。
+  void close() {
+    if (_ownsClient) client.close();
+  }
 
   /// 按文件名匹配剧集（`matchMode=fileNameOnly`；媒体哈希路径
   /// `Failed to hash media for danmaku match` 属 D5，本轮仅文件名匹配）。

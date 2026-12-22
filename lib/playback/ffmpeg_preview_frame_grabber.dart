@@ -176,7 +176,22 @@ class FfmpegPreviewFrameGrabber implements SeekPreviewSource {
   void _onMessage(dynamic msg) {
     if (msg is! _WorkerReply) {
       // onError/onExit 通道的消息（worker 崩了）。
-      if (!_boot.isCompleted) _boot.completeError(PreviewIsolateException(msg));
+      final error = PreviewIsolateException(msg);
+      if (!_boot.isCompleted) {
+        _boot.completeError(error);
+        return;
+      }
+      if (!_disposed) {
+        _disposed = true;
+        _failed = true;
+        _requests = null;
+        final pending = _pending.values.toList();
+        _pending.clear();
+        for (final c in pending) {
+          if (!c.isCompleted) c.completeError(error);
+        }
+        _replies.close();
+      }
       return;
     }
     if (!_boot.isCompleted) {
@@ -223,12 +238,17 @@ class FfmpegPreviewFrameGrabber implements SeekPreviewSource {
     _pending.clear();
   }
 
+  bool _failed = false;
+
   @override
   Future<ExtractedFrame?> grab(
     int timestampMs, {
     int targetWidth = 160,
     int timeoutMs = 5000,
   }) {
+    if (_failed) {
+      return Future.error(PreviewIsolateException('preview worker exited'));
+    }
     final requests = _requests;
     if (_disposed || requests == null) return Future.value(null);
     final seq = _seq++;
@@ -249,7 +269,13 @@ class FfmpegPreviewFrameGrabber implements SeekPreviewSource {
     if (!_boot.isCompleted) {
       _boot.completeError(PreviewIsolateException('disposed'));
     }
+    final pending = _pending.values.toList();
+    _pending.clear();
+    for (final c in pending) {
+      if (!c.isCompleted) c.complete(null);
+    }
     _requests?.send(const _WorkerDispose());
+    _requests = null;
     // 给 worker 一点时间处理 destroy，然后兜底杀掉。
     Future<void>.delayed(const Duration(milliseconds: 500), () {
       _isolate?.kill(priority: Isolate.immediate);

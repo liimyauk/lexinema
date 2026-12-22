@@ -165,9 +165,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
   // 引擎面：当前媒体已加载的弹幕（未过滤全量；过滤在渲染时按设置快照做，
   // 设置窗口改动即时生效）。会话/渲染见 `danmaku_session.dart`/`danmaku_layer.dart`。
   List<DanmakuComment> _danmakuComments = const [];
+  DanmakuSession? _danmakuSession;
+  List<DanmakuComment>? _danmakuSessionComments;
+  DanmakuSettings? _danmakuSessionSettings;
   String _danmakuKey = '';
   bool _danmakuLoading = false;
   bool _danmakuFailed = false;
+
+  DanmakuSession _resolveDanmakuSession(DanmakuSettings settings) {
+    if (_danmakuSession == null ||
+        !identical(_danmakuSessionComments, _danmakuComments) ||
+        _danmakuSessionSettings != settings) {
+      _danmakuSessionComments = _danmakuComments;
+      _danmakuSessionSettings = settings;
+      _danmakuSession = DanmakuSession(
+        settings: settings,
+        comments: _danmakuComments,
+      );
+    }
+    return _danmakuSession!;
+  }
 
   /// 当前媒体的弹幕选集（`danmaku_selections`；null = 还没选过）。
   DanmakuSelection? _danmakuSelection;
@@ -401,35 +418,45 @@ class _PlayerScreenState extends State<PlayerScreen> {
         }
       }),
       _player.stream.rate.listen((r) {
+        if (!mounted) return;
         setState(() => _rate = r);
         _syncNowPlaying();
       }),
       // mpv 实际音量（含音量增强，可能 >100）。滑块和「基准音量」都按
       // 0–100 记：增强状态下来的是增强后的值，不能反向覆盖基准。
-      _player.stream.volume.listen((v) => setState(() {
-            _volume = v;
-            // 增强/静音状态下 mpv 回来的不是用户意图值，不能反向覆盖基准。
-            final base = baseVolumeFromMpv(
-              mpvVolume: v,
-              boostPercent: _volumeBoostPercent,
-              muted: _muted,
-            );
-            if (base != null) _baseVolume = base;
-          })),
+      _player.stream.volume.listen((v) {
+        if (!mounted) return;
+        setState(() {
+          _volume = v;
+          // 增强/静音状态下 mpv 回来的不是用户意图值，不能反向覆盖基准。
+          final base = baseVolumeFromMpv(
+            mpvVolume: v,
+            boostPercent: _volumeBoostPercent,
+            muted: _muted,
+          );
+          if (base != null) _baseVolume = base;
+        });
+      }),
       _player.stream.duration.listen((d) {
+        if (!mounted) return;
         setState(() => _duration = d);
         // mpv 把章节表挂在内层 demuxer 上：时长就绪才读得到。
         if (d > Duration.zero && !_chaptersTried) unawaited(_loadChapters());
         _syncNowPlaying();
       }),
-      _player.stream.buffer.listen((b) => setState(() => _buffer = b)),
+      _player.stream.buffer.listen((b) {
+        if (!mounted) return;
+        setState(() => _buffer = b);
+      }),
       _player.stream.playing.listen((v) {
+        if (!mounted) return;
         setState(() => _playing = v);
         // 暂停/恢复切换要立即上报一次(position 流暂停时不再触发)
         _reporter?.tick(position: _position, duration: _duration, paused: !v);
         _syncNowPlaying();
       }),
       _player.stream.completed.listen((v) {
+        if (!mounted) return;
         setState(() => _completed = v);
         if (v) {
           _reporter?.stop(
@@ -1966,15 +1993,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 // 弹幕画面层（1.2.0 _DanmakuLayer 同位；设置过滤在层内做）
                 if (app.settings.danmakuEnabled && _danmakuComments.isNotEmpty)
                   Positioned.fill(
-                    child: DanmakuLayer(
-                      key: ValueKey(
-                          'danmaku-$_danmakuKey-${_danmakuComments.length}'),
-                      session: DanmakuSession(
-                        settings: _danmakuSettings(app),
-                        comments: _danmakuComments,
-                      ),
-                      settings: _danmakuSettings(app),
-                      position: _position,
+                    child: Builder(
+                      builder: (_) {
+                        final danmakuSettings = _danmakuSettings(app);
+                        return DanmakuLayer(
+                          key: ValueKey(
+                              'danmaku-$_danmakuKey-${_danmakuComments.length}'),
+                          session: _resolveDanmakuSession(danmakuSettings),
+                          settings: danmakuSettings,
+                          position: _position,
+                        );
+                      },
                     ),
                   ),
 
@@ -3453,39 +3482,50 @@ class _PlayerScreenState extends State<PlayerScreen> {
         (remembered?.apiId?.isNotEmpty == true ? remembered!.apiId : null);
     try {
       if (remembered != null && remembered.kind == DanmakuSelectionKind.local) {
-        await _loadDanmakuFromLocalSelection(remembered);
+        await _loadDanmakuFromLocalSelection(remembered, expectedKey: key);
         return;
       }
       final client = DandanplayClient(apiBase: apiBase);
-      if (remembered != null &&
-          remembered.kind == DanmakuSelectionKind.episode &&
-          remembered.episodeId != null) {
-        final comments = await client.comments(
-          remembered.episodeId!,
-          chConvert: _danmakuSettings(app).conversion ? 1 : 0,
-        );
-        if (!mounted) return;
+      try {
+        if (remembered != null &&
+            remembered.kind == DanmakuSelectionKind.episode &&
+            remembered.episodeId != null) {
+          final comments = await client.comments(
+            remembered.episodeId!,
+            chConvert: _danmakuSettings(app).conversion ? 1 : 0,
+          );
+          if (!mounted || _danmakuKey != key) return;
+          AppLog.i(DandanplayClient.subsystem,
+              'Danmaku fetched api=${client.apiBase} episode=${remembered.episodeId}');
+          setState(() {
+            _danmakuComments = comments;
+            _danmakuLoading = false;
+            _danmakuFailed = false;
+          });
+          return;
+        }
+        final matches = await client.match(it.title);
+        if (!mounted || _danmakuKey != key) return;
+        if (matches.isEmpty) {
+          setState(() => _danmakuLoading = false);
+          return;
+        }
         AppLog.i(DandanplayClient.subsystem,
-            'Danmaku fetched api=${client.apiBase} episode=${remembered.episodeId}');
-        setState(() {
-          _danmakuComments = comments;
-          _danmakuLoading = false;
-          _danmakuFailed = false;
-        });
-        return;
+            'Danmaku match api=${client.apiBase} matches=${matches.length}');
+        await _loadDanmakuComments(
+          client,
+          matches.first,
+          it.title,
+          it: it,
+          expectedKey: key,
+        );
+      } finally {
+        client.close();
       }
-      final matches = await client.match(it.title);
-      if (matches.isEmpty) {
-        if (mounted) setState(() => _danmakuLoading = false);
-        return;
-      }
-      AppLog.i(DandanplayClient.subsystem,
-          'Danmaku match api=${client.apiBase} matches=${matches.length}');
-      await _loadDanmakuComments(client, matches.first, it.title, it: it);
     } catch (_) {
       // 网络失败不打断播放；面板给「弹幕加载失败」+ 重试。
       AppLog.w(DandanplayClient.subsystem, 'Failed to load danmaku');
-      if (mounted) {
+      if (mounted && _danmakuKey == key) {
         setState(() {
           _danmakuLoading = false;
           _danmakuFailed = true;
@@ -3495,12 +3535,15 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   /// 按记住的本地 XML 选集重新装载（文件被删/改坏 → 契约两条错误串）。
-  Future<void> _loadDanmakuFromLocalSelection(DanmakuSelection sel) async {
+  Future<void> _loadDanmakuFromLocalSelection(
+    DanmakuSelection sel, {
+    String? expectedKey,
+  }) async {
     final path = sel.localPath;
     final file = (path == null || path.isEmpty) ? null : File(path);
     if (file == null || !await file.exists()) {
       AppLog.w('lexinema.danmaku', 'Failed to read danmaku selection');
-      if (mounted) {
+      if (mounted && (expectedKey == null || _danmakuKey == expectedKey)) {
         setState(() {
           _danmakuLoading = false;
           _danmakuFailed = true;
@@ -3510,7 +3553,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
     try {
       final comments = _parseDanmakuBytes(await file.readAsBytes());
-      if (!mounted) return;
+      if (!mounted || (expectedKey != null && _danmakuKey != expectedKey)) {
+        return;
+      }
       setState(() {
         _danmakuComments = comments;
         _danmakuLoading = false;
@@ -3518,7 +3563,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       });
     } on DanmakuFileParseException {
       AppLog.w('lexinema.danmaku', 'Failed to read danmaku selection');
-      if (mounted) {
+      if (mounted && (expectedKey == null || _danmakuKey == expectedKey)) {
         setState(() {
           _danmakuLoading = false;
           _danmakuFailed = true;
@@ -3574,6 +3619,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     DanmakuMatch match,
     String title, {
     QueueItem? it,
+    String? expectedKey,
   }) async {
     final app = context.read<AppState>();
     final settings = _danmakuSettings(app);
@@ -3581,7 +3627,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
       match.episodeId,
       chConvert: settings.conversion ? 1 : 0,
     );
-    if (!mounted) return;
+    if (!mounted || (expectedKey != null && _danmakuKey != expectedKey)) {
+      return;
+    }
     setState(() {
       _danmakuComments = comments;
       _danmakuLoading = false;
@@ -5260,9 +5308,9 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
       _busy = true;
       _error = null;
     });
+    final client = DandanplayClient(apiBase: widget.apiBase);
     try {
-      final matches =
-          await DandanplayClient(apiBase: widget.apiBase).match(query);
+      final matches = await client.match(query);
       if (!mounted) return;
       setState(() {
         _matches = matches;
@@ -5275,6 +5323,8 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
         _busy = false;
         _error = S.danmakuLoadFailed;
       });
+    } finally {
+      client.close();
     }
   }
 
@@ -5297,6 +5347,8 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
         _busy = false;
         _error = S.danmakuLoadFailed;
       });
+    } finally {
+      client.close();
     }
   }
 
