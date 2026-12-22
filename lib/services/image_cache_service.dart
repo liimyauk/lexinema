@@ -54,7 +54,7 @@ class ImageCacheService {
 
   Future<void> open() async {
     final dir = directory;
-    if (!dir.existsSync()) dir.createSync(recursive: true);
+    if (!await dir.exists()) await dir.create(recursive: true);
     _db = ImageCacheDatabase.open(
         p.join(supportDir.path, ImageCacheDatabase.dbFileName), log: _log);
   }
@@ -68,7 +68,7 @@ class ImageCacheService {
     final object = database.find(key);
     if (object == null) return null;
     final file = File(p.join(supportDir.path, object.relativePath));
-    if (!file.existsSync()) {
+    if (!await file.exists()) {
       // 行还在、文件没了：按原版做法清掉该行。
       database.remove(key);
       return null;
@@ -87,20 +87,20 @@ class ImageCacheService {
     int? validTillMs,
   }) async {
     final dir = directory;
-    if (!dir.existsSync()) dir.createSync(recursive: true);
+    if (!await dir.exists()) await dir.create(recursive: true);
     final ext = extension ?? _detectExtension(bytes);
     final name = '${uuidV1(_clock(), _random)}$ext';
     final file = File(p.join(dir.path, name));
-    await file.writeAsBytes(bytes, flush: true);
+    await file.writeAsBytes(bytes, flush: false);
 
     final relativePath = p.join(dirName, name);
     final existing = database.find(key);
     if (existing != null) {
       // 键复用时删掉旧文件，避免残留孤儿。
       final previous = File(p.join(supportDir.path, existing.relativePath));
-      if (previous.existsSync() && previous.path != file.path) {
+      if (previous.path != file.path && await previous.exists()) {
         try {
-          previous.deleteSync();
+          await previous.delete();
         } on FileSystemException {
           // 忽略
         }
@@ -123,9 +123,9 @@ class ImageCacheService {
     final object = database.find(key);
     if (object == null) return;
     final file = File(p.join(supportDir.path, object.relativePath));
-    if (file.existsSync()) {
+    if (await file.exists()) {
       try {
-        file.deleteSync();
+        await file.delete();
       } on FileSystemException {
         // 忽略
       }
@@ -137,13 +137,15 @@ class ImageCacheService {
   Future<int> prune({int? maxBytes}) async {
     final limit = maxBytes ?? effectiveMaxBytes;
     var total = database.totalBytes();
+    // 未超上限时直接短路，避免全表扫描 + 排序 cacheObject。
+    if (total <= limit) return 0;
     var removed = 0;
     for (final object in database.oldestFirst()) {
       if (total <= limit) break;
       final file = File(p.join(supportDir.path, object.relativePath));
-      if (file.existsSync()) {
+      if (await file.exists()) {
         try {
-          file.deleteSync();
+          await file.delete();
         } on FileSystemException {
           continue;
         }
@@ -159,9 +161,9 @@ class ImageCacheService {
   Future<void> clear() async {
     for (final object in database.objects()) {
       final file = File(p.join(supportDir.path, object.relativePath));
-      if (file.existsSync()) {
+      if (await file.exists()) {
         try {
-          file.deleteSync();
+          await file.delete();
         } on FileSystemException {
           // 忽略
         }

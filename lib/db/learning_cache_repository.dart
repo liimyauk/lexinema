@@ -47,16 +47,28 @@ class LearningCacheRepository {
   /// 超出预算时按 `last_access_ms` 最旧优先驱逐，返回删除条数。
   int evictTranslations({required int maxBytes}) {
     var total = translationBytes();
-    var removed = 0;
+    // 未超上限时直接短路，避免全表扫描 + 排序 translation_cache。
+    if (total <= maxBytes) return 0;
+    final keysToDelete = <String>[];
     for (final row in db.select(
         'SELECT cache_key, size_bytes FROM translation_cache ORDER BY last_access_ms ASC')) {
       if (total <= maxBytes) break;
-      db.execute('DELETE FROM translation_cache WHERE cache_key = ?',
-          [row['cache_key']]);
+      keysToDelete.add(row['cache_key'] as String);
       total -= (row['size_bytes'] as int?) ?? 0;
-      removed++;
     }
-    return removed;
+    if (keysToDelete.isEmpty) return 0;
+    db.transaction(() {
+      final stmt = db.raw
+          .prepare('DELETE FROM translation_cache WHERE cache_key = ?');
+      try {
+        for (final key in keysToDelete) {
+          stmt.execute([key]);
+        }
+      } finally {
+        stmt.dispose();
+      }
+    });
+    return keysToDelete.length;
   }
 
   // ---------- dictionary_cache ----------

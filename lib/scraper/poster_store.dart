@@ -22,8 +22,17 @@ class PosterStore {
   final http.Client _client;
   final bool _ownsClient;
   int _tmpSeq = 0;
+  final Set<String> _knownExisting = {};
+  static const int _maxKnownExisting = 2048;
 
   static const String dirName = 'metadata/posters';
+
+  void clearResolveCache() => _knownExisting.clear();
+
+  void _rememberExisting(String path) {
+    if (_knownExisting.length >= _maxKnownExisting) _knownExisting.clear();
+    _knownExisting.add(path);
+  }
 
   Directory get directory => Directory(p.join(supportDir.path, dirName));
 
@@ -38,7 +47,10 @@ class PosterStore {
     if (url.isEmpty) return null;
     final name = _fileNameFor(url);
     final file = File(p.join(directory.path, name));
-    if (await file.exists()) return p.join(dirName, name);
+    if (await file.exists()) {
+      _rememberExisting(file.path);
+      return p.join(dirName, name);
+    }
     File? tmp;
     try {
       final response = await _client
@@ -49,9 +61,10 @@ class PosterStore {
       tmp = File(
         '${file.path}.${DateTime.now().microsecondsSinceEpoch}.${_tmpSeq++}.tmp',
       );
-      await tmp.writeAsBytes(response.bodyBytes, flush: true);
+      await tmp.writeAsBytes(response.bodyBytes, flush: false);
       await tmp.rename(file.path);
       tmp = null;
+      _rememberExisting(file.path);
       return p.join(dirName, name);
     } catch (_) {
       if (tmp != null) {
@@ -68,7 +81,12 @@ class PosterStore {
     if (posterRef == null || posterRef.isEmpty) return null;
     final file = File(
         p.isAbsolute(posterRef) ? posterRef : p.join(supportDir.path, posterRef));
-    return file.existsSync() ? file : null;
+    if (_knownExisting.contains(file.path)) return file;
+    if (file.existsSync()) {
+      _rememberExisting(file.path);
+      return file;
+    }
+    return null;
   }
 
   /// 文件名：URL 散列 + 按内容嗅探的扩展名（默认 .jpg）。

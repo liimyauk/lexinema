@@ -421,12 +421,14 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(tts.dispose());
     posterStore.close();
     super.dispose();
   }
 
   bool _playbackCacheReady = false;
+  bool _disposed = false;
 
   Future<void> setPlayerFillWindow(bool v) =>
       saveSetting((store) => store.setAdaptAspectRatio(v));
@@ -514,21 +516,17 @@ class AppState extends ChangeNotifier {
     // P7 一次性迁移：旧 JSON 文档存储（app.json / vocab.json）→ 关系表 +
     // defaults `source.*` 键 + keychain，迁完删除文件。文件不存在时是空操作。
     await _migrateLegacyJsonStores(base);
-    // OpenSubtitles 凭据 + 用户名全在 keychain。
-    osApiKey = await _secrets.read(_accOsApiKey) ?? '';
-    osUsername = await _secrets.read(_accOsUsername) ?? '';
-    osPassword = await _secrets.read(_accOsPassword) ?? '';
-    // 2) 源配置从 `sources` 表加载（表 + defaults source.* 键 + keychain 三处
-    //    拼装，app.json 退役后这里是唯一装配点）。
-    //    这里不打日志：原版启动序列里没有源相关的行（只有 `Session started`
-    //    与 `Applied proxy settings` 两行），源同步只在源增删时记。
-    await _loadSourcesFromDatabase();
-    // P13 收尾：keychain 命名对齐（vidzer-clone → lexinema-desktop + lexinema-v1.
-    // 前缀）。旧条目从 dump-keychain 自动发现（历史源密码是时间戳 id 动态键,
-    // 不能按当前配置枚举），一次性搬迁后删除（失败静默，下次启动再试）。
-    await _secrets.migrateRenamedService();
-    await _secrets.migrateFromLegacy();
+    // 并行读取 OpenSubtitles 凭据与非本地源密码，避免冷启动串行阻塞子进程。
+    await Future.wait([
+      _loadOsCredentials(),
+      _loadSourcesFromDatabase(),
+    ]);
     notifyListeners();
+    // P13 收尾：keychain 命名对齐合并成单次 dump-keychain 并延后到首屏后执行；
+    // 全部成功后写入一次性标记（不计入 SettingsStore.keys 57 键契约）。
+    if (!settings.keychainMigratedV2) {
+      unawaited(_runDeferredKeychainMigration());
+    }
     // 1.1.1 多地址：多候选服务器源启动即探活（失败静默，单候选源不发请求），
     // 用户浏览前完成 gateway 切换；Plex 源在其 serverBase 惰性探活。
     unawaited(_resolveMultiAddressSources());
@@ -816,9 +814,43 @@ class AppState extends ChangeNotifier {
   ///   稳定配置 id——队列键、`sourceRowIds` 映射、keychain 账户都靠它跨启动稳定。
   /// * `source.credentials.<id>`（defaults）→ 用户名；keychain → 密码；
   ///   `source.session.<id>`（defaults，JSON）→ `extra`（服务器会话与连接参数）。
+  Future<void> _loadOsCredentials() async {
+    final values = await Future.wait([
+      _secrets.read(_accOsApiKey),
+      _secrets.read(_accOsUsername),
+      _secrets.read(_accOsPassword),
+    ]);
+    osApiKey = values[0] ?? '';
+    osUsername = values[1] ?? '';
+    osPassword = values[2] ?? '';
+  }
+
+  Future<void> _runDeferredKeychainMigration() async {
+    try {
+      final ok = await _secrets.migrateAllLegacy();
+      if (ok && !_disposed) {
+        await settings.setKeychainMigratedV2(true);
+      }
+    } catch (_) {
+      // 迁移或标记落盘失败静默，下次启动再试（不阻塞首屏且不抛未捕获异步异常）。
+    }
+  }
+
   Future<void> _loadSourcesFromDatabase() async {
     final repo = sourcesRepository;
     final loaded = <SourceConfig>[];
+    final pending = <({
+      int rowId,
+      String configId,
+      SourceKind kind,
+      String name,
+      String address,
+      String username,
+      Map<String, dynamic> extra,
+      String? remoteUserId,
+      bool patchedRef,
+    })>[];
+    final passwordFutures = <Future<String?>>[];
     sourceRowIds.clear();
     for (final row in repo.all()) {
       final rowId = row.id;
@@ -835,7 +867,6 @@ class AppState extends ChangeNotifier {
       final address = row.localPath ?? row.baseUrl ?? '';
       final username =
           (settings.raw('$_prefSourceCredentials$configId') as String?) ?? '';
-      final password = await _secrets.read(_accSourcePassword(configId)) ?? '';
       final extra = _decodeSessionExtra(configId);
       // 连接候选：`connections_json` 列是权威（1.1.1 契约）；会话键里没有时
       // 以列回填，保证 Plex 多地址跨启动可用。
@@ -844,23 +875,45 @@ class AppState extends ChangeNotifier {
           extra['connectionsJson'] == null) {
         extra['connectionsJson'] = row.connectionsJson;
       }
-      loaded.add(SourceConfig(
-        id: configId,
+      pending.add((
+        rowId: rowId,
+        configId: configId,
         kind: kind,
         name: row.name,
         address: address,
         username: username,
-        password: password,
         extra: extra,
+        remoteUserId: row.remoteUserId,
+        patchedRef: patchedRef,
       ));
-      sourceRowIds[configId] = rowId;
+      // 本地源没有密码，跳过拉起 /usr/bin/security 子进程；其余源并行读取。
+      passwordFutures.add(kind == SourceKind.local
+          ? Future<String?>.value('')
+          : _secrets.read(_accSourcePassword(configId)));
+    }
+    final passwords = await Future.wait(passwordFutures);
+    for (var i = 0; i < pending.length; i++) {
+      final item = pending[i];
+      loaded.add(SourceConfig(
+        id: item.configId,
+        kind: item.kind,
+        name: item.name,
+        address: item.address,
+        username: item.username,
+        password: passwords[i] ?? '',
+        extra: item.extra,
+      ));
+      sourceRowIds[item.configId] = item.rowId;
       // 表里缺 remote_user_id 而会话里有（老数据）：顺手补列。
-      if (!patchedRef &&
-          row.remoteUserId == null &&
-          extra['userId'] is String &&
-          isServerSourceKind(kind)) {
-        repo.update(
-            row.copyWith(remoteUserId: extra['userId'] as String));
+      if (!item.patchedRef &&
+          item.remoteUserId == null &&
+          item.extra['userId'] is String &&
+          isServerSourceKind(item.kind)) {
+        final row = repo.byId(item.rowId);
+        if (row != null) {
+          repo.update(
+              row.copyWith(remoteUserId: item.extra['userId'] as String));
+        }
       }
     }
     sourceConfigs
@@ -1333,6 +1386,13 @@ class AppState extends ChangeNotifier {
   /// 剧集行是「壳」（无自有版本），点击时经 [playbackQueueFor] 展开成集列表。
   List<QueueItem> libraryItems(
       {bool watching = false, bool favorite = false, int limit = 500}) {
+    final sourcesById = {
+      for (final s in sourcesRepository.all())
+        if (s.id != null) s.id!: s,
+    };
+    final rowIdToCfgId = {
+      for (final e in sourceRowIds.entries) e.value: e.key,
+    };
     final out = <QueueItem>[];
     for (final row
         in mediaRepo.libraryRows(watching: watching, favorite: favorite, limit: limit)) {
@@ -1351,9 +1411,9 @@ class AppState extends ChangeNotifier {
       final sourceId = row.sourceId;
       final remoteKey = row.remoteKey;
       if (versionId == null || sourceId == null || remoteKey == null) continue;
-      final src = sourcesRepository.byId(sourceId);
+      final src = sourcesById[sourceId];
       if (src == null) continue;
-      final cfgId = sourceConfigIdForRow(sourceId);
+      final cfgId = rowIdToCfgId[sourceId];
       out.add(QueueItem(
         key: 'db:$versionId',
         title: row.title,
@@ -1401,24 +1461,34 @@ class AppState extends ChangeNotifier {
     if (it.key.startsWith('dbseries:')) {
       final id = int.tryParse(it.key.substring('dbseries:'.length));
       if (id == null) return const [];
+      final sourcesById = {
+        for (final s in sourcesRepository.all())
+          if (s.id != null) s.id!: s,
+      };
+      final rowIdToCfgId = {
+        for (final e in sourceRowIds.entries) e.value: e.key,
+      };
       final items = <QueueItem>[];
-      for (final version in mediaRepo.episodeVersionsOf(id)) {
-        final src = sourcesRepository.byId(version.sourceId);
+      for (final row in mediaRepo.episodePlaybackRowsOf(id)) {
+        final versionId = row.versionId;
+        final sourceId = row.sourceId;
+        final remoteKey = row.remoteKey;
+        if (versionId == null || sourceId == null || remoteKey == null) {
+          continue;
+        }
+        final src = sourcesById[sourceId];
         if (src == null) continue;
-        final entry = mediaRepo.entryById(version.entryId);
-        final userData = mediaRepo.userData(version.entryId);
         final server = isServerSourceKind(sourceKindFromString(src.type));
         items.add(QueueItem(
-          key: 'db:${version.id}',
-          title: entry?.title ?? it.title,
-          target: _targetForSourceRow(src, version.remoteKey),
+          key: 'db:$versionId',
+          title: row.title,
+          target: _targetForSourceRow(src, remoteKey),
           posterUrl: it.posterUrl,
-          sourceId: sourceConfigIdForRow(version.sourceId),
-          remoteItemId: server ? version.remoteKey : null,
-          startPosition:
-              items.isEmpty && userData.positionMs > 0 && !userData.played
-                  ? Duration(milliseconds: userData.positionMs)
-                  : null,
+          sourceId: rowIdToCfgId[sourceId],
+          remoteItemId: server ? remoteKey : null,
+          startPosition: items.isEmpty && row.positionMs > 0 && !row.played
+              ? Duration(milliseconds: row.positionMs)
+              : null,
         ));
       }
       return items;

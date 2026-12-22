@@ -228,6 +228,27 @@ class MediaRepository {
       .map(VersionRow.fromRow)
       .toList();
 
+  /// 一次联表查出剧集播放队列所需字段（避免循环内 N+1 查 entry / user_data）。
+  List<LibraryEntryRow> episodePlaybackRowsOf(int seriesEntryId) => db
+      .select(
+        'SELECT ep.id AS entry_id, ep.kind, ep.tmdb_id, ep.title, ep.year, '
+        'ep.community_rating, ep.overview, ep.poster_ref, ep.parent_entry_id, '
+        'ep.index_number, ep.added_at, v.id AS version_id, v.source_id, '
+        'v.remote_key, v.width, v.height, '
+        'COALESCE(u.position_ms, 0) AS position_ms, '
+        'COALESCE(u.played, 0) AS played '
+        'FROM media_versions v '
+        'JOIN media_entries ep ON ep.id = v.entry_id '
+        'LEFT JOIN user_data u ON u.entry_id = ep.id '
+        'WHERE ep.kind = \'episode\' AND ('
+        '  ep.parent_entry_id = ? '
+        '  OR ep.parent_entry_id IN (SELECT id FROM media_entries WHERE parent_entry_id = ?)'
+        ') ORDER BY ep.parent_entry_id ASC, ep.index_number ASC, ep.id ASC',
+        [seriesEntryId, seriesEntryId],
+      )
+      .map(LibraryEntryRow.fromRow)
+      .toList();
+
   /// 播放进度落库（本地续播）：`db:<versionId>` 队列键由此查 entry。
   VersionRow? versionById(int versionId) {
     final rows =

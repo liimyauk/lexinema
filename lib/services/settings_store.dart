@@ -868,6 +868,12 @@ class SettingsStore {
   String get homeScope => _string(keyHomeScope, 'all');
   Future<void> setHomeScope(String value) => setValue(keyHomeScope, value);
 
+  /// 一次性钥匙串迁移完成标记（不计入 `SettingsStore.keys` 57 键契约）。
+  static const String keyKeychainMigratedV2 = 'keychain.migrated.v2';
+  bool get keychainMigratedV2 => _bool(keyKeychainMigratedV2, false);
+  Future<void> setKeychainMigratedV2(bool value) =>
+      setValue(keyKeychainMigratedV2, value);
+
   double get sidebarWidth =>
       _double(keySidebarWidth, defaultSidebarWidth).clamp(170.0, 340.0);
   Future<void> setSidebarWidth(double value) =>

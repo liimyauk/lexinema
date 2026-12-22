@@ -149,20 +149,26 @@ class SecureStore {
         ['delete-generic-password', '-s', service, '-a', key(account)]);
   }
 
-  /// 旧服务名下的全部 account（`security dump-keychain` 按块解析。
-  /// 服务名有两种落法：常规 `"svce"<blob>` 与 add-generic-password 历史
-  /// 形态的 `0x00000007 <blob>`（本机源密码条目实测后者）;历史源密码是
-  /// 动态键——旧时代的时间戳 id 不在当前配置里,只能枚举发现。）
-  Future<List<String>> legacyAccounts(
-      {String legacyService = legacyService}) async {
+  static final RegExp _svceRe = RegExp(r'"svce"<blob>="(.*)"');
+  static final RegExp _svceHexRe = RegExp(r'0x00000007 <blob>="(.*)"');
+  static final RegExp _acctRe = RegExp(r'"acct"<blob>="(.*)"');
+
+  /// 单次 `security dump-keychain` 按服务名批量枚举 account。
+  /// 返回 null 表示命令失败或抛错（调用方不应据此标记迁移完成）。
+  Future<Map<String, List<String>>?> legacyAccountsByServices(
+      Set<String> legacyServices) async {
     try {
       final r = await _run('/usr/bin/security', ['dump-keychain']);
-      if (r.exitCode != 0) return const [];
-      final out = <String>[];
+      if (r.exitCode != 0) return null;
+      final out = <String, List<String>>{
+        for (final s in legacyServices) s: <String>[],
+      };
       String? service;
       String? account;
       void flush() {
-        if (service == legacyService && account != null) out.add(account!);
+        if (service != null && account != null) {
+          out[service!]?.add(account!);
+        }
         service = null;
         account = null;
       }
@@ -175,23 +181,77 @@ class SecureStore {
         }
         // 属性按字母序输出（acct 在 svce 之前）：块内只收集，块结束才配对。
         if (service == null) {
-          final svce = RegExp(r'"svce"<blob>="(.*)"').firstMatch(line) ??
-              RegExp(r'0x00000007 <blob>="(.*)"').firstMatch(line);
+          final svce =
+              _svceRe.firstMatch(line) ?? _svceHexRe.firstMatch(line);
           if (svce != null) {
             service = svce.group(1);
             continue;
           }
         }
         if (account == null) {
-          final acct = RegExp(r'"acct"<blob>="(.*)"').firstMatch(line);
+          final acct = _acctRe.firstMatch(line);
           if (acct != null) account = acct.group(1);
         }
       }
       flush();
       return out;
     } catch (_) {
-      return const [];
+      return null;
     }
+  }
+
+  /// 旧服务名下的全部 account（`security dump-keychain` 按块解析。
+  /// 服务名有两种落法：常规 `"svce"<blob>` 与 add-generic-password 历史
+  /// 形态的 `0x00000007 <blob>`（本机源密码条目实测后者）;历史源密码是
+  /// 动态键——旧时代的时间戳 id 不在当前配置里,只能枚举发现。）
+  Future<List<String>> legacyAccounts(
+      {String legacyService = legacyService}) async {
+    final map = await legacyAccountsByServices({legacyService});
+    return map?[legacyService] ?? const [];
+  }
+
+  /// 合并一次 `dump-keychain` 同时迁移两个历史服务名（返回是否全部成功）。
+  Future<bool> migrateAllLegacy() async {
+    final grouped = await legacyAccountsByServices({
+      renamedLegacyService,
+      legacyService,
+    });
+    if (grouped == null) return false;
+    var allSucceeded = true;
+
+    final renamedLegacy = SecureStore._raw(renamedLegacyService, '', _run);
+    for (final fullAccount
+        in grouped[renamedLegacyService] ?? const <String>[]) {
+      try {
+        final old = await renamedLegacy.read(fullAccount);
+        if (old == null || old.isEmpty) continue;
+        if (!fullAccount.startsWith(renamedLegacyPrefix)) continue;
+        final account = fullAccount.substring(renamedLegacyPrefix.length);
+        final existing = await read(account);
+        if (existing == null || existing.isEmpty) {
+          await write(account, old);
+        }
+        await renamedLegacy.delete(fullAccount);
+      } catch (_) {
+        allSucceeded = false;
+      }
+    }
+
+    final legacy = SecureStore._raw(legacyService, '', _run);
+    for (final account in grouped[legacyService] ?? const <String>[]) {
+      try {
+        final old = await legacy.read(account);
+        if (old == null || old.isEmpty) continue;
+        final existing = await read(account);
+        if (existing == null || existing.isEmpty) {
+          await write(account, old);
+        }
+        await legacy.delete(account);
+      } catch (_) {
+        allSucceeded = false;
+      }
+    }
+    return allSucceeded;
   }
 
   /// 一次性迁移：把旧服务名（`vidzer-clone`,无前缀）下**发现到的全部条目**
