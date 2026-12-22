@@ -36,6 +36,15 @@ class NfsSource extends MediaSource {
   final Map<String, NfsFileHandle> _handles = {};
 
   bool _mounted = false;
+  int? _rtmax;
+  bool _fsinfoTried = false;
+
+  int _effectiveChunkSize() {
+    const maxChunk = 1 << 20;
+    final rtmax = _rtmax;
+    if (rtmax != null && rtmax > 0 && rtmax < maxChunk) return rtmax;
+    return maxChunk;
+  }
 
   String get host {
     final raw = config.address.trim();
@@ -171,7 +180,21 @@ class NfsSource extends MediaSource {
   Future<StreamTarget> openEntry(RemoteEntry entry) async {
     final client = await _ensureClient();
     final handle = await handleFor(entry.path);
-    final reader = NfsFileReader(client: client, handle: handle);
+    if (!_fsinfoTried) {
+      _fsinfoTried = true;
+      final rootHandle = _handles[''] ?? handle;
+      try {
+        final info = await client.fsinfo(rootHandle);
+        if (info.rtmax > 0) _rtmax = info.rtmax;
+      } catch (_) {
+        // 服务端不支持或测试 mock 未实现 FSINFO 时退回默认块大小。
+      }
+    }
+    final reader = NfsFileReader(
+      client: client,
+      handle: handle,
+      chunkSize: _effectiveChunkSize(),
+    );
     final server = bridge;
     if (server == null) {
       throw const NfsException('NFS 播放需要文件桥（FileBridgeServer）');
@@ -191,6 +214,8 @@ class NfsSource extends MediaSource {
     final client = _client;
     _client = null;
     _mounted = false;
+    _rtmax = null;
+    _fsinfoTried = false;
     _handles.clear();
     if (client == null) return;
     try {

@@ -11,7 +11,7 @@ class NfsFileReader implements RemoteFileReader {
   NfsFileReader({
     required this.client,
     required this.handle,
-    this.chunkSize = 256 * 1024,
+    this.chunkSize = 1 << 20,
   });
 
   final NfsClient client;

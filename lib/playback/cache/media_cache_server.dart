@@ -140,17 +140,18 @@ class MediaCacheServer {
   Future<void> _warm(MediaCacheEntry entry) async {
     final stored = await _readStoredLength(entry);
     if (stored != null) entry.totalLength = stored;
+    await store.ensureIndex(entry.token);
     final total = entry.totalLength ?? await _totalLength(entry);
     if (total != null) {
       unawaited(_storeLength(entry, total));
     }
-    if (!store.blockFile(entry.token, 0).existsSync()) {
+    if (!store.hasBlock(entry.token, 0)) {
       _fillFor(entry, 0);
     }
     // 尾块：MKV 的 Cues/SeekHead 在文件末，mpv 起播必然读一次。
     if (total != null && total > store.blockSize) {
       final last = (total - 1) ~/ store.blockSize;
-      if (!store.blockFile(entry.token, last).existsSync()) {
+      if (!store.hasBlock(entry.token, last)) {
         _fillFor(entry, last);
       }
     }
@@ -340,6 +341,7 @@ class MediaCacheServer {
     int start,
     int end,
   ) async {
+    await store.ensureIndex(entry.token);
     var pos = start;
     while (pos <= end) {
       final index = pos ~/ store.blockSize;
@@ -350,7 +352,7 @@ class MediaCacheServer {
         if (from >= cached.length) break; // 短块 = 文件尾或缓存不完整
         var to = cached.length;
         if (end - pos + 1 < to - from) to = from + (end - pos + 1);
-        response.add(cached.sublist(from, to));
+        response.add(Uint8List.sublistView(cached, from, to));
         await response.flush();
         pos = blockStart + to;
         continue;
@@ -380,29 +382,15 @@ class MediaCacheServer {
     int to,
   ) async {
     final blockStart = index * store.blockSize;
-    // 刚填完落盘的块：直接读盘（填充已从在途表里移除）。
-    final onDisk = await store.read(entry.token, index);
-    if (onDisk != null && onDisk.isNotEmpty) {
-      final start = from - blockStart;
-      if (start < onDisk.length) {
-        final wantEnd = to - blockStart + 1;
-        final end = math.min(onDisk.length, wantEnd);
-        response.add(onDisk.sublist(start, end));
-        await response.flush();
-        return end >= wantEnd;
-      }
-      return false; // 短块 = 文件尾或缓存不完整
-    }
     final fill = _fillFor(entry, index);
     var cursor = from;
     while (cursor <= to) {
-      final avail = fill.dataFrom(cursor - blockStart);
-      if (avail != null && avail.isNotEmpty) {
-        final need = to - cursor + 1;
-        final chunk = avail.length > need ? avail.sublist(0, need) : avail;
-        response.add(chunk);
+      final slice =
+          fill.nextSliceFrom(cursor - blockStart, to - cursor + 1);
+      if (slice != null && slice.isNotEmpty) {
+        response.add(slice);
         await response.flush();
-        cursor += chunk.length;
+        cursor += slice.length;
         continue;
       }
       if (fill.done) return cursor > to;
@@ -483,7 +471,7 @@ class MediaCacheServer {
     for (var i = index + 1; started < prefetchBlocks; i++) {
       final blockStart = i * store.blockSize;
       if (total != null && blockStart >= total) return;
-      if (store.blockFile(entry.token, i).existsSync()) continue;
+      if (store.hasBlock(entry.token, i)) continue;
       if (_fills.containsKey('${entry.token}#$i')) {
         started++;
         continue;
@@ -776,6 +764,18 @@ class _BlockFill {
     received += chunk.length;
     _onChunk?.call(chunk.length);
     _signal(true);
+  }
+
+  /// 从块内偏移 [offset] 起零拷贝切出至多 [maxBytes] 字节的分片。
+  Uint8List? nextSliceFrom(int offset, int maxBytes) {
+    if (_discarded || maxBytes <= 0 || offset >= received) return null;
+    final i = _chunkIndexFor(offset);
+    if (i >= _chunks.length) return null;
+    final chunk = _chunks[i];
+    final start = offset - _offsets[i];
+    if (start < 0 || start >= chunk.length) return null;
+    final end = math.min(chunk.length, start + maxBytes);
+    return Uint8List.sublistView(chunk, start, end);
   }
 
   /// 从块内偏移 [offset] 起已收到的字节；没有新字节返回 null。

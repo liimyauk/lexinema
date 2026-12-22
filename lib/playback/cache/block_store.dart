@@ -27,18 +27,46 @@ class BlockStore {
   final int blockSize;
 
   final Map<String, Future<void>> _inflight = {};
+  final Set<String> _indexedTokens = {};
+  final Map<String, Set<int>> _knownBlocks = {};
 
   Directory entryDir(String token) => Directory(p.join(directory.path, token));
 
   File blockFile(String token, int index) =>
       File(p.join(entryDir(token).path, '${index.toString().padLeft(6, '0')}.blk'));
 
+  /// 异步扫描一次目录构建内存块索引，避免热路径反复调用同步 `existsSync()`。
+  Future<void> ensureIndex(String token) async {
+    if (_indexedTokens.contains(token)) return;
+    _indexedTokens.add(token);
+    final dir = entryDir(token);
+    final set = _knownBlocks.putIfAbsent(token, () => <int>{});
+    if (!await dir.exists()) return;
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path);
+        if (!name.endsWith('.blk')) continue;
+        final index = int.tryParse(name.substring(0, name.length - 4));
+        if (index != null) set.add(index);
+      }
+    } on FileSystemException {
+      // 目录并发删除等异常忽略，不影响按需读盘回源。
+    }
+  }
+
+  /// 内存查询某块是否已落盘（先调用 [ensureIndex]）。
+  bool hasBlock(String token, int index) =>
+      _knownBlocks[token]?.contains(index) ?? false;
+
   /// 读整块；不存在返回 null。
   Future<Uint8List?> read(String token, int index) async {
     final file = blockFile(token, index);
     if (!await file.exists()) return null;
     try {
-      return await file.readAsBytes();
+      final data = await file.readAsBytes();
+      _knownBlocks.putIfAbsent(token, () => <int>{}).add(index);
+      return data;
     } on FileSystemException {
       return null;
     }
@@ -61,8 +89,9 @@ class BlockStore {
       if (!await dir.exists()) await dir.create(recursive: true);
       final target = blockFile(token, index);
       final tmp = File('${target.path}.tmp');
-      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.writeAsBytes(bytes, flush: false);
       await tmp.rename(target.path);
+      _knownBlocks.putIfAbsent(token, () => <int>{}).add(index);
     } finally {
       _inflight.remove(key);
     }
@@ -90,6 +119,8 @@ class BlockStore {
 
   /// 清空缓存（保留根目录）。
   Future<void> clear() async {
+    _indexedTokens.clear();
+    _knownBlocks.clear();
     if (await directory.exists()) {
       await directory.delete(recursive: true);
     }
@@ -98,6 +129,8 @@ class BlockStore {
 
   /// 删除单个条目的块（播放结束/切源时用）。
   Future<void> remove(String token) async {
+    _indexedTokens.remove(token);
+    _knownBlocks.remove(token);
     final dir = entryDir(token);
     if (await dir.exists()) await dir.delete(recursive: true);
   }

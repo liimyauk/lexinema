@@ -157,6 +157,23 @@ class NfsClient {
     );
   }
 
+  /// `FSINFO`（RFC 1813 §3.3.19：协商最大读写块 `rtmax`/`wtmax`）。
+  Future<NfsFsInfo> fsinfo(NfsFileHandle handle) async {
+    final reader = await _call(procFsinfo, (w) => w.opaque(handle.bytes));
+    _checkStatus(reader);
+    _readPostOpAttrOrNull(reader);
+    return NfsFsInfo(
+      rtmax: reader.u32(),
+      rtpref: reader.u32(),
+      rtmult: reader.u32(),
+      wtmax: reader.u32(),
+      wtpref: reader.u32(),
+      wtmult: reader.u32(),
+      dtpref: reader.u32(),
+      maxFileSize: reader.u64(),
+    );
+  }
+
   /// MOUNT `MNT`：把导出路径换成根文件句柄。
   Future<NfsFileHandle> mount(String exportPath) async {
     final rpc = mountRpc;
@@ -374,6 +391,29 @@ class NfsFsStat {
   final int totalFiles;
   final int freeFiles;
   final int availableFiles;
+}
+
+/// FSINFO 结果（RFC 1813 §3.3.19）。
+class NfsFsInfo {
+  const NfsFsInfo({
+    required this.rtmax,
+    required this.rtpref,
+    required this.rtmult,
+    required this.wtmax,
+    required this.wtpref,
+    required this.wtmult,
+    required this.dtpref,
+    required this.maxFileSize,
+  });
+
+  final int rtmax;
+  final int rtpref;
+  final int rtmult;
+  final int wtmax;
+  final int wtpref;
+  final int wtmult;
+  final int dtpref;
+  final int maxFileSize;
 }
 
 /// NFS 错误。

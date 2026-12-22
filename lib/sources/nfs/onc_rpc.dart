@@ -5,6 +5,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -72,7 +73,9 @@ class TcpRpcTransport implements RpcTransport {
 
   final Socket _socket;
   late final StreamSubscription<Uint8List> _sub;
-  final BytesBuilder _buffer = BytesBuilder();
+  final ListQueue<Uint8List> _chunks = ListQueue<Uint8List>();
+  int _chunkOffset = 0;
+  int _bufferedLength = 0;
   Completer<void>? _waiter;
   Object? _error;
   bool _done = false;
@@ -80,7 +83,9 @@ class TcpRpcTransport implements RpcTransport {
   Future<void> _exchangeLock = Future<void>.value();
 
   void _onData(Uint8List chunk) {
-    _buffer.add(chunk);
+    if (chunk.isEmpty) return;
+    _chunks.addLast(chunk);
+    _bufferedLength += chunk.length;
     _wake();
   }
 
@@ -90,7 +95,7 @@ class TcpRpcTransport implements RpcTransport {
   }
 
   Future<void> _waitFor(int n) async {
-    while (_buffer.length < n) {
+    while (_bufferedLength < n) {
       if (_error != null) throw RpcException('传输错误：$_error');
       if (_done) throw const RpcException('连接在读完响应前被关闭');
       _waiter = Completer<void>();
@@ -102,9 +107,38 @@ class TcpRpcTransport implements RpcTransport {
   Future<Uint8List> _readExact(int n) async {
     if (n == 0) return Uint8List(0);
     await _waitFor(n);
-    final all = _buffer.takeBytes();
-    final out = Uint8List.fromList(all.sublist(0, n));
-    if (all.length > n) _buffer.add(all.sublist(n));
+    final first = _chunks.first;
+    final firstAvail = first.length - _chunkOffset;
+    if (_chunkOffset == 0 && firstAvail == n) {
+      _chunks.removeFirst();
+      _bufferedLength -= n;
+      return first;
+    }
+    if (firstAvail >= n) {
+      final out = Uint8List.sublistView(first, _chunkOffset, _chunkOffset + n);
+      _chunkOffset += n;
+      _bufferedLength -= n;
+      if (_chunkOffset == first.length) {
+        _chunks.removeFirst();
+        _chunkOffset = 0;
+      }
+      return out;
+    }
+    final out = Uint8List(n);
+    var written = 0;
+    while (written < n) {
+      final head = _chunks.first;
+      final avail = head.length - _chunkOffset;
+      final take = (n - written) < avail ? (n - written) : avail;
+      out.setRange(written, written + take, head, _chunkOffset);
+      written += take;
+      _chunkOffset += take;
+      _bufferedLength -= take;
+      if (_chunkOffset == head.length) {
+        _chunks.removeFirst();
+        _chunkOffset = 0;
+      }
+    }
     return out;
   }
 

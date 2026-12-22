@@ -75,6 +75,7 @@ class FileBridgeServer {
         await _writeText(request, HttpStatus.notFound, unavailableMessage);
         return;
       }
+      request.response.bufferOutput = false;
       request.response.statusCode = response.statusCode;
       response.headers.forEach(request.response.headers.set);
       final body = response.body;

@@ -120,10 +120,15 @@ class SmbSource extends MediaSource {
       rethrow;
     }
     final size = created.endOfFile;
+    final negotiatedMax = client.negotiate?.maxReadSize ?? 0;
+    const maxChunk = 1 << 20;
+    final chunkSize =
+        negotiatedMax > 0 && negotiatedMax < maxChunk ? negotiatedMax : maxChunk;
     final reader = SmbFileReader(
       client: client,
       fileId: created.fileId,
       size: size,
+      chunkSize: chunkSize,
     );
     final url = server.register(reader, name: p.basename(entry.path));
     log?.info(subsystem, 'bridged ${entry.path}');

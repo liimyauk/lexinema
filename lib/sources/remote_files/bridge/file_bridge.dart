@@ -130,10 +130,10 @@ class FileBridge {
     );
   }
 
-  /// 按 256 KiB 分块读，避免一次性把大文件读进内存。
+  /// 按 1 MiB 分块读，减少 SMB/NFS 串行往返延迟且避免一次性将大文件读入内存。
   static Stream<List<int>> _readStream(
       RemoteFileReader reader, int start, int length) async* {
-    const chunkSize = 256 * 1024;
+    const chunkSize = 1024 * 1024;
     var offset = start;
     var remaining = length;
     while (remaining > 0) {
