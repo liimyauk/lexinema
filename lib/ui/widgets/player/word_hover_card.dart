@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/app_strings.dart';
 import '../../../learning/dictionary_entry.dart';
+import '../../../learning/word_token.dart' as word_token;
 import '../../../theme/lexinema_colors.dart';
 import '../../../theme/tokens.dart';
 
@@ -22,8 +23,6 @@ class WordHoverCard extends StatelessWidget {
     this.onHoverEnter,
     this.onHoverExit,
   });
-
-  static final RegExp _nonWordRe = RegExp(r"[^A-Za-z'-]");
 
   final String word;
   final DictionaryEntry? entry;
@@ -273,7 +272,7 @@ class WordHoverCard extends StatelessWidget {
   }
 
   Widget _contextQuote(String sentence) {
-    final cleanTarget = word.replaceAll(_nonWordRe, '');
+    final cleanTarget = word_token.normalizeWordToken(word);
     final baseStyle = LexType.footnote.copyWith(
       fontStyle: FontStyle.italic,
       color: LexinemaColors.overlayTextSecondary,
@@ -286,13 +285,10 @@ class WordHoverCard extends StatelessWidget {
         style: baseStyle,
       );
     }
-    final pattern = RegExp(
-      "(?<![A-Za-z'-])${RegExp.escape(cleanTarget)}(?![A-Za-z'-])",
-      caseSensitive: false,
-    );
+    final matches = word_token.findWordOccurrences(sentence, cleanTarget);
     final spans = <InlineSpan>[const TextSpan(text: '“')];
     var cursor = 0;
-    for (final m in pattern.allMatches(sentence)) {
+    for (final m in matches) {
       if (m.start > cursor) {
         spans.add(TextSpan(text: sentence.substring(cursor, m.start)));
       }

@@ -160,6 +160,137 @@ void main() {
       );
     });
 
+    test('migrateAllLegacy：旧条目读取失败（非 44）必须返回 false，不得误标完成',
+        () async {
+      final keychain = FakeKeychain(
+        dump: '"svce"<blob>="vidzer-desktop"\n'
+            '"acct"<blob>="vidzer-v1.source:emby-1:password"\n'
+            '"svce"<blob>="vidzer-clone"\n'
+            '"acct"<blob>="source:emby-2:password"\n',
+      );
+      // dump 能枚举到条目，但 find-generic-password 对旧服务返回 36
+      // （errSecInteractionNotAllowed，模拟钥匙串锁定/交互被禁）。
+      final entries = <String, String>{
+        'vidzer-desktop|vidzer-v1.source:emby-1:password':
+            base64Encode(utf8.encode('pw-one')),
+        'vidzer-clone|source:emby-2:password':
+            base64Encode(utf8.encode('pw-two')),
+      };
+      Future<ProcessResult> run(String exe, List<String> args) async {
+        switch (args.first) {
+          case 'dump-keychain':
+            return ProcessResult(0, 0, keychain.dump, '');
+          case 'find-generic-password':
+            final s = args[args.indexOf('-s') + 1];
+            final a = args[args.indexOf('-a') + 1];
+            if (s.startsWith('vidzer-')) return ProcessResult(0, 36, '', '');
+            final v = entries['$s|$a'];
+            return v == null
+                ? ProcessResult(0, 44, '', '')
+                : ProcessResult(0, 0, '$v\n', '');
+          case 'add-generic-password':
+            entries['${args[args.indexOf('-s') + 1]}|${args[args.indexOf('-a') + 1]}'] =
+                args[args.indexOf('-w') + 1];
+            return ProcessResult(0, 0, '', '');
+          case 'delete-generic-password':
+            entries.remove(
+                '${args[args.indexOf('-s') + 1]}|${args[args.indexOf('-a') + 1]}');
+            return ProcessResult(0, 0, '', '');
+        }
+        return ProcessResult(0, 2, '', '');
+      }
+
+      final store = SecureStore(run: run);
+      final ok = await store.migrateAllLegacy();
+      expect(ok, isFalse);
+      expect(entries.keys.any((k) => k.startsWith('vidzer-')), isTrue);
+      expect(entries.keys.any((k) => k.startsWith('lexinema-desktop|')), isFalse);
+    });
+
+    test('migrateAllLegacy：旧条目已不存在（find 退出码 44）视为可跳过，返回 true',
+        () async {
+      final keychain = FakeKeychain(
+        dump: '"svce"<blob>="vidzer-clone"\n'
+            '"acct"<blob>="source:emby-gone:password"\n',
+      );
+      final store = SecureStore(run: keychain.run);
+      // entries 为空 → find 返回 44（条目不存在）。
+      expect(await store.migrateAllLegacy(), isTrue);
+    });
+
+    test('migrateAllLegacy：删除旧条目失败（非 0/44）必须返回 false', () async {
+      final dump = '"svce"<blob>="vidzer-clone"\n'
+          '"acct"<blob>="source:emby-3:password"\n';
+      final entries = <String, String>{
+        'vidzer-clone|source:emby-3:password': base64Encode(utf8.encode('pw')),
+      };
+      Future<ProcessResult> run(String exe, List<String> args) async {
+        switch (args.first) {
+          case 'dump-keychain':
+            return ProcessResult(0, 0, dump, '');
+          case 'find-generic-password':
+            final v =
+                entries['${args[args.indexOf('-s') + 1]}|${args[args.indexOf('-a') + 1]}'];
+            return v == null
+                ? ProcessResult(0, 44, '', '')
+                : ProcessResult(0, 0, '$v\n', '');
+          case 'add-generic-password':
+            entries['${args[args.indexOf('-s') + 1]}|${args[args.indexOf('-a') + 1]}'] =
+                args[args.indexOf('-w') + 1];
+            return ProcessResult(0, 0, '', '');
+          case 'delete-generic-password':
+            // 删除被拒（模拟交互禁止）。
+            return ProcessResult(0, 36, '', '');
+        }
+        return ProcessResult(0, 2, '', '');
+      }
+
+      final store = SecureStore(run: run);
+      expect(await store.migrateAllLegacy(), isFalse);
+    });
+
+    test('migrateAllLegacy：目标位读取被拒（非 44）不得覆盖新密码也不删旧条目',
+        () async {
+      final dump = '"svce"<blob>="vidzer-clone"\n'
+          '"acct"<blob>="source:emby-4:password"\n';
+      final entries = <String, String>{
+        'vidzer-clone|source:emby-4:password': base64Encode(utf8.encode('old')),
+        'lexinema-desktop|lexinema-v1.source:emby-4:password':
+            base64Encode(utf8.encode('new')),
+      };
+      Future<ProcessResult> run(String exe, List<String> args) async {
+        switch (args.first) {
+          case 'dump-keychain':
+            return ProcessResult(0, 0, dump, '');
+          case 'find-generic-password':
+            final s = args[args.indexOf('-s') + 1];
+            final a = args[args.indexOf('-a') + 1];
+            // 目标位存在但读不出（模拟 ACL 拒绝）；旧位正常可读。
+            if (s == 'lexinema-desktop') return ProcessResult(0, 36, '', '');
+            final v = entries['$s|$a'];
+            return v == null
+                ? ProcessResult(0, 44, '', '')
+                : ProcessResult(0, 0, '$v\n', '');
+          case 'add-generic-password':
+            entries['${args[args.indexOf('-s') + 1]}|${args[args.indexOf('-a') + 1]}'] =
+                args[args.indexOf('-w') + 1];
+            return ProcessResult(0, 0, '', '');
+          case 'delete-generic-password':
+            entries.remove(
+                '${args[args.indexOf('-s') + 1]}|${args[args.indexOf('-a') + 1]}');
+            return ProcessResult(0, 0, '', '');
+        }
+        return ProcessResult(0, 2, '', '');
+      }
+
+      final store = SecureStore(run: run);
+      expect(await store.migrateAllLegacy(), isFalse);
+      // 新密码未被覆盖，旧条目也没被删掉丢凭据。
+      expect(entries['lexinema-desktop|lexinema-v1.source:emby-4:password'],
+          base64Encode(utf8.encode('new')));
+      expect(entries.containsKey('vidzer-clone|source:emby-4:password'), isTrue);
+    });
+
     test('write：经 security -i stdin 传入密钥而非 argv', () async {
       String? capturedExe;
       List<String>? capturedArgs;

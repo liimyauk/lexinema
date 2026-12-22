@@ -17,6 +17,7 @@ import '../learning/dictionary_entry.dart';
 import '../learning/embedded_subtitle_reader.dart';
 import '../learning/subtitle_language.dart';
 import '../learning/vocab_store.dart';
+import '../learning/word_token.dart';
 import '../db/external_subtitles_repository.dart';
 import '../db/track_selections_repository.dart';
 import '../models/app_settings.dart';
@@ -111,7 +112,6 @@ class _PlayerScreenState extends State<PlayerScreen> {
   int _lastChapterIndex = -1;
   String? _cachedTranslationKey;
   Future<String>? _cachedTranslationFuture;
-  static final RegExp _nonWordRe = RegExp(r"[^A-Za-z'-]");
   bool _playing = false;
   bool _completed = false;
   double _rate = 1.0;
@@ -915,6 +915,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
             final title = (stream['DisplayTitle'] ?? name).toString();
             setState(() {
               _cues.addAll(cues);
+              _hoverCue = null;
+              _lastPrefetchCue = null;
               _subName = title;
               _subtitleIndex = -1;
             });
@@ -1374,6 +1376,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
   Future<void> _loadSidecar(QueueItem it) async {
     _hideHoverWord(resume: false);
     _cues.clear();
+    _hoverCue = null;
+    _lastPrefetchCue = null;
     _subName = '';
     _externalSubtitlePath = '';
     _subtitleIndex = -1;
@@ -1492,10 +1496,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 解析 cue → 交给 mpv（sid）→ 记轨记忆 → 登记 `external_subtitle_files`。
   Future<void> _applyExternalSubtitle(AppState app, String path, String content,
       {required String origin}) async {
+    // 换字幕后旧例句失效：收起悬停浮卡并清掉缓存的旧句，避免收藏/展示错句。
+    _hideHoverWord(resume: false);
     final rowId = _sourceRowId(app);
     _cues
       ..clear()
       ..addAll(parseSubtitleFile(path, content));
+    _hoverCue = null;
+    _lastPrefetchCue = null;
     _subName = path.split('/').last;
     _externalSubtitlePath = path;
     _subtitleIndex = -1;
@@ -1576,8 +1584,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   // ─────────────────────── 鼠标悬停查词（学习模式） ───────────────────────
 
-  static String _lookupWord(String raw) =>
-      raw.replaceAll(RegExp(r"[^A-Za-z'-]"), '').trim();
+  static String _lookupWord(String raw) => normalizeWordToken(raw).trim();
 
   void _onWordHover(String raw, Offset globalPosition) {
     if (!mounted) return;
@@ -1607,6 +1614,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     final app = context.read<AppState>();
     final seq = ++_hoverWordSeq;
     _hoverWord = word;
+    _hoverCue = _currentCue;
     _hoverWordAnchor = anchor;
     _hoverWordEntry = null;
     _hoverWordLoading = true;
@@ -1674,11 +1682,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Widget _buildHoverOverlay(BuildContext overlayContext) {
-    final cleanWord = _hoverWord.replaceAll(_nonWordRe, '');
+    final cleanWord = normalizeWordToken(_hoverWord);
     final vocab = context.read<VocabStore>();
     final app = context.read<AppState>();
     final saved = cleanWord.isNotEmpty && vocab.contains(cleanWord);
-    final contextSentence = _hoverCue?.plainText ?? _currentCue?.plainText;
+    final contextSentence = _currentCue?.plainText ?? _hoverCue?.plainText;
     return Positioned.fill(
       child: CustomSingleChildLayout(
         delegate: _HoverCardLayoutDelegate(anchor: _hoverWordAnchor),
@@ -1748,7 +1756,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
   /// 取词：词典（Bing）+ 生词本 + TTS（P4 学习层）。
   Future<void> _onWordTap(String word, String sentence) async {
     _hideHoverWord();
-    final clean = word.replaceAll(RegExp(r"[^A-Za-z'-]"), '');
+    final clean = normalizeWordToken(word);
     if (clean.isEmpty) return;
     final app = context.read<AppState>();
     final vocab = context.read<VocabStore>();
@@ -2143,7 +2151,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         looping: _loopingCue?.start == cue.start,
                         onToggleLoop: () => _toggleLoopCue(cue),
                         isWordSaved: (w) {
-                          final clean = w.replaceAll(_nonWordRe, '');
+                          final clean = normalizeWordToken(w);
                           return clean.isNotEmpty &&
                               context.read<VocabStore>().contains(clean);
                         },

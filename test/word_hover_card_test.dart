@@ -146,6 +146,62 @@ void main() {
     expect(highlightedTexts, ['in']);
   });
 
+  testWidgets('contextSentence 高亮弯引号撇号词（don’t）并支持单引号包裹词',
+      (tester) async {
+    Future<List<String>> highlightedFor(String word, String sentence) async {
+      await pumpCard(
+        tester,
+        WordHoverCard(
+          word: word,
+          contextSentence: sentence,
+          entry: DictionaryEntry(word: word),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final richText = tester.widget<RichText>(
+        find.byWidgetPredicate(
+          (w) => w is RichText && w.text.toPlainText() == '“$sentence”',
+        ),
+      );
+      final texts = <String>[];
+      richText.text.visitChildren((span) {
+        if (span is TextSpan && span.style?.color == LexinemaColors.marker) {
+          texts.add(span.text ?? '');
+        }
+        return true;
+      });
+      return texts;
+    }
+
+    // 弯引号 U+2019 与 ASCII 撇号都能命中同一目标词。
+    expect(
+      await highlightedFor('don’t', 'I really don’t know.'),
+      ['don’t'],
+    );
+    expect(
+      await highlightedFor('dont', 'I really don’t know.'),
+      isEmpty,
+    );
+    expect(
+      await highlightedFor('hello', "He said 'hello' to me."),
+      ['hello'],
+    );
+    expect(
+      await highlightedFor("O'Brien", "It's O'Brien here."),
+      ["O'Brien"],
+    );
+    // 属格 O'Brien's 不整体算作 O'Brien（避免误高亮子串）。
+    expect(
+      await highlightedFor("O'Brien", "It's O'Brien's book."),
+      isEmpty,
+    );
+    // ASCII 撇号的目标词也要能匹配句中弯引号形态，且多次出现都命中。
+    expect(
+      await highlightedFor("don't", 'I don’t know why don’t you.'),
+      ['don’t', 'don’t'],
+    );
+  });
+
   testWidgets('Classic 模式跳过 BackdropFilter，LiquidGlass 挂载模糊',
       (tester) async {
     LexinemaColors.configure(

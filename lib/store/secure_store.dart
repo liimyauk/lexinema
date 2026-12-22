@@ -105,6 +105,26 @@ class SecureStore {
     }
   }
 
+  /// 读取旧条目并区分「不存在」与「读得到但失败」：迁移时 `find-generic-password`
+  /// 非 0 退出码可能是条目已不存在（44），也可能是钥匙串被锁/交互被禁
+  /// （-25308/-128/-25293 等）。后者静默跳过会让完成标记被错误置位，必须
+  /// 让调用方知道本条没迁成。
+  Future<({String? value, bool missing})> _readLegacy(String account) async {
+    final r = await _run('/usr/bin/security',
+        ['find-generic-password', '-s', service, '-a', key(account), '-w']);
+    if (r.exitCode != 0) {
+      // 44 = errSecItemNotFound（条目不存在，安全跳过）；其余按失败算。
+      return (value: null, missing: r.exitCode == 44);
+    }
+    final raw = ((r.stdout as String?) ?? '').trim();
+    if (raw.isEmpty) return (value: null, missing: true);
+    try {
+      return (value: utf8.decode(base64Decode(raw)), missing: false);
+    } on FormatException {
+      return (value: raw, missing: false); // 非 base64 的历史条目按原文返回
+    }
+  }
+
   /// 写入;-U 表示已存在则原位更新。空值等价于删除。
   Future<void> write(String account, String value) async {
     if (value.isEmpty) {
@@ -148,6 +168,19 @@ class SecureStore {
     await _run('/usr/bin/security',
         ['delete-generic-password', '-s', service, '-a', key(account)]);
   }
+
+  /// 迁移用删除：返回是否真正删掉（条目不存在也算成功）。
+  Future<bool> _deleteLegacy(String account) async {
+    final r = await _run('/usr/bin/security',
+        ['delete-generic-password', '-s', service, '-a', key(account)]);
+    if (r.exitCode == 0) return true;
+    return _isItemNotFoundExit(r);
+  }
+
+  /// `find-generic-password` / `delete-generic-password` 的「条目不存在」退出码。
+  /// 44 = errSecItemNotFound；`security` 的 `-25300` 错误码在不同版本也可能
+  /// 以 `rc & 0xff` 落到 44，这里以 44 为准，其余非 0 一律视为失败。
+  static bool _isItemNotFoundExit(ProcessResult r) => r.exitCode == 44;
 
   static final RegExp _svceRe = RegExp(r'"svce"<blob>="(.*)"');
   static final RegExp _svceHexRe = RegExp(r'0x00000007 <blob>="(.*)"');
@@ -222,16 +255,29 @@ class SecureStore {
     final renamedLegacy = SecureStore._raw(renamedLegacyService, '', _run);
     for (final fullAccount
         in grouped[renamedLegacyService] ?? const <String>[]) {
+      if (!fullAccount.startsWith(renamedLegacyPrefix)) continue;
       try {
-        final old = await renamedLegacy.read(fullAccount);
-        if (old == null || old.isEmpty) continue;
-        if (!fullAccount.startsWith(renamedLegacyPrefix)) continue;
-        final account = fullAccount.substring(renamedLegacyPrefix.length);
-        final existing = await read(account);
-        if (existing == null || existing.isEmpty) {
-          await write(account, old);
+        final old = await renamedLegacy._readLegacy(fullAccount);
+        if (old.missing) continue;
+        if (old.value == null || old.value!.isEmpty) {
+          // 条目在钥匙串里但读不出（锁屏/交互被禁/认证失败）：迁移未完成，
+          // 必须上报失败，否则完成标记会把这次跳过永久化。
+          allSucceeded = false;
+          continue;
         }
-        await renamedLegacy.delete(fullAccount);
+        final account = fullAccount.substring(renamedLegacyPrefix.length);
+        final existing = await _readLegacy(account);
+        if (!existing.missing && existing.value == null) {
+          // 目标位存在但读不出（锁屏/ACL 拒绝）：不能覆盖，也不能删旧件丢密码。
+          allSucceeded = false;
+          continue;
+        }
+        if ((existing.value ?? '').isEmpty) {
+          await write(account, old.value!);
+        }
+        if (!await renamedLegacy._deleteLegacy(fullAccount)) {
+          allSucceeded = false;
+        }
       } catch (_) {
         allSucceeded = false;
       }
@@ -240,13 +286,23 @@ class SecureStore {
     final legacy = SecureStore._raw(legacyService, '', _run);
     for (final account in grouped[legacyService] ?? const <String>[]) {
       try {
-        final old = await legacy.read(account);
-        if (old == null || old.isEmpty) continue;
-        final existing = await read(account);
-        if (existing == null || existing.isEmpty) {
-          await write(account, old);
+        final old = await legacy._readLegacy(account);
+        if (old.missing) continue;
+        if (old.value == null || old.value!.isEmpty) {
+          allSucceeded = false;
+          continue;
         }
-        await legacy.delete(account);
+        final existing = await _readLegacy(account);
+        if (!existing.missing && existing.value == null) {
+          allSucceeded = false;
+          continue;
+        }
+        if ((existing.value ?? '').isEmpty) {
+          await write(account, old.value!);
+        }
+        if (!await legacy._deleteLegacy(account)) {
+          allSucceeded = false;
+        }
       } catch (_) {
         allSucceeded = false;
       }
