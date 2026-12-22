@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:iconsax_plus/iconsax_plus.dart';
 import 'package:provider/provider.dart';
 
@@ -45,7 +46,17 @@ class _AppShellState extends State<AppShell> {
   bool _resizingSidebar = false;
   String? _serverSourceId;
   String? _fileSourceId;
+  int _homeSearchTrigger = 0;
   final Set<String> _expandedGroups = {'servers', 'files'};
+
+  void _triggerQuickSearch() {
+    if (_nav == NavTarget.home) {
+      _contentNavKey.currentState?.popUntil((route) => route.isFirst);
+      setState(() => _homeSearchTrigger++);
+    } else {
+      _selectNav(NavTarget.search);
+    }
+  }
 
   void _selectNav(
     NavTarget target, {
@@ -114,72 +125,89 @@ class _AppShellState extends State<AppShell> {
   @override
   Widget build(BuildContext context) {
     final app = context.watch<AppState>();
-    return Scaffold(
-      backgroundColor: LexinemaColors.background,
-      body: AmbientStyleBackdrop(
-        baseColor: LexinemaColors.background,
-        child: Row(
-          children: [
-            if (!app.theaterMode) ...[
-              _buildSidebar(app),
-              _buildSidebarResizeHandle(app),
-            ],
-            Expanded(
-              // 内容区内导航（原版 catalog_navigation/library_detail 形态）：
-              // 详情/人物页在**内容区**内推进,侧栏保持可见;
-              // 切换分区时 pages 收缩,内层已推入的详情页自动出栈。
-              child: Navigator(
-                key: _contentNavKey,
-                pages: [
-                  MaterialPage(
-                    key: const ValueKey('app-shell-root'),
-                    child: KeyedSubtree(
-                      key: ValueKey('${_nav.name}:$_serverSourceId:$_fileSourceId:'
-                          '${S.locale.languageCode}:'
-                          '${LexinemaColors.isLight ? 'light' : 'dark'}:'
-                          '${LexinemaColors.interfaceStyle.wire}'),
-                      child: switch (_nav) {
-                        NavTarget.home => _serverSourceId != null
-                            ? ServerHomeScreen(
-                                sourceId: _serverSourceId!,
-                                onCloseBranch: () =>
-                                    setState(() => _serverSourceId = null),
-                              )
-                            : HomeScreen(collapsed: !_expanded),
-                        NavTarget.videos =>
-                          VideosScreen(collapsed: !_expanded),
-                        NavTarget.favorites =>
-                          FavoritesScreen(collapsed: !_expanded),
-                        NavTarget.search => const SearchScreen(),
-                        // 服务器分组头:管理页(分支打开走「首页」,见 openSourceBranch)。
-                        NavTarget.servers => SourcesScreen(
-                            collapsed: !_expanded,
-                            onOpenServerSource: (cfg) => _selectNav(
-                              NavTarget.home,
-                              serverSourceId: cfg.id,
-                            ),
-                          ),
-                        NavTarget.files => _fileSourceId == null
-                            ? SourcesScreen(
-                                scope: SourceScope.files,
-                                collapsed: !_expanded,
-                                onOpenFileSource: (cfg) => _selectNav(
-                                  NavTarget.files,
-                                  fileSourceId: cfg.id,
-                                ),
-                              )
-                            : BrowseScreen(
-                                initialSourceId: _fileSourceId,
-                                onBack: () => _selectNav(NavTarget.files),
-                              ),
-                      },
-                    ),
-                  ),
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+            _triggerQuickSearch,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: LexinemaColors.background,
+          body: AmbientStyleBackdrop(
+            baseColor: LexinemaColors.background,
+            child: Row(
+              children: [
+                if (!app.theaterMode) ...[
+                  _buildSidebar(app),
+                  _buildSidebarResizeHandle(app),
                 ],
-                onDidRemovePage: (page) {},
-              ),
+                Expanded(
+                  // 内容区内导航（原版 catalog_navigation/library_detail 形态）：
+                  // 详情/人物页在**内容区**内推进,侧栏保持可见;
+                  // 切换分区时 pages 收缩,内层已推入的详情页自动出栈。
+                  child: Navigator(
+                    key: _contentNavKey,
+                    pages: [
+                      MaterialPage(
+                        key: const ValueKey('app-shell-root'),
+                        child: KeyedSubtree(
+                          key: ValueKey('${_nav.name}:$_serverSourceId:$_fileSourceId:'
+                              '${S.locale.languageCode}:'
+                              '${LexinemaColors.isLight ? 'light' : 'dark'}:'
+                              '${LexinemaColors.interfaceStyle.wire}'),
+                          child: switch (_nav) {
+                            NavTarget.home => _serverSourceId != null
+                                ? ServerHomeScreen(
+                                    sourceId: _serverSourceId!,
+                                    searchTrigger: _homeSearchTrigger,
+                                    onCloseBranch: () =>
+                                        setState(() => _serverSourceId = null),
+                                  )
+                                : HomeScreen(
+                                    collapsed: !_expanded,
+                                    searchTrigger: _homeSearchTrigger,
+                                    onOpenServers: () =>
+                                        _selectNav(NavTarget.servers),
+                                    onOpenFiles: () =>
+                                        _selectNav(NavTarget.files),
+                                  ),
+                            NavTarget.videos =>
+                              VideosScreen(collapsed: !_expanded),
+                            NavTarget.favorites =>
+                              FavoritesScreen(collapsed: !_expanded),
+                            NavTarget.search => const SearchScreen(),
+                            // 服务器分组头:管理页(分支打开走「首页」,见 openSourceBranch)。
+                            NavTarget.servers => SourcesScreen(
+                                collapsed: !_expanded,
+                                onOpenServerSource: (cfg) => _selectNav(
+                                  NavTarget.home,
+                                  serverSourceId: cfg.id,
+                                ),
+                              ),
+                            NavTarget.files => _fileSourceId == null
+                                ? SourcesScreen(
+                                    scope: SourceScope.files,
+                                    collapsed: !_expanded,
+                                    onOpenFileSource: (cfg) => _selectNav(
+                                      NavTarget.files,
+                                      fileSourceId: cfg.id,
+                                    ),
+                                  )
+                                : BrowseScreen(
+                                    initialSourceId: _fileSourceId,
+                                    onBack: () => _selectNav(NavTarget.files),
+                                  ),
+                          },
+                        ),
+                      ),
+                    ],
+                    onDidRemovePage: (page) {},
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

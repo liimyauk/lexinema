@@ -187,6 +187,7 @@ class CatalogView {
     required this.name,
     this.collectionType,
     this.primaryImageTag,
+    this.childCount,
   });
   final String id;
   final String name;
@@ -197,6 +198,9 @@ class CatalogView {
 
   /// 库卡封面 tag（`ImageTags.Primary`，「我的媒体」卡海报失效键）。
   final String? primaryImageTag;
+
+  /// 库内条目总数（`ChildCount`，缺失时为 null）。
+  final int? childCount;
 }
 
 /// 同一条目的多个视频版本（如 4K HDR / 1080p / 网盘直链 strm；1.2.2 详情页切换版本）。
@@ -279,6 +283,8 @@ class CatalogItem {
     this.favorite = false,
     this.positionTicks,
     this.runTimeTicks,
+    this.unplayedItemCount,
+    this.lastPlayedDate,
     this.type = 'Video',
     this.seriesId,
     this.seriesName,
@@ -330,8 +336,25 @@ class CatalogItem {
   final int? positionTicks;
   final int? runTimeTicks;
 
+  /// 剧集未看集数（`UserData.UnplayedItemCount`）。
+  final int? unplayedItemCount;
+
+  /// 最近播放时间（`UserData.LastPlayedDate`，ISO-8601）。
+  final String? lastPlayedDate;
+
   /// 是否有续播进度。
   bool get hasResume => (positionTicks ?? 0) > 0;
+
+  /// 首个媒体版本的清晰度标签（`4K` / `1080p` / `720p`）。
+  String? get primaryQualityBadge {
+    if (mediaVersions.isEmpty) return null;
+    final h = mediaVersions.first.height;
+    if (h == null || h <= 0) return null;
+    if (h >= 2100) return '4K';
+    if (h >= 1000) return '1080p';
+    if (h >= 700) return '720p';
+    return null;
+  }
 }
 
 /// 播放状态筛选（原版筛选抽屉「播放状态」的 已播放/未播放）。

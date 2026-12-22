@@ -128,22 +128,27 @@ class ServerItemActions {
   }
 
   /// 收藏 / 取消收藏（服务端 + 本地镜像），成功后由 [onChanged] 重取。
-  Future<void> toggleFavorite(CatalogItem item) async {
+  Future<bool> toggleFavorite(
+    CatalogItem item, {
+    bool? desiredFavorite,
+  }) async {
     final app = context.read<AppState>();
     final src = _source;
     final rowId = app.sourceRowId(sourceId);
-    if (src == null || rowId == null) return;
+    if (src == null || rowId == null) return false;
     try {
       await app.mediaItemActions.toggleFavorite(
         source: src,
         sourceRowId: rowId,
         itemId: item.id,
-        favorite: !item.favorite,
+        favorite: desiredFavorite ?? !item.favorite,
       );
       app.catalogService.invalidate(sourceId);
       await onChanged();
+      return true;
     } catch (_) {
       // 动作失败不打断浏览；状态以服务端下一次刷新为准。
+      return false;
     }
   }
 

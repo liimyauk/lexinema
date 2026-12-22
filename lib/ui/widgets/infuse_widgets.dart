@@ -25,6 +25,10 @@ class InfuseHeroSlide {
     this.onDetails,
     this.detailsLabel,
     this.progress,
+    this.isFavorite = false,
+    this.onToggleFavorite,
+    this.sourceLabel,
+    this.qualityBadge,
   });
 
   final String title;
@@ -44,6 +48,16 @@ class InfuseHeroSlide {
 
   /// 0.0–1.0 续播进度（可选）。
   final double? progress;
+
+  /// 当前条目是否已收藏（配合 [onToggleFavorite] 渲染心形按钮）。
+  final bool isFavorite;
+  final VoidCallback? onToggleFavorite;
+
+  /// 聚合模式下的来源标签（如 `Emby NAS`）。
+  final String? sourceLabel;
+
+  /// 清晰度规格标签（如 `4K` / `1080p`）。
+  final String? qualityBadge;
 }
 
 /// Infuse / Vidzer 1.3 风格的顶部沉浸式 Hero 剧照轮播 Banner。
@@ -61,6 +75,7 @@ class InfuseHeroBanner extends StatefulWidget {
     this.fullBleed = false,
     this.onSecondaryTapUp,
     this.onSlideChanged,
+    this.resetToken,
   });
 
   final List<InfuseHeroSlide> slides;
@@ -79,13 +94,15 @@ class InfuseHeroBanner extends StatefulWidget {
   /// 当前轮播索引变化回调（用于驱动下方环境模糊背景同步切换）。
   final ValueChanged<int>? onSlideChanged;
 
+  /// 变更时强制回到第 0 张并重置自动轮播计时器（如范围或来源模式切换）。
+  final Object? resetToken;
+
   @override
   State<InfuseHeroBanner> createState() => _InfuseHeroBannerState();
 }
 
 class _InfuseHeroBannerState extends State<InfuseHeroBanner>
     with WidgetsBindingObserver {
-  late final PageController _pageController;
   Timer? _timer;
   int _index = 0;
   bool _hovered = false;
@@ -95,7 +112,6 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _pageController = PageController();
     _armAutoPlay();
   }
 
@@ -108,8 +124,17 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
   @override
   void didUpdateWidget(InfuseHeroBanner oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final resetChanged = oldWidget.resetToken != widget.resetToken;
+    if (resetChanged && widget.slides.isNotEmpty) {
+      _index = 0;
+      _armAutoPlay();
+      return;
+    }
     if (_index >= widget.slides.length && widget.slides.isNotEmpty) {
       _index = 0;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onSlideChanged?.call(0);
+      });
     }
     if (oldWidget.slides.length != widget.slides.length ||
         oldWidget.autoPlayInterval != widget.autoPlayInterval) {
@@ -122,33 +147,26 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
     final interval = widget.autoPlayInterval;
     if (interval == null || widget.slides.length <= 1) return;
     _timer = Timer.periodic(interval, (_) {
-      if (!mounted || !_appActive || _hovered || !_pageController.hasClients) {
+      if (!mounted || !_appActive || _hovered || widget.slides.length <= 1) {
         return;
       }
-      final next = (_index + 1) % widget.slides.length;
-      _pageController.animateToPage(
-        next,
-        duration: const Duration(milliseconds: 500),
-        curve: Curves.easeOutCubic,
-      );
+      _goTo(_index + 1);
     });
   }
 
-  void _goTo(int target) {
-    if (!_pageController.hasClients || widget.slides.isEmpty) return;
+  void _goTo(int target, {bool fromUser = false}) {
+    if (widget.slides.isEmpty) return;
     final wrapped = (target + widget.slides.length) % widget.slides.length;
-    _pageController.animateToPage(
-      wrapped,
-      duration: const Duration(milliseconds: 380),
-      curve: Curves.easeOutCubic,
-    );
+    if (wrapped == _index) return;
+    setState(() => _index = wrapped);
+    if (fromUser) _armAutoPlay();
+    widget.onSlideChanged?.call(wrapped);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _timer?.cancel();
-    _pageController.dispose();
     super.dispose();
   }
 
@@ -164,6 +182,16 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
         onSecondaryTapUp: widget.onSecondaryTapUp == null
             ? null
             : (d) => widget.onSecondaryTapUp!(d.globalPosition),
+        onHorizontalDragEnd: !multiple
+            ? null
+            : (d) {
+                final v = d.primaryVelocity ?? 0;
+                if (v < -220) {
+                  _goTo(_index + 1, fromUser: true);
+                } else if (v > 220) {
+                  _goTo(_index - 1, fromUser: true);
+                }
+              },
         child: Container(
           height: widget.height,
           decoration: widget.fullBleed
@@ -191,14 +219,27 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
             child: Stack(
               fit: StackFit.expand,
               children: [
-                PageView.builder(
-                  controller: _pageController,
-                  itemCount: widget.slides.length,
-                  onPageChanged: (i) {
-                    setState(() => _index = i);
-                    widget.onSlideChanged?.call(i);
-                  },
-                  itemBuilder: (context, i) => _buildSlide(widget.slides[i]),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 550),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  layoutBuilder: (currentChild, previousChildren) => Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ...previousChildren,
+                      if (currentChild != null) currentChild,
+                    ],
+                  ),
+                  child: () {
+                    final clamped = _index.clamp(0, widget.slides.length - 1);
+                    final currentSlide = widget.slides[clamped];
+                    return KeyedSubtree(
+                      key: ValueKey<String>(
+                        '$clamped:${currentSlide.title}:${currentSlide.imageUrl ?? ''}',
+                      ),
+                      child: _buildSlide(currentSlide),
+                    );
+                  }(),
                 ),
                 if (multiple) ...[
                   Positioned(
@@ -211,7 +252,7 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
                         duration: const Duration(milliseconds: 180),
                         child: _navArrow(
                           icon: Icons.chevron_left_rounded,
-                          onTap: () => _goTo(_index - 1),
+                          onTap: () => _goTo(_index - 1, fromUser: true),
                         ),
                       ),
                     ),
@@ -226,7 +267,7 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
                         duration: const Duration(milliseconds: 180),
                         child: _navArrow(
                           icon: Icons.chevron_right_rounded,
-                          onTap: () => _goTo(_index + 1),
+                          onTap: () => _goTo(_index + 1, fromUser: true),
                         ),
                       ),
                     ),
@@ -239,7 +280,7 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
                       children: [
                         for (var i = 0; i < widget.slides.length; i++)
                           GestureDetector(
-                            onTap: () => _goTo(i),
+                            onTap: () => _goTo(i, fromUser: true),
                             child: AnimatedContainer(
                               duration: const Duration(milliseconds: 220),
                               curve: Curves.easeOutCubic,
@@ -354,6 +395,33 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (slide.sourceLabel != null &&
+                  slide.sourceLabel!.isNotEmpty) ...[
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: lightBleed
+                        ? Colors.black.withValues(alpha: 0.08)
+                        : Colors.white.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: lightBleed
+                          ? Colors.black.withValues(alpha: 0.12)
+                          : Colors.white.withValues(alpha: 0.20),
+                    ),
+                  ),
+                  child: Text(
+                    slide.sourceLabel!,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: primaryText,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               // 1.3.1：优先展示透明片名 Logo；无 Logo 时展示大标题
               if (slide.logoUrl != null && widget.imageBuilder == null)
                 ConstrainedBox(
@@ -416,11 +484,13 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
                   ),
                 ),
               ],
-              // 评分 · 类型 · 分级行（对齐 Vidzer 1.3.1 截图）
+              // 评分 · 类型 · 分级 · 规格行（对齐 Vidzer 1.3.1 截图）
               if (slide.rating != null ||
                   slide.genres.isNotEmpty ||
                   (slide.officialRating != null &&
-                      slide.officialRating!.isNotEmpty)) ...[
+                      slide.officialRating!.isNotEmpty) ||
+                  (slide.qualityBadge != null &&
+                      slide.qualityBadge!.isNotEmpty)) ...[
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 10,
@@ -469,6 +539,29 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
                           style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
+                            color: primaryText,
+                          ),
+                        ),
+                      ),
+                    if (slide.qualityBadge != null &&
+                        slide.qualityBadge!.isNotEmpty)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1.5),
+                        decoration: BoxDecoration(
+                          color: lightBleed
+                              ? Colors.black.withValues(alpha: 0.06)
+                              : Colors.white.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(4),
+                          border: Border.all(
+                            color: secondaryText.withValues(alpha: 0.55),
+                          ),
+                        ),
+                        child: Text(
+                          slide.qualityBadge!,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
                             color: primaryText,
                           ),
                         ),
@@ -553,38 +646,64 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
                   ),
                   if (slide.onDetails != null) ...[
                     const SizedBox(width: 10),
-                    ClipRRect(
-                      borderRadius:
-                          BorderRadius.circular(LexinemaColors.pillRadius),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(
-                          sigmaX: LexinemaColors.glassBlurSigma,
-                          sigmaY: LexinemaColors.glassBlurSigma,
-                        ),
-                        child: TextButton.icon(
-                          onPressed: slide.onDetails,
-                          style: TextButton.styleFrom(
-                            backgroundColor: LexinemaColors.glassSurface,
-                            foregroundColor: primaryText,
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 16, vertical: 12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(
-                                  LexinemaColors.pillRadius),
-                              side: BorderSide(
-                                color: LexinemaColors.glassBorder,
-                              ),
+                    _heroGlassButton(
+                      child: TextButton.icon(
+                        onPressed: slide.onDetails,
+                        style: TextButton.styleFrom(
+                          backgroundColor: LexinemaColors.glassSurface,
+                          foregroundColor: primaryText,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                                LexinemaColors.pillRadius),
+                            side: BorderSide(
+                              color: LexinemaColors.glassBorder,
                             ),
                           ),
-                          icon: const Icon(Icons.info_outline_rounded, size: 17),
-                          label: Text(
-                            slide.detailsLabel ??
-                                (S.locale.languageCode == 'zh'
-                                    ? '查看详情'
-                                    : 'Details'),
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
+                        ),
+                        icon: const Icon(Icons.info_outline_rounded, size: 17),
+                        label: Text(
+                          slide.detailsLabel ??
+                              (S.locale.languageCode == 'zh'
+                                  ? '查看详情'
+                                  : 'Details'),
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (slide.onToggleFavorite != null) ...[
+                    const SizedBox(width: 10),
+                    Tooltip(
+                      message: slide.isFavorite
+                          ? S.unfavoriteAction
+                          : S.favoriteAction,
+                      child: _heroGlassButton(
+                        borderRadius: BorderRadius.circular(22),
+                        child: Material(
+                          color: LexinemaColors.glassSurface,
+                          shape: CircleBorder(
+                            side: BorderSide(color: LexinemaColors.glassBorder),
+                          ),
+                          child: InkWell(
+                            customBorder: const CircleBorder(),
+                            onTap: slide.onToggleFavorite,
+                            child: SizedBox(
+                              width: 42,
+                              height: 42,
+                              child: Icon(
+                                slide.isFavorite
+                                    ? Icons.favorite_rounded
+                                    : Icons.favorite_border_rounded,
+                                size: 19,
+                                color: slide.isFavorite
+                                    ? LexinemaColors.accent
+                                    : primaryText,
+                              ),
                             ),
                           ),
                         ),
@@ -597,6 +716,25 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
           ),
         ),
       ],
+    );
+  }
+
+  Widget _heroGlassButton({
+    required Widget child,
+    BorderRadius? borderRadius,
+  }) {
+    final radius =
+        borderRadius ?? BorderRadius.circular(LexinemaColors.pillRadius);
+    final sigma = LexinemaColors.glassBlurSigma;
+    if (sigma <= 0) {
+      return ClipRRect(borderRadius: radius, child: child);
+    }
+    return ClipRRect(
+      borderRadius: radius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+        child: child,
+      ),
     );
   }
 
@@ -637,6 +775,8 @@ class InfuseShelf extends StatefulWidget {
     this.itemSpacing = 14,
     this.onViewAll,
     this.showHeader = true,
+    this.headerLeading,
+    this.headerTrailing,
   });
 
   final String title;
@@ -646,6 +786,12 @@ class InfuseShelf extends StatefulWidget {
   final double itemSpacing;
   final VoidCallback? onViewAll;
   final bool showHeader;
+
+  /// 标题左侧可选装饰组件（如库图标）。
+  final Widget? headerLeading;
+
+  /// 「查看全部」左侧可选操作组件（如「换一批」按钮）。
+  final Widget? headerTrailing;
 
   @override
   State<InfuseShelf> createState() => _InfuseShelfState();
@@ -707,6 +853,10 @@ class _InfuseShelfState extends State<InfuseShelf> {
             padding: const EdgeInsets.fromLTRB(28, 20, 24, 10),
           child: Row(
             children: [
+              if (widget.headerLeading != null) ...[
+                widget.headerLeading!,
+                const SizedBox(width: 8),
+              ],
               Text(
                 widget.title,
                 style: TextStyle(
@@ -717,6 +867,10 @@ class _InfuseShelfState extends State<InfuseShelf> {
                 ),
               ),
               const Spacer(),
+              if (widget.headerTrailing != null) ...[
+                widget.headerTrailing!,
+                if (widget.onViewAll != null) const SizedBox(width: 6),
+              ],
               if (widget.onViewAll != null)
                 TextButton(
                   onPressed: widget.onViewAll,
@@ -831,6 +985,8 @@ class InfuseLandscapeCard extends StatefulWidget {
     this.played = false,
     this.width = 256,
     this.imageBuilder,
+    this.sourceBadge,
+    this.isNextUp = false,
   });
 
   final String title;
@@ -844,6 +1000,12 @@ class InfuseLandscapeCard extends StatefulWidget {
   final double width;
   final VoidCallback onTap;
   final Widget Function(BuildContext context, String url)? imageBuilder;
+
+  /// 聚合模式下的来源角标（右上角，位于已看勾左侧）。
+  final String? sourceBadge;
+
+  /// true 且无播放进度时在左下角显示「下一集」角标。
+  final bool isNextUp;
 
   @override
   State<InfuseLandscapeCard> createState() => _InfuseLandscapeCardState();
@@ -901,24 +1063,29 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        Container(
-                          color: LexinemaColors.card,
-                          child: widget.imageUrl != null
-                              ? (widget.imageBuilder
-                                      ?.call(context, widget.imageUrl!) ??
-                                  CachedRemoteImage(
-                                    url: widget.imageUrl!,
-                                    fallbackUrl: widget.fallbackImageUrl,
-                                    maxWidth: 480,
-                                    fit: BoxFit.cover,
-                                  ))
-                              : Center(
-                                  child: Icon(
-                                    Icons.movie_outlined,
-                                    size: 34,
-                                    color: LexinemaColors.textSecondary,
+                        AnimatedScale(
+                          scale: _hovered ? 1.03 : 1.0,
+                          duration: const Duration(milliseconds: 200),
+                          curve: Curves.easeOutCubic,
+                          child: Container(
+                            color: LexinemaColors.card,
+                            child: widget.imageUrl != null
+                                ? (widget.imageBuilder
+                                        ?.call(context, widget.imageUrl!) ??
+                                    CachedRemoteImage(
+                                      url: widget.imageUrl!,
+                                      fallbackUrl: widget.fallbackImageUrl,
+                                      maxWidth: 480,
+                                      fit: BoxFit.cover,
+                                    ))
+                                : Center(
+                                    child: Icon(
+                                      Icons.movie_outlined,
+                                      size: 34,
+                                      color: LexinemaColors.textSecondary,
+                                    ),
                                   ),
-                                ),
+                          ),
                         ),
                         // 底部暗角让进度条和剩余时长清晰可读
                         DecoratedBox(
@@ -934,34 +1101,11 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                             ),
                           ),
                         ),
-                        // 悬停毛玻璃播放按钮（仅悬停时挂载 BackdropFilter）
+                        // 悬停毛玻璃播放按钮（仅悬停且非 Classic 模式时挂载 BackdropFilter）
                         if (_hovered)
                           IgnorePointer(
                             child: Center(
-                              child: ClipOval(
-                                child: BackdropFilter(
-                                  filter:
-                                      ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                                  child: Container(
-                                    width: 44,
-                                    height: 44,
-                                    decoration: BoxDecoration(
-                                      color:
-                                          Colors.black.withValues(alpha: 0.45),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white
-                                            .withValues(alpha: 0.25),
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.play_arrow_rounded,
-                                      color: Colors.white,
-                                      size: 26,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              child: _landscapePlayOrb(),
                             ),
                           ),
                         if (widget.badge != null && widget.badge!.isNotEmpty)
@@ -988,24 +1132,90 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                               ),
                             ),
                           ),
-                        if (widget.played)
+                        if ((widget.sourceBadge != null &&
+                                widget.sourceBadge!.isNotEmpty) ||
+                            widget.played)
                           Positioned(
                             top: 8,
                             right: 8,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (widget.sourceBadge != null &&
+                                    widget.sourceBadge!.isNotEmpty)
+                                  Container(
+                                    constraints: BoxConstraints(
+                                      maxWidth: widget.width * 0.5,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 6.5, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.58),
+                                      borderRadius: BorderRadius.circular(5),
+                                      border: Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.16),
+                                      ),
+                                    ),
+                                    child: Text(
+                                      widget.sourceBadge!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                if (widget.sourceBadge != null &&
+                                    widget.sourceBadge!.isNotEmpty &&
+                                    widget.played)
+                                  const SizedBox(width: 5),
+                                if (widget.played)
+                                  Container(
+                                    width: 22,
+                                    height: 22,
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.62),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.22),
+                                      ),
+                                    ),
+                                    child: const Icon(
+                                      Icons.check_rounded,
+                                      size: 14,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        if (widget.isNextUp && (p == null || p <= 0))
+                          Positioned(
+                            left: 8,
+                            bottom: 8,
                             child: Container(
-                              width: 22,
-                              height: 22,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 7, vertical: 2.5),
                               decoration: BoxDecoration(
-                                color: Colors.black.withValues(alpha: 0.62),
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.22),
-                                ),
+                                color: LexinemaColors.accent
+                                    .withValues(alpha: 0.88),
+                                borderRadius: BorderRadius.circular(5),
                               ),
-                              child: const Icon(
-                                Icons.check_rounded,
-                                size: 14,
-                                color: Colors.white,
+                              child: Text(
+                                S.locale.languageCode == 'zh'
+                                    ? '下一集'
+                                    : 'Next Up',
+                                style: const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
                           ),
@@ -1075,6 +1285,29 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
             ],
           ),
         ),
+      ),
+    );
+  }
+  Widget _landscapePlayOrb() {
+    final orb = Container(
+      width: 44,
+      height: 44,
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.45),
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+      ),
+      child: const Icon(
+        Icons.play_arrow_rounded,
+        color: Colors.white,
+        size: 26,
+      ),
+    );
+    if (LexinemaColors.glassBlurSigma <= 0) return ClipOval(child: orb);
+    return ClipOval(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: orb,
       ),
     );
   }

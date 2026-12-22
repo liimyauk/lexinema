@@ -58,6 +58,61 @@ class RemoteMediaCatalogService {
       _cached(_itemsCache, '${source.id}:latest', force,
           () => source.latestItems(limit: limit));
 
+  /// 指定媒体库的最近添加（5 分钟缓存）。
+  Future<List<CatalogItem>> latestForView(
+    JellyfinEmbySource source,
+    String viewId, {
+    int limit = 16,
+    bool force = false,
+  }) =>
+      _cached(_itemsCache, '${source.id}:latest:$viewId', force,
+          () => source.latestItems(parentId: viewId, limit: limit));
+
+  /// 随机推荐（5 分钟缓存；换一批时传 `force: true`）。
+  Future<List<CatalogItem>> randomPicks(
+    JellyfinEmbySource source, {
+    int limit = 16,
+    bool force = false,
+  }) =>
+      _cached(_itemsCache, '${source.id}:random', force,
+          () => source.randomItems(limit: limit));
+
+  /// 合集与片单（5 分钟缓存）。
+  Future<List<CatalogItem>> collections(
+    JellyfinEmbySource source, {
+    int limit = 20,
+    bool force = false,
+  }) =>
+      _cached(_itemsCache, '${source.id}:collections', force,
+          () => source.collectionItems(limit: limit));
+
+  /// 高分未看（5 分钟缓存）。
+  Future<List<CatalogItem>> topRatedUnwatched(
+    JellyfinEmbySource source, {
+    int limit = 16,
+    bool force = false,
+  }) =>
+      _cached(_itemsCache, '${source.id}:topRatedUnwatched', force,
+          () => source.topRatedUnwatchedItems(limit: limit));
+
+  /// 最近看完的电影/剧集（5 分钟缓存）。
+  Future<List<CatalogItem>> recentlyPlayed(
+    JellyfinEmbySource source, {
+    int limit = 6,
+    bool force = false,
+  }) =>
+      _cached(_itemsCache, '${source.id}:recentlyPlayed', force,
+          () => source.recentlyPlayedItems(limit: limit));
+
+  /// 相似推荐（5 分钟缓存）。
+  Future<List<CatalogItem>> similar(
+    JellyfinEmbySource source,
+    String itemId, {
+    bool force = false,
+  }) =>
+      _cached(_itemsCache, '${source.id}:similar:$itemId', force,
+          () => source.similarItems(itemId));
+
   /// 续播。
   Future<List<CatalogItem>> resume(
     JellyfinEmbySource source, {

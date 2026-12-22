@@ -1320,6 +1320,8 @@ class AppState extends ChangeNotifier {
             : null,
         entryKind: row.kind,
         sourceType: src.type,
+        year: row.year,
+        overview: row.overview,
         startPosition: row.positionMs > 0 && !row.played
             ? Duration(milliseconds: row.positionMs)
             : null,

@@ -232,6 +232,50 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
     return items.map(_toCatalogItem).toList();
   }
 
+  /// 随机发现（`SortBy=Random`，电影与剧集）。
+  Future<List<CatalogItem>> randomItems({int limit = 16}) async {
+    final items = await _authed(() => gateway.items(
+          sortBy: 'Random',
+          includeItemTypes: 'Movie,Series',
+          limit: limit,
+        ));
+    return items.map(_toCatalogItem).toList();
+  }
+
+  /// 合集与片单（`IncludeItemTypes=BoxSet`）。
+  Future<List<CatalogItem>> collectionItems({int limit = 20}) async {
+    final items = await _authed(() => gateway.items(
+          includeItemTypes: 'BoxSet',
+          sortBy: 'SortName',
+          limit: limit,
+        ));
+    return items.map(_toCatalogItem).toList();
+  }
+
+  /// 高分未看（`SortBy=CommunityRating` + `Filters=IsUnplayed`）。
+  Future<List<CatalogItem>> topRatedUnwatchedItems({int limit = 16}) async {
+    final items = await _authed(() => gateway.items(
+          sortBy: 'CommunityRating',
+          sortOrder: 'Descending',
+          filters: 'IsUnplayed',
+          includeItemTypes: 'Movie,Series',
+          limit: limit,
+        ));
+    return items.map(_toCatalogItem).toList();
+  }
+
+  /// 最近看完的电影/剧集（`SortBy=DatePlayed` + `Filters=IsPlayed`）。
+  Future<List<CatalogItem>> recentlyPlayedItems({int limit = 6}) async {
+    final items = await _authed(() => gateway.items(
+          sortBy: 'DatePlayed',
+          sortOrder: 'Descending',
+          filters: 'IsPlayed',
+          includeItemTypes: 'Movie,Series',
+          limit: limit,
+        ));
+    return items.map(_toCatalogItem).toList();
+  }
+
   /// 续播（`/Items/Resume`，回退 `/UserItems/Resume`）。
   Future<List<CatalogItem>> resumeItems({int limit = 20}) async {
     final items = await _authed(() => gateway.resume(limit: limit));

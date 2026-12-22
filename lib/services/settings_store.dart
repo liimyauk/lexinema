@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 
 import '../models/app_settings.dart';
+import '../models/home_layout_config.dart';
 import '../models/player_subtitle_style.dart';
 import '../models/segment_skip_mode.dart';
 import '../store/secure_store.dart';
@@ -815,6 +816,8 @@ class SettingsStore {
   static const String keyPlayerAlwaysOnTop = 'settings.player.alwaysOnTop';
   static const String keySearchHistory = 'settings.search.history';
   static const String keyLastDanmakuSource = 'settings.danmaku.lastSearchSource';
+  static const String keyHomeLayout = 'settings.home.layout';
+  static const String keyHomeScope = 'settings.home.scope';
 
   static const double defaultSidebarWidth = 220.0;
   static const int maxSearchHistory = 20;
@@ -825,8 +828,45 @@ class SettingsStore {
       setValue(keyInterfaceStyle, style.wire);
 
   bool get showServerCarousel => _bool(keyShowServerCarousel, true);
-  Future<void> setShowServerCarousel(bool value) =>
-      setValue(keyShowServerCarousel, value);
+  Future<void> setShowServerCarousel(bool value) async {
+    await setValue(keyShowServerCarousel, value);
+    final rawLayout = _values[keyHomeLayout] as String?;
+    if (rawLayout != null && rawLayout.isNotEmpty) {
+      final decoded = HomeLayoutConfig.decode(rawLayout);
+      if (!value && decoded.heroSource != HomeHeroSource.off) {
+        await setValue(
+          keyHomeLayout,
+          decoded.copyWith(heroSource: HomeHeroSource.off).encode(),
+        );
+      } else if (value && decoded.heroSource == HomeHeroSource.off) {
+        await setValue(
+          keyHomeLayout,
+          decoded.copyWith(heroSource: HomeHeroSource.featured).encode(),
+        );
+      }
+    }
+  }
+
+  /// 首页布局偏好（不计入 `SettingsStore.keys` 1.2.0 契约集合）。
+  HomeLayoutConfig get homeLayout {
+    final decoded = HomeLayoutConfig.decode(_values[keyHomeLayout] as String?);
+    if (!showServerCarousel && decoded.heroSource != HomeHeroSource.off) {
+      return decoded.copyWith(heroSource: HomeHeroSource.off);
+    }
+    return decoded;
+  }
+
+  Future<void> setHomeLayout(HomeLayoutConfig config) async {
+    await setValue(keyHomeLayout, config.encode());
+    await setValue(
+      keyShowServerCarousel,
+      config.heroSource != HomeHeroSource.off,
+    );
+  }
+
+  /// 上次选中的聚合首页范围（`all` / `local` / `<serverSourceId>`）。
+  String get homeScope => _string(keyHomeScope, 'all');
+  Future<void> setHomeScope(String value) => setValue(keyHomeScope, value);
 
   double get sidebarWidth =>
       _double(keySidebarWidth, defaultSidebarWidth).clamp(170.0, 340.0);

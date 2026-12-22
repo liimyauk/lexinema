@@ -56,6 +56,8 @@ CatalogItem mapCatalogItem(
       favorite: d.favorite,
       positionTicks: d.positionTicks,
       runTimeTicks: d.runTimeTicks,
+      unplayedItemCount: d.unplayedItemCount,
+      lastPlayedDate: d.lastPlayedDate,
       type: d.type,
       seriesId: d.seriesId,
       seriesName: d.seriesName,
@@ -71,4 +73,5 @@ CatalogView mapCatalogView(CatalogViewData v) => CatalogView(
       name: v.name,
       collectionType: v.collectionType,
       primaryImageTag: v.primaryImageTag,
+      childCount: v.childCount,
     );

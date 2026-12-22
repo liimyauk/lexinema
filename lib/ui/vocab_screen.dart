@@ -14,10 +14,17 @@ import 'widgets/infuse_widgets.dart';
 
 /// 生词本（Infuse 影院风格：顶部搜索与片源筛选胶囊 + 悬停卡片 + CSV / Anki 导出）。
 class VocabScreen extends StatefulWidget {
-  const VocabScreen({super.key, this.collapsed = false});
+  const VocabScreen({
+    super.key,
+    this.collapsed = false,
+    this.showBackButton = false,
+  });
 
   /// 侧栏收起时与首页/收藏页保持一致的顶部布局。
   final bool collapsed;
+
+  /// 从首页等页面 push 打开时显示返回按钮。
+  final bool showBackButton;
 
   /// 按关键词与媒体来源筛选生词（纯函数，便于单元测试）。
   static List<VocabEntry> filterEntries(
@@ -168,6 +175,30 @@ class _VocabScreenState extends State<VocabScreen> {
       children: [
         PageHeader(
           title: S.vocabTitle('${allEntries.length}'),
+          leading: widget.showBackButton
+              ? Tooltip(
+                  message: S.back,
+                  child: Material(
+                    color: LexinemaColors.card,
+                    shape: CircleBorder(
+                      side: BorderSide(color: LexinemaColors.divider),
+                    ),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => Navigator.of(context).maybePop(),
+                      child: SizedBox(
+                        width: 34,
+                        height: 34,
+                        child: Icon(
+                          Icons.arrow_back,
+                          size: 18,
+                          color: LexinemaColors.textPrimary,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+              : null,
           actions: [
             if (allEntries.isNotEmpty) ...[
               _exportButton(

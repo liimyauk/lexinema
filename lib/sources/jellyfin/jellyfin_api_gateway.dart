@@ -250,6 +250,7 @@ class JellyfinApiGateway {
               primaryImageTag: _string((e['ImageTags'] is Map
                       ? (e['ImageTags'] as Map).cast<String, dynamic>()
                       : const <String, dynamic>{})['Primary']),
+              childCount: e['ChildCount'] is int ? e['ChildCount'] as int : null,
             ))
         .where((v) => v.id.isNotEmpty)
         .toList();
@@ -945,6 +946,10 @@ class JellyfinApiGateway {
           userData['PlaybackPositionTicks'] is int
               ? userData['PlaybackPositionTicks'] as int
               : null,
+      unplayedItemCount: userData['UnplayedItemCount'] is int
+          ? userData['UnplayedItemCount'] as int
+          : null,
+      lastPlayedDate: _string(userData['LastPlayedDate']),
       genres: _stringList(e['Genres']),
       officialRating: _string(e['OfficialRating']),
       mediaSources: _mediaSourcesOf(e['MediaSources']),
@@ -1054,6 +1059,7 @@ class CatalogViewData {
     required this.name,
     this.collectionType,
     this.primaryImageTag,
+    this.childCount,
   });
 
   final String id;
@@ -1062,6 +1068,9 @@ class CatalogViewData {
 
   /// 库卡封面 tag（`ImageTags.Primary`；「我的媒体」卡的海报失效键）。
   final String? primaryImageTag;
+
+  /// 库内条目总数（Emby/Jellyfin 视图 `ChildCount`，缺失时为 null）。
+  final int? childCount;
 }
 
 /// 条目。
@@ -1089,6 +1098,8 @@ class CatalogItemData {
     this.played = false,
     this.favorite = false,
     this.positionTicks,
+    this.unplayedItemCount,
+    this.lastPlayedDate,
     this.genres = const [],
     this.officialRating,
     this.mediaSources = const [],
@@ -1122,6 +1133,8 @@ class CatalogItemData {
   final bool played;
   final bool favorite;
   final int? positionTicks;
+  final int? unplayedItemCount;
+  final String? lastPlayedDate;
 
   /// 条目类型/家长分级（`Fields=Genres,OfficialRating`；筛选维度
   /// `/Items/Filters` 不可用时的本地推导源）。

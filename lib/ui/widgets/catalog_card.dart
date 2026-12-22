@@ -16,12 +16,20 @@ class CatalogCard extends StatefulWidget {
     required this.onOpen,
     required this.onToggleFavorite,
     required this.onTogglePlayed,
+    this.sourceBadge,
+    this.showRating = true,
   });
 
   final CatalogItem item;
   final VoidCallback onOpen;
   final VoidCallback onToggleFavorite;
   final VoidCallback onTogglePlayed;
+
+  /// 聚合模式下左下角显示的来源小标签。
+  final String? sourceBadge;
+
+  /// 是否在副标题行展示评分（如 `2024 · ★ 8.7`）。
+  final bool showRating;
 
   @override
   State<CatalogCard> createState() => _CatalogCardState();
@@ -44,6 +52,16 @@ class _CatalogCardState extends State<CatalogCard> {
     final item = widget.item;
     final showFav = _hovered || item.favorite;
     final showPlayed = _hovered || item.played;
+    final hasProgress =
+        (item.runTimeTicks ?? 0) > 0 && (item.positionTicks ?? 0) > 0;
+    final unplayed = item.isSeries ? (item.unplayedItemCount ?? 0) : 0;
+    final rating = widget.showRating &&
+            item.communityRating != null &&
+            item.communityRating! > 0
+        ? item.communityRating!
+        : null;
+    final hasYear = item.year != null && item.year! > 0;
+    final hasMetaRow = hasYear || rating != null;
 
     return RepaintBoundary(
       child: MouseRegion(
@@ -119,30 +137,7 @@ class _CatalogCardState extends State<CatalogCard> {
                               ),
                             ),
                             child: Center(
-                              child: ClipOval(
-                                child: BackdropFilter(
-                                  filter:
-                                      ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                                  child: Container(
-                                    width: 42,
-                                    height: 42,
-                                    decoration: BoxDecoration(
-                                      color:
-                                          Colors.black.withValues(alpha: 0.45),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white
-                                            .withValues(alpha: 0.25),
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.play_arrow_rounded,
-                                      color: Colors.white,
-                                      size: 24,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              child: _playOrb(),
                             ),
                           ),
                         ),
@@ -153,6 +148,68 @@ class _CatalogCardState extends State<CatalogCard> {
                         bottom: 0,
                         child: _progressBar(item),
                       ),
+                      // 左上角未看集数角标（仅剧集且 > 0）
+                      if (unplayed > 0)
+                        Positioned(
+                          top: 6,
+                          left: 6,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6.5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: LexinemaColors.accent,
+                              borderRadius: BorderRadius.circular(10),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x44000000),
+                                  blurRadius: 6,
+                                  offset: Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Text(
+                              unplayed > 99 ? '99+' : '$unplayed',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: Colors.white,
+                                height: 1.1,
+                              ),
+                            ),
+                          ),
+                        ),
+                      // 左下角来源角标（聚合模式）
+                      if (widget.sourceBadge != null &&
+                          widget.sourceBadge!.isNotEmpty)
+                        Positioned(
+                          left: 6,
+                          right: 6,
+                          bottom: hasProgress ? 14 : 6,
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withValues(alpha: 0.62),
+                                borderRadius: BorderRadius.circular(5),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.16),
+                                ),
+                              ),
+                              child: Text(
+                                widget.sourceBadge!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       // 右上角收藏 / 已看：平时仅保留已激活项，悬停时全部显现
                       Positioned(
                         top: 6,
@@ -194,7 +251,7 @@ class _CatalogCardState extends State<CatalogCard> {
             const SizedBox(height: 8),
             Text(
               item.title,
-              maxLines: item.year != null && item.year! > 0 ? 1 : 2,
+              maxLines: hasMetaRow ? 1 : 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 13,
@@ -203,16 +260,43 @@ class _CatalogCardState extends State<CatalogCard> {
                 color: LexinemaColors.textPrimary,
               ),
             ),
-            if (item.year != null && item.year! > 0) ...[
+            if (hasMetaRow) ...[
               const SizedBox(height: 2),
-              Text(
-                '${item.year}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: LexinemaColors.textSecondary,
-                ),
+              Row(
+                children: [
+                  if (hasYear)
+                    Text(
+                      '${item.year}',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: LexinemaColors.textSecondary,
+                      ),
+                    ),
+                  if (hasYear && rating != null)
+                    Text(
+                      ' · ',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: LexinemaColors.textSecondary,
+                      ),
+                    ),
+                  if (rating != null) ...[
+                    const Icon(
+                      Icons.star_rounded,
+                      size: 12,
+                      color: Color(0xFFFFB020),
+                    ),
+                    const SizedBox(width: 2),
+                    Text(
+                      rating.toStringAsFixed(1),
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                        color: LexinemaColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ],
           ],
@@ -243,6 +327,30 @@ class _CatalogCardState extends State<CatalogCard> {
             borderRadius: BorderRadius.circular(2),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _playOrb() {
+    final orb = Container(
+      width: 42,
+      height: 42,
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.45),
+        shape: BoxShape.circle,
+        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+      ),
+      child: const Icon(
+        Icons.play_arrow_rounded,
+        color: Colors.white,
+        size: 24,
+      ),
+    );
+    if (LexinemaColors.glassBlurSigma <= 0) return ClipOval(child: orb);
+    return ClipOval(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: orb,
       ),
     );
   }
