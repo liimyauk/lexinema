@@ -15,14 +15,22 @@ import 'package:path/path.dart' as p;
 
 class PosterStore {
   PosterStore(this.supportDir, {http.Client? client})
-      : _client = client ?? http.Client();
+      : _ownsClient = client == null,
+        _client = client ?? http.Client();
 
   final Directory supportDir;
   final http.Client _client;
+  final bool _ownsClient;
+  int _tmpSeq = 0;
 
   static const String dirName = 'metadata/posters';
 
   Directory get directory => Directory(p.join(supportDir.path, dirName));
+
+  /// 关闭自建的 HTTP 客户端（注入外部 client 时不关闭）。
+  void close() {
+    if (_ownsClient) _client.close();
+  }
 
   /// 下载 `url` 并落盘；返回 `poster_ref`（相对 supportDir 的路径）。
   /// 已有同名文件时直接复用（不重复下载）。
@@ -31,15 +39,26 @@ class PosterStore {
     final name = _fileNameFor(url);
     final file = File(p.join(directory.path, name));
     if (await file.exists()) return p.join(dirName, name);
+    File? tmp;
     try {
-      final response = await _client.get(Uri.parse(url));
+      final response = await _client
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 20));
       if (response.statusCode != 200 || response.bodyBytes.isEmpty) return null;
       await directory.create(recursive: true);
-      final tmp = File('${file.path}.tmp');
+      tmp = File(
+        '${file.path}.${DateTime.now().microsecondsSinceEpoch}.${_tmpSeq++}.tmp',
+      );
       await tmp.writeAsBytes(response.bodyBytes, flush: true);
       await tmp.rename(file.path);
+      tmp = null;
       return p.join(dirName, name);
     } catch (_) {
+      if (tmp != null) {
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+      }
       return null;
     }
   }

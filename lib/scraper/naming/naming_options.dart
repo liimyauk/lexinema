@@ -19,7 +19,7 @@ class NamingOptions {
   final String specialsFolderName;
 
   static const List<String> defaultSeasonExpressions = [
-    r'(.*(\\|/))*(?<seriesname>.+)[\. _\-]+[sS](eason)?[\. _\-]*(?<seasonnumber>[0-9]+)',
-    r'(.*(\\|/))*(?<seriesname>.+)/[Ss](eason)?[\. _\-]*(?<seasonnumber>[0-9]+)',
+    r'(?:.*[\\/])?(?<seriesname>.+)[\. _\-]+[sS](eason)?[\. _\-]*(?<seasonnumber>[0-9]+)',
+    r'(?:.*[\\/])?(?<seriesname>.+)/[Ss](eason)?[\. _\-]*(?<seasonnumber>[0-9]+)',
   ];
 }

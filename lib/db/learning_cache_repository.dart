@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'database.dart';
 
 /// `translation_cache` / `dictionary_cache` 两表的读写 —— 对应原版
@@ -34,7 +36,7 @@ class LearningCacheRepository {
         'VALUES (?, ?, ?, ?) '
         'ON CONFLICT(cache_key) DO UPDATE SET translation = excluded.translation, '
         'size_bytes = excluded.size_bytes, last_access_ms = excluded.last_access_ms',
-        [cacheKey, translation, translation.length, nowMs],
+        [cacheKey, translation, utf8.encode(translation).length, nowMs],
       );
 
   int translationBytes() =>
@@ -98,7 +100,10 @@ class LearningCacheRepository {
             'SELECT cache_key, entry_json FROM dictionary_cache '
             'WHERE cache_key LIKE ? ESCAPE \'\\\' '
             'ORDER BY fetched_at_ms DESC LIMIT ?',
-            ['${prefix.replaceAll(r'\', r'\\')}%', limit]);
+            [
+              '${prefix.replaceAll(r'\', r'\\').replaceAll('%', r'\%').replaceAll('_', r'\_')}%',
+              limit,
+            ]);
     return [
       for (final row in rows) (row['cache_key'] as String, row['entry_json'] as String)
     ];

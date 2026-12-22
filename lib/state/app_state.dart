@@ -409,8 +409,21 @@ class AppState extends ChangeNotifier {
           .timeout(const Duration(milliseconds: 800), onTimeout: () {});
     } catch (_) {}
     try {
+      await tts.dispose();
+    } catch (_) {}
+    try {
+      posterStore.close();
+    } catch (_) {}
+    try {
       await log.flush();
     } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    unawaited(tts.dispose());
+    posterStore.close();
+    super.dispose();
   }
 
   bool _playbackCacheReady = false;
@@ -558,9 +571,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// P6-刮削启动：跑到队列清空，再做一轮尺寸回填。任何失败不影响启动。
+  /// P6-刮削启动：先重置崩溃残留的 `running`，再跑到队列清空 + 尺寸回填。
   Future<void> _scrapeStartup() async {
     try {
+      scrapeQueue.resetStaleRunning();
       var summary = await scrapeRunner.runOnce();
       while (summary.total > 0) {
         summary = await scrapeRunner.runOnce();
@@ -896,69 +910,100 @@ class AppState extends ChangeNotifier {
     await settings.removeValue('$_prefSourceSession$configId');
   }
 
+  Future<void> _syncSourcesChain = Future<void>.value();
+  int _localSourceSeq = 0;
+
+  String _nextLocalSourceId() =>
+      'local-${DateTime.now().microsecondsSinceEpoch}-${_localSourceSeq++}';
+
   /// 把 `sourceConfigs` 同步进 `sources` 表（配置 id 存 `credential_ref`，
   /// 行 id 映射只在内存）；表里多余的源会被删掉(级联清队列/偏好)。
+  ///
+  /// **串行化 + 同步事务**：避免并发调用跨 `await` 交错清空 `sourceRowIds`
+  /// 误删源行并触发 `ON DELETE CASCADE`。Keychain 写入置于事务提交之后。
   ///
   /// **孤儿行认领**：没有 `credential_ref`（或解析不出配置 id）的行——例如
   /// 测试/外部工具直接种的行——就地生成配置并回写 ref，绝不误删（认领规则
   /// 与 [_loadSourcesFromDatabase] 一致：`src-<行id>`）。
-  Future<void> _syncSourcesToDatabase() async {
+  Future<void> _syncSourcesToDatabase() {
+    final next = _syncSourcesChain
+        .catchError((_) {})
+        .then((_) => _syncSourcesToDatabaseLocked());
+    _syncSourcesChain = next;
+    return next;
+  }
+
+  Future<void> _syncSourcesToDatabaseLocked() async {
     final repo = sourcesRepository;
-    for (final row in repo.all()) {
-      final rowId = row.id;
-      if (rowId == null) continue;
-      final id = _sourceConfigIdFor(row.credentialRef);
-      if (id != null) continue; // 已有 ref：upsert/删除逻辑按映射处理
-      final configId = 'src-$rowId';
-      final patched = row.copyWith(credentialRef: 'source:$configId');
-      repo.update(patched);
-      if (!sourceConfigs.any((cfg) => cfg.id == configId)) {
-        sourceConfigs.add(SourceConfig(
-          id: configId,
-          kind: sourceKindFromString(row.type),
-          name: row.name,
-          address: row.localPath ?? row.baseUrl ?? '',
-          username:
-              (settings.raw('$_prefSourceCredentials$configId') as String?) ??
-                  '',
-          extra: _decodeSessionExtra(configId),
-        ));
+    final rawDb = database.raw;
+    final List<SourceConfig> configsToWrite;
+    rawDb.execute('BEGIN');
+    try {
+      for (final row in repo.all()) {
+        final rowId = row.id;
+        if (rowId == null) continue;
+        final id = _sourceConfigIdFor(row.credentialRef);
+        if (id != null) continue; // 已有 ref：upsert/删除逻辑按映射处理
+        final configId = 'src-$rowId';
+        final patched = row.copyWith(credentialRef: 'source:$configId');
+        repo.update(patched);
+        if (!sourceConfigs.any((cfg) => cfg.id == configId)) {
+          sourceConfigs.add(SourceConfig(
+            id: configId,
+            kind: sourceKindFromString(row.type),
+            name: row.name,
+            address: row.localPath ?? row.baseUrl ?? '',
+            username:
+                (settings.raw('$_prefSourceCredentials$configId') as String?) ??
+                    '',
+            extra: _decodeSessionExtra(configId),
+          ));
+        }
+        sourceRowIds[configId] = rowId;
       }
-      sourceRowIds[configId] = rowId;
+      // 行 id 映射按 credential_ref 重建（删掉已不存在的配置）。
+      sourceRowIds.clear();
+      for (final row in repo.all()) {
+        final id = _sourceConfigIdFor(row.credentialRef);
+        if (id != null && sourceConfigs.any((cfg) => cfg.id == id)) {
+          sourceRowIds[id] = row.id!;
+        }
+      }
+      for (var i = 0; i < sourceConfigs.length; i++) {
+        final cfg = sourceConfigs[i];
+        final row = SourceRow(
+          type: sourceKindWire(cfg.kind),
+          name: cfg.name,
+          baseUrl: cfg.address.isEmpty ? null : cfg.address,
+          localPath: cfg.kind == SourceKind.local ? cfg.address : null,
+          credentialRef: 'source:${cfg.id}',
+          remoteUserId: isServerSourceKind(cfg.kind)
+              ? cfg.extra['userId']?.toString()
+              : null,
+          connectionsJson: cfg.extra['connectionsJson'] as String?,
+          sortOrder: i,
+        );
+        final existingId = sourceRowIds[cfg.id];
+        if (existingId is int && repo.byId(existingId) != null) {
+          repo.update(row.copyWith(id: existingId));
+        } else {
+          sourceRowIds[cfg.id] = repo.insert(row);
+        }
+      }
+      final live = sourceRowIds.values.toSet();
+      for (final row in repo.all()) {
+        if (row.id != null && !live.contains(row.id)) repo.delete(row.id!);
+      }
+      rawDb.execute('COMMIT');
+      configsToWrite = List<SourceConfig>.of(sourceConfigs);
+    } catch (_) {
+      try {
+        rawDb.execute('ROLLBACK');
+      } catch (_) {}
+      rethrow;
     }
-    // 行 id 映射按 credential_ref 重建（删掉已不存在的配置）。
-    sourceRowIds.clear();
-    for (final row in repo.all()) {
-      final id = _sourceConfigIdFor(row.credentialRef);
-      if (id != null && sourceConfigs.any((cfg) => cfg.id == id)) {
-        sourceRowIds[id] = row.id!;
-      }
-    }
-    for (var i = 0; i < sourceConfigs.length; i++) {
-      final cfg = sourceConfigs[i];
-      final row = SourceRow(
-        type: sourceKindWire(cfg.kind),
-        name: cfg.name,
-        baseUrl: cfg.address.isEmpty ? null : cfg.address,
-        localPath: cfg.kind == SourceKind.local ? cfg.address : null,
-        credentialRef: 'source:${cfg.id}',
-        remoteUserId: isServerSourceKind(cfg.kind)
-            ? cfg.extra['userId']?.toString()
-            : null,
-        connectionsJson: cfg.extra['connectionsJson'] as String?,
-        sortOrder: i,
-      );
-      final existingId = sourceRowIds[cfg.id];
-      if (existingId is int && repo.byId(existingId) != null) {
-        repo.update(row.copyWith(id: existingId));
-      } else {
-        sourceRowIds[cfg.id] = repo.insert(row);
-      }
+    for (final cfg in configsToWrite) {
       await _writeSourceKeys(cfg);
-    }
-    final live = sourceRowIds.values.toSet();
-    for (final row in repo.all()) {
-      if (row.id != null && !live.contains(row.id)) repo.delete(row.id!);
     }
   }
 
@@ -1187,7 +1232,7 @@ class AppState extends ChangeNotifier {
     if (row.type == 'emby' || row.type == 'jellyfin') {
       if (remoteKey.startsWith('series:')) return null; // 壳行无可播内容
       final cfgId = sourceConfigIdForRow(sourceRowId);
-      final src = cfgId == null ? null : _sourceInstances[cfgId];
+      final src = cfgId == null ? null : sourceInstance(cfgId);
       if (src is! JellyfinEmbySource) return null;
       await src.ensureLogin();
       return SizeProbeTarget(url: src.gateway.streamUrl(remoteKey));
@@ -1228,7 +1273,7 @@ class AppState extends ChangeNotifier {
     final existing = sourceConfigs
         .where((s) => s.kind == SourceKind.local && s.address == dirPath)
         .firstOrNull;
-    final id = existing?.id ?? 'local-${DateTime.now().millisecondsSinceEpoch}';
+    final id = existing?.id ?? _nextLocalSourceId();
     if (existing == null) {
       await addSource(SourceConfig(
         id: id,
@@ -1578,7 +1623,7 @@ class AppState extends ChangeNotifier {
         .where((s) => s.kind == SourceKind.local && s.address == dirPath)
         .firstOrNull;
     if (existing != null) return sourceRowIds[existing.id];
-    final id = 'local-${DateTime.now().millisecondsSinceEpoch}';
+    final id = _nextLocalSourceId();
     final cfg = SourceConfig(
       id: id,
       kind: SourceKind.local,
@@ -1688,7 +1733,7 @@ class AppState extends ChangeNotifier {
       );
     }
     if (isServerSourceKind(kind)) {
-      final src = cfgId == null ? null : _sourceInstances[cfgId];
+      final src = cfgId == null ? null : sourceInstance(cfgId);
       if (src is JellyfinEmbySource) {
         await src.ensureLogin();
         return QueueItem(
@@ -1707,7 +1752,7 @@ class AppState extends ChangeNotifier {
       return null; // Plex 重放通道未接线（D5）
     }
     // 文件源（smb/nfs/webdav/ftp/remote_files）：按路径 openEntry。
-    final src = cfgId == null ? null : _sourceInstances[cfgId];
+    final src = cfgId == null ? null : sourceInstance(cfgId);
     if (src == null) return null;
     final target = await src.openEntry(RemoteEntry(
       path: remoteKey,
@@ -1945,16 +1990,24 @@ class AppState extends ChangeNotifier {
   /// 该服务器源是否需要重新登录（认证失败后置位；登录成功清零）。
   bool sourceNeedsReauth(String id) => mediaServers.needsReauth(id);
 
-  /// 退出登录：清掉内存会话与源配置里缓存的 token。
+  /// 退出登录：清掉内存会话与源配置里缓存的 token（未实例化时同样清理持久会话）。
   Future<void> signOutSource(String id) async {
+    final cfg = sourceConfigs.where((c) => c.id == id).firstOrNull;
+    if (cfg == null) return;
     final src = _sourceInstances[id];
-    if (src is! JellyfinEmbySource) return;
-    src.signOut();
-    src.config.extra = Map<String, dynamic>.from(src.config.extra)
+    if (src is JellyfinEmbySource) {
+      src.signOut();
+    } else if (!isServerSourceKind(cfg.kind) || cfg.kind == SourceKind.plex) {
+      return;
+    }
+    cfg.extra = Map<String, dynamic>.from(cfg.extra)
       ..remove('accessToken')
       ..remove('userId')
       ..remove('userName')
       ..remove('isAdministrator');
+    if (src != null && !identical(src.config, cfg)) {
+      src.config.extra = Map<String, dynamic>.from(cfg.extra);
+    }
     // 表里的 remote_user_id 一并清掉；会话键已随 extra 清空而删除。
     final rowId = sourceRowIds[id];
     final row = rowId == null ? null : sourcesRepository.byId(rowId);
@@ -1979,7 +2032,7 @@ class AppState extends ChangeNotifier {
         createdAt: row.createdAt,
       ));
     }
-    await _writeSourceKeys(src.config);
+    await _writeSourceKeys(cfg);
     notifyListeners();
   }
 
@@ -2114,25 +2167,26 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> toggleFavorite(QueueItem it) async {
+    final targetFavorite = !isFavorite(it.key);
     // 服务器条目：服务端权威（失败不动本地，避免分叉）。
     final server = _serverFavoriteKey(it.key);
-    if (server != null && _sourceInstances[it.sourceId] != null) {
-      final src = _sourceInstances[it.sourceId];
+    if (server != null) {
+      final cfgId = it.sourceId ?? sourceConfigIdForRow(server.$1);
+      final src = cfgId == null ? null : sourceInstance(cfgId);
       if (src is JellyfinEmbySource) {
         await mediaItemActions.toggleFavorite(
           source: src,
           sourceRowId: server.$1,
           itemId: server.$2,
-          favorite: !isFavorite(it.key),
+          favorite: targetFavorite,
         );
       }
     }
-    // 本地行（db:/dbseries:/open:/文件源条目）：先确保行存在再翻 favorite。
+    // 本地行（db:/dbseries:/open:/文件源条目）：先确保行存在再同步 favorite。
     var entryId = _favoriteEntryId(it.key);
     entryId ??= _entryIdOf(ensureMediaRowsForQueueItem(it));
     if (entryId != null) {
-      mediaRepo.setFavorite(
-          entryId, !mediaRepo.userData(entryId).favorite);
+      mediaRepo.setFavorite(entryId, targetFavorite);
     }
     notifyListeners();
   }
@@ -2155,7 +2209,7 @@ class AppState extends ChangeNotifier {
       }
       final rowId = sourceRowIds[cfg.id];
       if (rowId == null) continue;
-      final src = _sourceInstances[cfg.id];
+      final src = sourceInstance(cfg.id);
       if (src is! JellyfinEmbySource) continue;
       for (final remoteKey in favoriteService.repository.keys(rowId)) {
         if (remoteKey.startsWith(RemoteFavoritesRepository.tombstonePrefix)) {
@@ -2380,7 +2434,7 @@ class _ServerSegmentsRouter implements ServerSegmentsFetcher {
 
   MediaSegmentsProvider? _providerFor(String? sourceId) {
     if (sourceId == null || sourceId.isEmpty) return null;
-    final source = _app._sourceInstances[sourceId];
+    final source = _app.sourceInstance(sourceId);
     if (source is JellyfinEmbySource) {
       return MediaSegmentsProvider(source.gateway);
     }

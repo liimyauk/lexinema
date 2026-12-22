@@ -73,6 +73,7 @@ class _AppShellState extends State<AppShell> {
 
   /// P5:App 菜单动作 / 打开文件的事件承接。
   VoidCallback? _uiEventListen;
+  AppState? _boundApp;
 
   @override
   void initState() {
@@ -85,6 +86,7 @@ class _AppShellState extends State<AppShell> {
       _applyGroupPref(app, 'sidebar-files-toggle', 'files');
       _sidebarWidth = app.settings.sidebarWidth;
       if (mounted) setState(() {});
+      _boundApp = app;
       _uiEventListen = () => _onUiEvent(app);
       app.uiEvent.addListener(_uiEventListen!);
       // bootstrap 先于 UI 启动：openFiles 等事件可能在监听挂上前就发出
@@ -102,12 +104,12 @@ class _AppShellState extends State<AppShell> {
 
   @override
   void dispose() {
-    if (_uiEventListen != null) {
-      // AppState 在测试里可能与 State 生命周期不同步；try 保险。
-      try {
-        context.read<AppState>().uiEvent.removeListener(_uiEventListen!);
-      } catch (_) {}
+    final listener = _uiEventListen;
+    if (listener != null) {
+      _boundApp?.uiEvent.removeListener(listener);
+      _uiEventListen = null;
     }
+    _boundApp = null;
     super.dispose();
   }
 

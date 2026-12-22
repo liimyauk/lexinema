@@ -358,13 +358,13 @@ void main() {
             utf8.encode(jsonEncode([[['译文'], null]])),
             200,
             headers: {'content-type': 'application/json; charset=utf-8'})),
-        maxCacheBytes: 10,
+        maxCacheBytes: 20,
       );
       await translator.translate('a');
       await Future<void>.delayed(const Duration(milliseconds: 5));
       await translator.translate('bb');
-      // 两条各 2 字节（'译文'.length）：预算 2B 驱逐更旧的 'a'。
-      final removed = repo.evictTranslations(maxBytes: 2);
+      // 两条各 6 字节（utf8.encode('译文').length）：预算 6B 驱逐更旧的 'a'。
+      final removed = repo.evictTranslations(maxBytes: utf8.encode('译文').length);
       expect(removed, 1);
       expect(repo.translation('zh-CN::a'), isNull);
       expect(repo.translation('zh-CN::bb'), '译文');

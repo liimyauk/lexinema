@@ -107,14 +107,16 @@ class _BrowseScreenState extends State<BrowseScreen> {
       } else {
         entries = await src.list(_path);
       }
+      if (!mounted) return;
       setState(() {
         _entries = _sorted(entries);
         _error = '';
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _error = '$e');
     } finally {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 

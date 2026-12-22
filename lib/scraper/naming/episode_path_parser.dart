@@ -63,9 +63,12 @@ EpisodePathParserResult? parseEpisodePath(String path) {
     if (ep == null || ep.isEmpty) continue;
     final episode = int.tryParse(ep);
     if (episode == null) continue;
+    final season = int.tryParse(_group(match, 'seasonnumber') ?? '');
+    // 无季号裸数字若落在 1900–2099，多为电影年份（如 1917.mkv / Blade Runner 2049.mkv），跳过。
+    if (season == null && episode >= 1900 && episode <= 2099) continue;
     return EpisodePathParserResult(
       seriesName: _trimSeries(_group(match, 'seriesname')),
-      seasonNumber: int.tryParse(_group(match, 'seasonnumber') ?? ''),
+      seasonNumber: season,
       episodeNumber: episode,
       endingEpisodeNumber: int.tryParse(_group(match, 'endingepnumber') ?? ''),
     );

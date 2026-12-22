@@ -73,26 +73,36 @@ class VocabStore extends ChangeNotifier {
   }
 
   Future<void> add(VocabEntry e) async {
-    final lower = e.word.toLowerCase();
-    _entries.removeWhere((x) => x.word.toLowerCase() == lower);
-    _entries.add(e);
+    final trimmed = e.word.trim();
+    final lower = trimmed.toLowerCase();
+    final normalized = trimmed == e.word
+        ? e
+        : VocabEntry(
+            word: trimmed,
+            translation: e.translation,
+            context: e.context,
+            mediaTitle: e.mediaTitle,
+            addedAt: e.addedAt,
+          );
+    _entries.removeWhere((x) => x.word.trim().toLowerCase() == lower);
+    _entries.add(normalized);
     _entries.sort((a, b) => b.addedAt.compareTo(a.addedAt));
-    _put(e);
+    _put(normalized);
     notifyListeners();
   }
 
   Future<void> remove(String word) async {
-    final lower = word.toLowerCase();
-    _entries.removeWhere((x) => x.word.toLowerCase() == lower);
+    final lower = word.trim().toLowerCase();
+    _entries.removeWhere((x) => x.word.trim().toLowerCase() == lower);
     _repo.deleteDictionaryEntry('$keyPrefix$lower');
     notifyListeners();
   }
 
   bool contains(String word) => _entries
-      .any((x) => x.word.toLowerCase() == word.toLowerCase().trim());
+      .any((x) => x.word.trim().toLowerCase() == word.trim().toLowerCase());
 
   void _put(VocabEntry e) => _repo.putDictionaryEntry(
-        cacheKey: '$keyPrefix${e.word.toLowerCase()}',
+        cacheKey: '$keyPrefix${e.word.trim().toLowerCase()}',
         entryJson: jsonEncode(e.toJson()),
         fetchedAtMs: e.addedAt.millisecondsSinceEpoch,
       );

@@ -10,6 +10,8 @@
 /// 子系统归属（scrape vs scraper）为推断，精确分工 D5。
 library;
 
+import 'dart:async';
+
 import 'package:path/path.dart' as p;
 
 import '../db/scrape_queue_repository.dart';
@@ -22,10 +24,24 @@ class ScrapeTaskRunner {
 
   final ScrapeQueueRepository queue;
   final ScraperPipeline pipeline;
+  Future<void> _runLock = Future<void>.value();
 
-  /// 处理一批待刮削任务（`pending` + 崩溃残留的 `running`）。
+  /// 处理一批待刮削任务（串行单飞，防止并发调用重复抓取同一任务）。
   /// 空批次不落日志（避免每次启动都打一行 0/0）。
-  Future<ScrapeRunSummary> runOnce({int limit = 20}) async {
+  Future<ScrapeRunSummary> runOnce({int limit = 20}) {
+    final prev = _runLock;
+    final done = Completer<void>();
+    _runLock = done.future;
+    return prev.catchError((_) {}).then((_) async {
+      try {
+        return await _runOnceLocked(limit: limit);
+      } finally {
+        done.complete();
+      }
+    });
+  }
+
+  Future<ScrapeRunSummary> _runOnceLocked({int limit = 20}) async {
     final batch = queue.nextBatch(limit: limit);
     var summary = const ScrapeRunSummary();
     for (final task in batch) {

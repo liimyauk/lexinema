@@ -132,5 +132,56 @@ void main() {
         base64Encode(utf8.encode('legacy-pw')),
       );
     });
+
+    test('migrateRenamedService：剥离旧前缀不双拼，写入新名并删旧条目', () async {
+      final keychain = FakeKeychain(
+        dump: '"svce"<blob>="vidzer-desktop"\n'
+            '"acct"<blob>="vidzer-v1.source:emby-9:password"\n',
+      );
+      keychain.entries['vidzer-desktop|vidzer-v1.source:emby-9:password'] =
+          base64Encode(utf8.encode('migrated-pw'));
+      final store = SecureStore(run: keychain.run);
+
+      await store.migrateRenamedService();
+
+      expect(
+        keychain.entries['lexinema-desktop|lexinema-v1.source:emby-9:password'],
+        base64Encode(utf8.encode('migrated-pw')),
+      );
+      expect(
+        keychain.entries
+            .containsKey('lexinema-desktop|lexinema-v1.lexinema-v1.source:emby-9:password'),
+        isFalse,
+      );
+      expect(
+        keychain.entries
+            .containsKey('vidzer-desktop|vidzer-v1.source:emby-9:password'),
+        isFalse,
+      );
+    });
+
+    test('write：经 security -i stdin 传入密钥而非 argv', () async {
+      String? capturedExe;
+      List<String>? capturedArgs;
+      String? capturedStdin;
+      final store = SecureStore(
+        runWithStdin: (exe, args, stdin) async {
+          capturedExe = exe;
+          capturedArgs = args;
+          capturedStdin = stdin;
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+
+      await store.write('source:emby-2:password', 'top-secret');
+
+      expect(capturedExe, '/usr/bin/security');
+      expect(capturedArgs, const ['-i']);
+      final encoded = base64Encode(utf8.encode('top-secret'));
+      expect(capturedArgs!.join(' '), isNot(contains(encoded)));
+      expect(capturedStdin, contains('add-generic-password'));
+      expect(capturedStdin, contains('-w $encoded -U'));
+      expect(capturedStdin, contains('"lexinema-v1.source:emby-2:password"'));
+    });
   });
 }

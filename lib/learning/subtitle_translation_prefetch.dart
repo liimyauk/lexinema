@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'subtitle_translator.dart';
 
@@ -23,19 +24,37 @@ class SubtitleTranslationPrefetch {
   final int concurrency;
 
   final Set<String> _inFlight = {};
+  final Set<String> _queuedKeys = {};
   final Set<String> _done = {};
+  final ListQueue<(String, String)> _pending = ListQueue();
 
   /// 预取 [texts]（调用方给「从当前句往后」的切片；空串自动跳过）。
   void prefetch(Iterable<String> texts, {String to = 'zh-CN'}) {
-    var queued = 0;
+    var added = 0;
     for (final raw in texts) {
-      if (queued >= lookahead) break;
+      if (added >= lookahead) break;
       final text = raw.trim();
       if (text.isEmpty) continue;
       final key = '$to::$text';
-      if (_inFlight.contains(key) || _done.contains(key)) continue;
+      if (_inFlight.contains(key) ||
+          _queuedKeys.contains(key) ||
+          _done.contains(key)) {
+        continue;
+      }
+      _queuedKeys.add(key);
+      _pending.add((text, to));
+      added++;
+    }
+    _drain();
+  }
+
+  void _drain() {
+    final limit = concurrency < 1 ? 1 : concurrency;
+    while (_inFlight.length < limit && _pending.isNotEmpty) {
+      final (text, to) = _pending.removeFirst();
+      final key = '$to::$text';
+      _queuedKeys.remove(key);
       _inFlight.add(key);
-      queued++;
       unawaited(_run(text, to));
     }
   }
@@ -49,11 +68,14 @@ class SubtitleTranslationPrefetch {
       final key = '$to::$text';
       _inFlight.remove(key);
       _done.add(key);
+      _drain();
     }
   }
 
   /// 丢失「已翻过」记录（换片时调用，避免内存无界增长）。
   void reset() {
+    _pending.clear();
+    _queuedKeys.clear();
     _inFlight.clear();
     _done.clear();
   }

@@ -41,10 +41,16 @@ class ScrapeQueueRepository {
         [sourceId, remoteKey, fileSize, fileModifiedAt, fileEtag],
       );
 
-  /// 取下一批待处理任务。
+  /// 重置上次崩溃残留的 `running` 任务为 `pending`（启动时调用一次）。
+  void resetStaleRunning() => db.execute(
+        "UPDATE scrape_queue SET status = 'pending', updated_at = CURRENT_TIMESTAMP "
+        "WHERE status = 'running'",
+      );
+
+  /// 取下一批待处理任务（仅 `pending`，避免并发执行时重复拉取 `running`）。
   List<ScrapeTask> nextBatch({int limit = 20}) => db
       .select(
-          "SELECT * FROM scrape_queue WHERE status = 'pending' OR status = 'running' "
+          "SELECT * FROM scrape_queue WHERE status = 'pending' "
           'ORDER BY updated_at ASC LIMIT ?',
           [limit])
       .map(ScrapeTask.fromRow)

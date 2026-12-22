@@ -5,6 +5,10 @@ import 'dart:io';
 typedef SecurityRunner = Future<ProcessResult> Function(
     String executable, List<String> args);
 
+/// 供 `security -i` stdin 写入通道使用的执行器（避免秘密出现在 argv/ps）。
+typedef SecurityStdinRunner = Future<ProcessResult> Function(
+    String executable, List<String> args, String stdin);
+
 /// macOS Keychain 存取(经 /usr/bin/security,零额外依赖)。
 /// 对应原版 flutter_secure_storage 通道(README 差异表「持久层」一行:
 /// 原版凭据走 keychain,克隆此前为明文 JSON)。
@@ -23,8 +27,11 @@ class SecureStore {
   SecureStore({
     this.service = defaultService,
     this.keyPrefix = defaultKeyPrefix,
-    SecurityRunner run = _defaultRun,
-  }) : _run = run;
+    SecurityRunner? run,
+    SecurityStdinRunner? runWithStdin,
+  })  : _run = run ?? _defaultRun,
+        _runWithStdin = runWithStdin,
+        _usesCustomRun = run != null;
 
   /// 原版 flutter_secure_storage 服务名（1.0.0/1.1.1 串池同名）。
   static const String defaultService = 'lexinema-desktop';
@@ -40,14 +47,43 @@ class SecureStore {
   static const String renamedLegacyService = 'vidzer-desktop';
   static const String renamedLegacyPrefix = 'vidzer-v1.';
 
-  SecureStore._raw(this.service, this.keyPrefix, this._run);
+  SecureStore._raw(this.service, this.keyPrefix, this._run)
+      : _runWithStdin = null,
+        _usesCustomRun = true;
 
   final String service;
   final String keyPrefix;
   final SecurityRunner _run;
+  final SecurityStdinRunner? _runWithStdin;
+  final bool _usesCustomRun;
 
   static Future<ProcessResult> _defaultRun(String exe, List<String> args) =>
       Process.run(exe, args);
+
+  static Future<ProcessResult> _defaultRunWithStdin(
+    String exe,
+    List<String> args,
+    String stdinData,
+  ) async {
+    final proc = await Process.start(exe, args);
+    final stdoutFuture = proc.stdout.transform(utf8.decoder).join();
+    final stderrFuture = proc.stderr.transform(utf8.decoder).join();
+    proc.stdin.write(stdinData);
+    await proc.stdin.flush();
+    await proc.stdin.close();
+    final exitCode = await proc.exitCode;
+    return ProcessResult(
+      proc.pid,
+      exitCode,
+      await stdoutFuture,
+      await stderrFuture,
+    );
+  }
+
+  static String _quoteSecurityArg(String value) {
+    final escaped = value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+    return '"$escaped"';
+  }
 
   /// 带前缀的实际 keychain account 名。
   String key(String account) => '$keyPrefix$account';
@@ -73,16 +109,26 @@ class SecureStore {
       return;
     }
     final encoded = base64Encode(utf8.encode(value));
-    final r = await _run('/usr/bin/security', [
-      'add-generic-password',
-      '-s',
-      service,
-      '-a',
-      key(account),
-      '-w',
-      encoded,
-      '-U',
-    ]);
+    final ProcessResult r;
+    if (_runWithStdin != null || !_usesCustomRun) {
+      final runner = _runWithStdin ?? _defaultRunWithStdin;
+      final cmd = 'add-generic-password '
+          '-s ${_quoteSecurityArg(service)} '
+          '-a ${_quoteSecurityArg(key(account))} '
+          '-w $encoded -U\n';
+      r = await runner('/usr/bin/security', const ['-i'], cmd);
+    } else {
+      r = await _run('/usr/bin/security', [
+        'add-generic-password',
+        '-s',
+        service,
+        '-a',
+        key(account),
+        '-w',
+        encoded,
+        '-U',
+      ]);
+    }
     if (r.exitCode != 0) {
       throw Exception('keychain 写入失败(exit ${r.exitCode})');
     }
@@ -153,11 +199,10 @@ class SecureStore {
         final old = await legacy.read(fullAccount);
         if (old == null || old.isEmpty) continue;
         if (!fullAccount.startsWith(renamedLegacyPrefix)) continue;
-        final newAccount =
-            '$keyPrefix${fullAccount.substring(renamedLegacyPrefix.length)}';
-        final existing = await read(newAccount);
+        final account = fullAccount.substring(renamedLegacyPrefix.length);
+        final existing = await read(account);
         if (existing == null || existing.isEmpty) {
-          await write(newAccount, old);
+          await write(account, old);
         }
         await legacy.delete(fullAccount);
       } catch (_) {

@@ -104,7 +104,7 @@ class SubtitleTranslator {
           'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36',
     }).timeout(timeout);
     if (res.statusCode != 200) return '';
-    final data = jsonDecode(res.body);
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
     if (data is! List || data.isEmpty || data[0] is! List) return '';
     final buf = StringBuffer();
     for (final seg in (data[0] as List)) {
@@ -164,7 +164,7 @@ class SubtitleTranslator {
 
   String _edgeParse(http.Response res) {
     if (res.statusCode != 200) return '';
-    final data = jsonDecode(res.body);
+    final data = jsonDecode(utf8.decode(res.bodyBytes));
     if (data is List && data.isNotEmpty) {
       return ((data[0] as Map)['Translations'] as List? ?? [])
           .map((t) => (t as Map)['Text']?.toString() ?? '')

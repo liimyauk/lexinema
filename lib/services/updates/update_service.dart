@@ -243,12 +243,17 @@ class UpdateService extends ChangeNotifier {
   /// ```
   /// 真实下载 feed 资产到暂存目录，size 校验；失败落
   /// `downloading -> error error=network`（窗口文案「下载失败：…」）。
+  bool _cancelRequested = false;
+  StreamSubscription<List<int>>? _downloadSub;
+
   Future<bool> downloadUpdate() async {
     if (_downloading || _asset == null) return false;
     _downloading = true;
+    _cancelRequested = false;
     _downloadError = null;
     _downloadedBytes = 0;
     _totalBytes = _asset!.size;
+    File? stagedFile;
     try {
       _transition(UpdatePhase.downloading,
           withBuild: true, withBytes: true);
@@ -256,7 +261,12 @@ class UpdateService extends ChangeNotifier {
         ..followRedirects = true;
       final response =
           await _client.send(request).timeout(const Duration(minutes: 30));
+      if (_cancelRequested) {
+        await response.stream.listen(null).cancel();
+        return false;
+      }
       if (response.statusCode != 200) {
+        await response.stream.listen(null).cancel();
         throw http.ClientException(
             'HTTP ${response.statusCode}', Uri.parse(_asset!.url));
       }
@@ -264,14 +274,47 @@ class UpdateService extends ChangeNotifier {
       _totalBytes =
           expected > 0 ? expected : (response.contentLength ?? 0);
       final file = File(_stagedFilePath());
-      final sink = file.openSync(mode: FileMode.write);
+      stagedFile = file;
+      final sink = file.openWrite(mode: FileMode.write);
+      final done = Completer<void>();
       try {
-        await for (final chunk in response.stream) {
-          sink.writeFromSync(chunk);
-          _downloadedBytes += chunk.length;
-        }
+        _downloadSub = response.stream.listen(
+          (chunk) {
+            if (_cancelRequested) {
+              unawaited(_downloadSub?.cancel());
+              if (!done.isCompleted) done.complete();
+              return;
+            }
+            sink.add(chunk);
+            _downloadedBytes += chunk.length;
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            if (!done.isCompleted) done.completeError(error, stackTrace);
+          },
+          onDone: () {
+            if (!done.isCompleted) done.complete();
+          },
+          cancelOnError: true,
+        );
+        await done.future;
       } finally {
+        final sub = _downloadSub;
+        _downloadSub = null;
+        if (sub != null) {
+          try {
+            await sub.cancel();
+          } catch (_) {}
+        }
+        try {
+          await sink.flush();
+        } catch (_) {}
         await sink.close();
+      }
+      if (_cancelRequested) {
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+        return false;
       }
       // 校验：字节数与 feed 资产一致（原版「正在验证更新包…」语义）。
       _transition(UpdatePhase.verifying, withBuild: true, withBytes: true);
@@ -283,11 +326,20 @@ class UpdateService extends ChangeNotifier {
       _transition(UpdatePhase.readyToInstall, withBuild: true);
       return true;
     } catch (e) {
+      if (_cancelRequested) {
+        if (stagedFile != null) {
+          try {
+            if (await stagedFile.exists()) await stagedFile.delete();
+          } catch (_) {}
+        }
+        return false;
+      }
       _downloadError = '$e';
       _transition(UpdatePhase.error, error: 'network');
       return false;
     } finally {
       _downloading = false;
+      _downloadSub = null;
     }
   }
 
@@ -309,9 +361,13 @@ class UpdateService extends ChangeNotifier {
     _relaunch?.call();
   }
 
-  /// 取消下载（窗口「取消下载」按钮）。phase 回到 available。
+  /// 取消下载（窗口「取消下载」按钮）。真正中断流并让 phase 回到 available。
   void cancelDownload() {
     if (phase != UpdatePhase.downloading) return;
+    _cancelRequested = true;
+    final sub = _downloadSub;
+    _downloadSub = null;
+    if (sub != null) unawaited(sub.cancel());
     _transition(UpdatePhase.available, withBuild: true);
   }
 

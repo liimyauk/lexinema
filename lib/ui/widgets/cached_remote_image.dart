@@ -37,7 +37,8 @@ class AppStateCoverImageLoader implements CoverImageLoader {
       LinkedHashMap<String, Uint8List>();
   static final Map<String, Future<Uint8List?>> _inFlight =
       <String, Future<Uint8List?>>{};
-  static final Map<String, http.Client> _pooledClients = <String, http.Client>{};
+  static final Map<String, ({HttpClient io, IOClient client})> _pooledClients =
+      <String, ({HttpClient io, IOClient client})>{};
 
   /// 同步命中内存缓存（供组件首帧直出，跳过加载占位与淡入动画）。
   static Uint8List? peekMemory(String url) {
@@ -86,12 +87,12 @@ class AppStateCoverImageLoader implements CoverImageLoader {
     return uri.replace(queryParameters: next.isEmpty ? null : next).toString();
   }
 
-  /// 清空内存图片缓存与连接池（如用户在设置页点击「清除图片缓存」时）。
+  /// 清空内存图片缓存并温和释放空闲连接池（`force: false` 不打断在途下载）。
   static void clearMemoryCache() {
     _memCache.clear();
-    for (final c in _pooledClients.values) {
+    for (final entry in _pooledClients.values) {
       try {
-        c.close();
+        entry.io.close(force: false);
       } catch (_) {}
     }
     _pooledClients.clear();
@@ -114,8 +115,8 @@ class AppStateCoverImageLoader implements CoverImageLoader {
       }
     }
     final proxy = _app.effectiveProxyFor(sourceOverride: sourceOverride);
-    final poolKey =
-        '${proxy.proxyUri?.toString() ?? 'direct'}|${proxy.username}';
+    final poolKey = '${proxy.proxyUri?.toString() ?? 'direct'}'
+        '|${proxy.requiresAuth}|${proxy.username}|${proxy.password}';
     return _pooledClients.putIfAbsent(poolKey, () {
       // 直接使用独立 HttpClient（maxConnectionsPerHost=6），不套
       // StaleConnectionRetryClient：后者单条陈旧连接触发 _reset() 时会 close()
@@ -136,8 +137,8 @@ class AppStateCoverImageLoader implements CoverImageLoader {
           );
         }
       }
-      return IOClient(io);
-    });
+      return (io: io, client: IOClient(io));
+    }).client;
   }
 
   final AppState _app;

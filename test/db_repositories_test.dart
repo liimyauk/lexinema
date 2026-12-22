@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -168,12 +169,13 @@ void main() {
     expect(repo.translation('t:hello'), isNull);
     repo.putTranslation(cacheKey: 't:hello', translation: '你好', nowMs: 100);
     expect(repo.translation('t:hello'), '你好');
-    expect(repo.translationBytes(), '你好'.length);
+    expect(repo.translationBytes(), utf8.encode('你好').length);
     repo.touchTranslation('t:hello', 500);
 
     repo.putTranslation(cacheKey: 't:world', translation: '世界', nowMs: 200);
     // 预算只够一条：最久未访问的 t:world（100 < 200）先被淘汰
-    final removed = repo.evictTranslations(maxBytes: '你好'.length);
+    final removed =
+        repo.evictTranslations(maxBytes: utf8.encode('你好').length);
     expect(removed, 1);
     expect(repo.translation('t:world'), isNull);
     expect(repo.translation('t:hello'), '你好');

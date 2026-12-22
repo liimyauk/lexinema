@@ -438,7 +438,9 @@ class MainFlutterWindow: NSWindow {
     menu.addItem(item("Cut", #selector(NSText.cut(_:)), "x"))
     menu.addItem(item("Copy", #selector(NSText.copy(_:)), "c"))
     menu.addItem(item("Paste", #selector(NSText.paste(_:)), "v"))
-    menu.addItem(item("Paste and Match Style", Selector(("pasteAsPlainText:")), "v"))
+    let pasteMatch = item("Paste and Match Style", Selector(("pasteAsPlainText:")), "v")
+    pasteMatch.keyEquivalentModifierMask = [.option, .shift, .command]
+    menu.addItem(pasteMatch)
     menu.addItem(item("Delete", #selector(NSText.delete(_:))))
     menu.addItem(item("Select All", #selector(NSText.selectAll(_:)), "a"))
     menu.addItem(NSMenuItem.separator())

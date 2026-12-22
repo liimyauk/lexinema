@@ -470,34 +470,39 @@ class _SourceFormState extends State<_SourceForm> {
   /// 「手动输入…」：把一个地址追加进候选（可被选为首选地址）。
   Future<void> _manualAddress() async {
     final controller = TextEditingController();
-    final value = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(S.manualInput),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: S.serverAddressPlex,
-            helperText: S.addressFailoverHint,
+    final String? value;
+    try {
+      value = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(S.manualInput),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: S.serverAddressPlex,
+              helperText: S.addressFailoverHint,
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
           ),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: Text(S.cancel)),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: Text(S.save),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: Text(S.cancel)),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: Text(S.save),
-          ),
-        ],
-      ),
-    );
-    if (value == null || value.isEmpty) return;
-    if (!_extraAddresses.contains(value)) {
-      setState(() => _extraAddresses.add(value));
+      );
+    } finally {
+      controller.dispose();
     }
-    setState(() => _preferredAddress = value);
+    if (!mounted || value == null || value.isEmpty) return;
+    if (!_extraAddresses.contains(value)) {
+      setState(() => _extraAddresses.add(value!));
+    }
+    setState(() => _preferredAddress = value!);
   }
 
   /// 首选地址的可选项：自动 + 主地址 + 手动候选。
@@ -824,34 +829,39 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
 
   Future<void> _manualAddress() async {
     final controller = TextEditingController();
-    final value = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(S.manualInput),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(
-            labelText: S.serverAddressPlex,
-            helperText: S.addressFailoverHint,
+    final String? value;
+    try {
+      value = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(S.manualInput),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: InputDecoration(
+              labelText: S.serverAddressPlex,
+              helperText: S.addressFailoverHint,
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
           ),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: Text(S.cancel)),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: Text(S.save),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: Text(S.cancel)),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: Text(S.save),
-          ),
-        ],
-      ),
-    );
-    if (value == null || value.isEmpty) return;
-    if (!_candidates.contains(value)) {
-      setState(() => _candidates.add(value));
+      );
+    } finally {
+      controller.dispose();
     }
-    setState(() => _preferred = value);
+    if (!mounted || value == null || value.isEmpty) return;
+    if (!_candidates.contains(value)) {
+      setState(() => _candidates.add(value!));
+    }
+    setState(() => _preferred = value!);
   }
 
   /// Plex 账户登录（PIN OAuth）：begin → 打开授权页 → 轮询。
@@ -867,19 +877,25 @@ class _EditSourceDialogState extends State<_EditSourceDialog> {
       final challenge = await service.begin();
       await Process.run('open', [challenge.authorizationUrl]);
       final pin = await service.waitForToken();
+      final token = pin.authToken;
+      if (token == null || token.isEmpty) {
+        throw StateError('empty plex auth token');
+      }
       const accountRef = 'plex';
-      await app.writeAccountToken(accountRef, pin.authToken!);
+      await app.writeAccountToken(accountRef, token);
       final extra = Map<String, dynamic>.from(widget.config.extra)
         ..['accountRef'] = accountRef
         ..remove('token');
+      if (!mounted) return;
       setState(() {
         widget.config.extra = extra;
         _pinWaiting = false;
       });
-      if (mounted) _toastSnack(S.plexPinDone);
+      _toastSnack(S.plexPinDone);
     } catch (_) {
+      if (!mounted) return;
       setState(() => _pinWaiting = false);
-      if (mounted) _toastSnack(S.updateCheckFailed);
+      _toastSnack(S.updateCheckFailed);
     }
   }
 

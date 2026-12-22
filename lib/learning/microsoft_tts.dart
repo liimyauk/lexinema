@@ -358,11 +358,42 @@ class MicrosoftTts {
     return -1;
   }
 
-  /// 合成结果落临时文件（media_kit 播放入口）。
+  Directory? _tempDir;
+  File? _lastTempFile;
+  int _tempSeq = 0;
+
+  /// 释放内置播放器并清理临时语音目录。
+  Future<void> dispose() async {
+    final player = _player;
+    _player = null;
+    if (player != null) {
+      try {
+        await player.dispose();
+      } catch (_) {}
+    }
+    final dir = _tempDir;
+    _tempDir = null;
+    _lastTempFile = null;
+    if (dir != null) {
+      try {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  /// 合成结果落临时文件（media_kit 播放入口），复用单目录并清理旧文件。
   Future<String> _tempFile(Uint8List audio) async {
-    final dir = await Directory.systemTemp.createTemp('lexinema_tts');
-    final file = File('${dir.path}/speech.mp3');
+    final dir = _tempDir ??=
+        await Directory.systemTemp.createTemp('lexinema_tts');
+    final file = File('${dir.path}/speech_${_tempSeq++}.mp3');
     await file.writeAsBytes(audio, flush: true);
+    final prev = _lastTempFile;
+    _lastTempFile = file;
+    if (prev != null) {
+      try {
+        if (await prev.exists()) await prev.delete();
+      } catch (_) {}
+    }
     return file.path;
   }
 }
