@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../l10n/app_strings.dart';
 import '../../sources/media_source.dart';
 import '../../theme/lexinema_colors.dart';
+import '../../theme/tokens.dart';
 import 'cached_remote_image.dart';
 
 /// 服务器条目海报卡（圆角海报 + 悬停微缩放与毛玻璃播放钮 + 按需显隐角标 +
@@ -76,51 +77,43 @@ class _CatalogCardState extends State<CatalogCard> {
           children: [
             Expanded(
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+                duration: LexMotion.fast,
+                curve: LexMotion.enter,
                 decoration: BoxDecoration(
                   borderRadius:
                       BorderRadius.circular(LexinemaColors.cardRadius),
                   border: Border.all(
-                    color: _hovered
-                        ? LexinemaColors.accent.withValues(alpha: 0.55)
-                        : (LexinemaColors.isLiquidGlass
-                            ? LexinemaColors.glassBorder
-                            : LexinemaColors.divider),
-                    width: _hovered ? 1.5 : 1,
+                    color: LexinemaColors.cardBorderColor(hovered: _hovered),
+                    width: LexinemaColors.cardBorderWidth,
                   ),
-                  boxShadow: _hovered && !LexinemaColors.isClassic
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: LexinemaColors.isLight ? 0.16 : 0.42,
-                            ),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ]
-                      : const [],
+                  boxShadow: LexinemaColors.cardHoverShadows(hovered: _hovered),
                 ),
                 child: ClipRRect(
-                  borderRadius:
-                      BorderRadius.circular(LexinemaColors.cardRadius - 1),
+                  borderRadius: BorderRadius.circular(
+                    LexinemaColors.cardRadius - LexinemaColors.cardBorderWidth,
+                  ),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      Container(
-                        color: LexinemaColors.card,
-                        child: item.posterUrl != null
-                            ? CachedRemoteImage(
-                                url: item.posterUrl!,
-                                maxWidth: 480,
-                              )
-                            : Center(
-                                child: Icon(
-                                  Icons.movie_outlined,
-                                  size: 36,
-                                  color: LexinemaColors.textSecondary,
+                      AnimatedScale(
+                        scale: _hovered ? 1.04 : 1.0,
+                        duration: LexMotion.fast,
+                        curve: LexMotion.enter,
+                        child: Container(
+                          color: LexinemaColors.card,
+                          child: item.posterUrl != null
+                              ? CachedRemoteImage(
+                                  url: item.posterUrl!,
+                                  maxWidth: 480,
+                                )
+                              : Center(
+                                  child: Icon(
+                                    Icons.movie_outlined,
+                                    size: 36,
+                                    color: LexinemaColors.textSecondary,
+                                  ),
                                 ),
-                              ),
+                        ),
                       ),
                       // 悬停柔暗遮罩 + 居中毛玻璃播放图标（仅悬停时挂载 BackdropFilter，降低网格 GPU 开销）
                       if (_hovered)
@@ -253,8 +246,7 @@ class _CatalogCardState extends State<CatalogCard> {
               item.title,
               maxLines: hasMetaRow ? 1 : 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
+              style: LexType.body.copyWith(
                 fontWeight: FontWeight.w500,
                 height: 1.25,
                 color: LexinemaColors.textPrimary,
@@ -267,16 +259,15 @@ class _CatalogCardState extends State<CatalogCard> {
                   if (hasYear)
                     Text(
                       '${item.year}',
-                      style: TextStyle(
-                        fontSize: 11.5,
+                      style: LexType.footnote.copyWith(
                         color: LexinemaColors.textSecondary,
+                        fontFeatures: LexType.tabular,
                       ),
                     ),
                   if (hasYear && rating != null)
                     Text(
                       ' · ',
-                      style: TextStyle(
-                        fontSize: 11.5,
+                      style: LexType.footnote.copyWith(
                         color: LexinemaColors.textSecondary,
                       ),
                     ),
@@ -289,10 +280,10 @@ class _CatalogCardState extends State<CatalogCard> {
                     const SizedBox(width: 2),
                     Text(
                       rating.toStringAsFixed(1),
-                      style: TextStyle(
-                        fontSize: 11.5,
+                      style: LexType.footnote.copyWith(
                         fontWeight: FontWeight.w600,
                         color: LexinemaColors.textSecondary,
+                        fontFeatures: LexType.tabular,
                       ),
                     ),
                   ],
@@ -312,10 +303,10 @@ class _CatalogCardState extends State<CatalogCard> {
     if (total <= 0 || pos <= 0) return const SizedBox.shrink();
     final fraction = (pos / total).clamp(0.0, 1.0);
     return Container(
-      height: 3.5,
+      height: 3.0,
       margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       decoration: BoxDecoration(
-        color: Colors.black54,
+        color: Colors.white.withValues(alpha: 0.24),
         borderRadius: BorderRadius.circular(2),
       ),
       child: FractionallySizedBox(

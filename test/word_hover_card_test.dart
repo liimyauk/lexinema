@@ -2,10 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lexinema/l10n/app_strings.dart';
 import 'package:lexinema/learning/dictionary_entry.dart';
+import 'package:lexinema/models/app_settings.dart';
+import 'package:lexinema/theme/lexinema_colors.dart';
 import 'package:lexinema/ui/widgets/player/word_hover_card.dart';
 
 /// 鼠标悬停查词浮卡（原 `_hoverWord` / `_showPendingHover`）。
 void main() {
+  tearDown(() {
+    LexinemaColors.configure(
+      brightness: Brightness.dark,
+      accent: LexinemaColors.accentFallback,
+      interfaceStyle: InterfaceStyle.liquidGlass,
+    );
+  });
+
   Future<void> pumpCard(WidgetTester tester, Widget child) {
     return tester.pumpWidget(MaterialApp(
       home: Scaffold(body: Center(child: child)),
@@ -73,5 +83,60 @@ void main() {
     await tester.tap(find.byTooltip(S.addToVocab));
     expect(spoken, isTrue);
     expect(toggled, isTrue);
+  });
+
+  testWidgets('contextSentence 展示引用例句并高亮目标词', (tester) async {
+    await pumpCard(
+      tester,
+      const WordHoverCard(
+        word: 'serendipity',
+        contextSentence: 'It was pure serendipity to meet you.',
+        entry: DictionaryEntry(word: 'serendipity'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('“It was pure serendipity to meet you.”'),
+      findsOneWidget,
+    );
+    final richText = tester.widget<RichText>(
+      find.byWidgetPredicate(
+        (w) =>
+            w is RichText &&
+            w.text.toPlainText() == '“It was pure serendipity to meet you.”',
+      ),
+    );
+    TextSpan? highlighted;
+    richText.text.visitChildren((span) {
+      if (span is TextSpan && span.text == 'serendipity') {
+        highlighted = span;
+        return false;
+      }
+      return true;
+    });
+    expect(highlighted, isNotNull);
+    expect(highlighted!.style?.color, LexinemaColors.marker);
+  });
+
+  testWidgets('Classic 模式跳过 BackdropFilter，LiquidGlass 挂载模糊',
+      (tester) async {
+    LexinemaColors.configure(
+      brightness: Brightness.dark,
+      accent: LexinemaColors.accentFallback,
+      interfaceStyle: InterfaceStyle.classic,
+    );
+    await pumpCard(tester, const WordHoverCard(word: 'quick'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    LexinemaColors.configure(
+      brightness: Brightness.dark,
+      accent: LexinemaColors.accentFallback,
+      interfaceStyle: InterfaceStyle.liquidGlass,
+    );
+    await pumpCard(tester, const WordHoverCard(word: 'quick'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsOneWidget);
   });
 }

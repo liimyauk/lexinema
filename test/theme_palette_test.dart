@@ -3,11 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lexinema/models/app_settings.dart';
 import 'package:lexinema/theme/app_themes.dart';
 import 'package:lexinema/theme/lexinema_colors.dart';
+import 'package:lexinema/theme/tokens.dart';
 
-/// P9 · 亮色主题：色板契约、主题装配与 `settings.themeMode` 求值。
-///
-/// 亮色取值全部来自 2026-10-18 原版真机亮色截图采样
-/// （`analysis/ui_orig_main_light.png`、`analysis/ui_orig_settings_light.png`）。
+/// Lexinema 4 层冷中性色板、语义色、排版 Token 与 `settings.themeMode` 求值。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -19,49 +17,65 @@ void main() {
     );
   });
 
-  group('亮色色板（原版真机采样）', () {
+  group('Lexinema 4 层中性色板与 3 级文字层级', () {
     const light = LexinemaPalette.light;
+    const dark = LexinemaPalette.dark;
 
-    test('主窗口：内容白 / 侧栏浅灰 / 选中浅蓝 + 深蓝前景', () {
+    test('亮色：L0 白 / L1 #F5F6F8 / L2 #EEEFF2 / L3 #E4E6EB 与 #1D1D1F 透明度', () {
       expect(light.background, const Color(0xFFFFFFFF));
-      expect(light.sidebar, const Color(0xFFF3F5F8));
+      expect(light.sidebar, const Color(0xFFF5F6F8));
+      expect(light.card, const Color(0xFFEEEFF2));
+      expect(light.cardHover, const Color(0xFFE4E6EB));
       expect(light.selected, const Color(0xFFE2ECFC));
       expect(light.selectedForeground, const Color(0xFF1A5CD3));
       expect(light.sidebarText, const Color(0xFF465368));
-      expect(light.tabContainer, const Color(0xFFF7F7F8));
-      expect(light.tabSelected, const Color(0xFFD8D8DC));
-      expect(light.tabUnselectedText, const Color(0xFF636363));
+      expect(light.tabContainer, const Color(0xFFF5F6F8));
+      expect(light.tabSelected, const Color(0xFFE4E6EB));
+      expect(light.textPrimary, const Color(0xEB1D1D1F));
+      expect(light.textSecondary, const Color(0x991D1D1F));
+      expect(light.textTertiary, const Color(0x611D1D1F));
     });
 
-    test('设置窗口：窗口底 #F5F5F7 / 卡片白 / 导航与分段', () {
-      expect(light.settingsBackground, const Color(0xFFF5F5F7));
-      expect(light.settingsNav, const Color(0xFFF2F2F4));
-      expect(light.settingsCard, const Color(0xFFFFFFFF));
-      expect(light.settingsSegment, const Color(0xFFFFFFFF));
-      expect(light.settingsRowTitle, const Color(0xFF1D1D1F));
-      expect(light.settingsRowHint, const Color(0xFF8A8A8E));
-      expect(light.settingsNavText, const Color(0xFF1D1D1F));
-      expect(light.settingsNavSelectedText, const Color(0xFF1D1D1F));
+    test('暗色：冷中性 L0-L3 统一表面与白色 3 级透明度', () {
+      expect(dark.background, const Color(0xFF121215));
+      expect(dark.sidebar, const Color(0xFF1A1A1F));
+      expect(dark.card, const Color(0xFF222228));
+      expect(dark.selected, const Color(0xFF2C2C33));
+      expect(dark.selectedForeground, const Color(0xEBFFFFFF));
+      expect(dark.settingsCard, const Color(0xFF222228));
+      expect(dark.settingsBackground, const Color(0xFF121215));
+      expect(dark.textPrimary, const Color(0xEBFFFFFF));
+      expect(dark.textSecondary, const Color(0x99FFFFFF));
+      expect(dark.textTertiary, const Color(0x61FFFFFF));
     });
 
-    test('暗色仍是原采样值（P9 不回归）', () {
-      const dark = LexinemaPalette.dark;
-      expect(dark.background, const Color(0xFF1B1B1D));
-      expect(dark.sidebar, const Color(0xFF2A2928));
-      expect(dark.selected, const Color(0xFF494746));
-      expect(dark.selectedForeground, const Color(0xFFF2F2F2));
-      expect(dark.settingsCard, const Color(0xFF252528));
+    test('语义色、荧光笔色与 Token 定义完备', () {
+      expect(LexinemaColors.success, const Color(0xFF30D158));
+      expect(LexinemaColors.warning, const Color(0xFFFF9F0A));
+      expect(LexinemaColors.danger, const Color(0xFFFF453A));
+      expect(LexinemaColors.marker, const Color(0xFFFFD60A));
+      expect(LexType.display.fontSize, 30);
+      expect(LexType.title.fontSize, 20);
+      expect(LexType.headline.fontSize, 15);
+      expect(LexType.body.fontSize, 13);
+      expect(LexType.footnote.fontSize, 12);
+      expect(LexType.caption.fontSize, 11);
+      expect(LexSpace.gutter, 28.0);
+      expect(LexMotion.fast, const Duration(milliseconds: 120));
+      expect(LexMotion.base, const Duration(milliseconds: 200));
+      expect(LexMotion.slow, const Duration(milliseconds: 360));
     });
   });
 
-  group('configure / getter 切换', () {
-    test('亮色配置后 150+ 调用点读到的都是亮色；accent 跟随设置', () {
+  group('configure / getter 切换与卡片悬停', () {
+    test('亮色配置后读到亮色；accent 跟随设置；textTertiary 跟随主题', () {
       const purple = Color(0xFFBF5AF2);
       LexinemaColors.configure(brightness: Brightness.light, accent: purple);
       expect(LexinemaColors.isLight, isTrue);
       expect(LexinemaColors.background, LexinemaPalette.light.background);
       expect(LexinemaColors.sidebar, LexinemaPalette.light.sidebar);
       expect(LexinemaColors.settingsCard, LexinemaPalette.light.settingsCard);
+      expect(LexinemaColors.textTertiary, LexinemaPalette.light.textTertiary);
       expect(LexinemaColors.accent, purple);
 
       LexinemaColors.configure(
@@ -70,14 +84,25 @@ void main() {
       );
       expect(LexinemaColors.isLight, isFalse);
       expect(LexinemaColors.background, LexinemaPalette.dark.background);
+      expect(LexinemaColors.textTertiary, LexinemaPalette.dark.textTertiary);
     });
 
-    test('播放器浮层固定暗色（原版亮色主题下播放器仍是暗色渐变）', () {
+    test('播放器浮层固定冷中性暗色；Classic 卡片悬停无阴影', () {
       LexinemaColors.configure(brightness: Brightness.light, accent: Colors.blue);
-      expect(LexinemaColors.overlayCard, const Color(0xFF232226));
-      expect(LexinemaColors.overlaySidebar, const Color(0xFF2A2928));
-      expect(LexinemaColors.overlayTextPrimary, const Color(0xFFF2F2F2));
-      expect(LexinemaColors.overlayTrackOff, const Color(0xFF3F3F42));
+      expect(LexinemaColors.overlayCard, const Color(0xFF222228));
+      expect(LexinemaColors.overlaySidebar, const Color(0xFF1A1A1F));
+      expect(LexinemaColors.overlayTextPrimary, const Color(0xEBFFFFFF));
+      expect(LexinemaColors.overlayTrackOff, const Color(0xFF3A3A44));
+      expect(LexinemaColors.cardBorderWidth, 0.5);
+      expect(LexinemaColors.cardHoverShadows(hovered: true), isNotEmpty);
+
+      LexinemaColors.configure(
+        brightness: Brightness.dark,
+        accent: LexinemaColors.accentFallback,
+        interfaceStyle: InterfaceStyle.classic,
+      );
+      expect(LexinemaColors.cardBorderWidth, 1.0);
+      expect(LexinemaColors.cardHoverShadows(hovered: true), isEmpty);
     });
   });
 
@@ -89,7 +114,7 @@ void main() {
       expect(light.brightness, Brightness.light);
       expect(light.scaffoldBackgroundColor, const Color(0xFFFFFFFF));
       expect(light.dividerColor, const Color(0xFFE5E5E7));
-      expect(dark.scaffoldBackgroundColor, const Color(0xFF1B1B1D));
+      expect(dark.scaffoldBackgroundColor, const Color(0xFF121215));
       expect(dark.dividerColor, const Color(0x14FFFFFF));
     });
 

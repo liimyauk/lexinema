@@ -9,6 +9,7 @@ import '../models/queue_item.dart';
 import '../sources/media_source.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
+import '../theme/tokens.dart';
 import 'browse_screen.dart';
 import 'favorites_screen.dart';
 import 'home_screen.dart';
@@ -1016,39 +1017,27 @@ class _PosterCardState extends State<PosterCard> {
           children: [
             Expanded(
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+                duration: LexMotion.fast,
+                curve: LexMotion.enter,
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(LexinemaColors.cardRadius),
                   border: Border.all(
-                    color: _hovered
-                        ? LexinemaColors.accent.withValues(alpha: 0.55)
-                        : (LexinemaColors.isLiquidGlass
-                            ? LexinemaColors.glassBorder
-                            : LexinemaColors.divider),
-                    width: _hovered ? 1.5 : 1,
+                    color: LexinemaColors.cardBorderColor(hovered: _hovered),
+                    width: LexinemaColors.cardBorderWidth,
                   ),
-                  boxShadow: _hovered && !LexinemaColors.isClassic
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: LexinemaColors.isLight ? 0.16 : 0.42,
-                            ),
-                            blurRadius: 16,
-                            offset: const Offset(0, 6),
-                          ),
-                        ]
-                      : const [],
+                  boxShadow: LexinemaColors.cardHoverShadows(hovered: _hovered),
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(
+                    LexinemaColors.cardRadius - LexinemaColors.cardBorderWidth,
+                  ),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
                       AnimatedScale(
                         scale: _hovered ? 1.04 : 1.0,
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeOutCubic,
+                        duration: LexMotion.fast,
+                        curve: LexMotion.enter,
                         child: Container(
                           color: LexinemaColors.card,
                           child: item.posterUrl != null
@@ -1062,10 +1051,8 @@ class _PosterCardState extends State<PosterCard> {
                                       color: LexinemaColors.textSecondary)),
                         ),
                       ),
-                      IgnorePointer(
-                        child: AnimatedOpacity(
-                          opacity: _hovered ? 1 : 0,
-                          duration: const Duration(milliseconds: 160),
+                      if (_hovered)
+                        IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
@@ -1078,34 +1065,10 @@ class _PosterCardState extends State<PosterCard> {
                               ),
                             ),
                             child: Center(
-                              child: ClipOval(
-                                child: BackdropFilter(
-                                  filter:
-                                      ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                                  child: Container(
-                                    width: 42,
-                                    height: 42,
-                                    decoration: BoxDecoration(
-                                      color:
-                                          Colors.black.withValues(alpha: 0.45),
-                                      shape: BoxShape.circle,
-                                      border: Border.all(
-                                        color: Colors.white
-                                            .withValues(alpha: 0.25),
-                                      ),
-                                    ),
-                                    child: const Icon(
-                                      Icons.play_arrow_rounded,
-                                      color: Colors.white,
-                                      size: 24,
-                                    ),
-                                  ),
-                                ),
-                              ),
+                              child: _posterPlayOrb(),
                             ),
                           ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -1116,8 +1079,7 @@ class _PosterCardState extends State<PosterCard> {
               item.title,
               maxLines: hasYear ? 1 : 2,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
+              style: LexType.body.copyWith(
                 fontWeight: FontWeight.w500,
                 height: 1.25,
                 color: LexinemaColors.textPrimary,
@@ -1129,14 +1091,40 @@ class _PosterCardState extends State<PosterCard> {
                 '${item.year}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
+                style: LexType.footnote.copyWith(
                   color: LexinemaColors.textSecondary,
+                  fontFeatures: LexType.tabular,
                 ),
               ),
             ],
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _posterPlayOrb() {
+    final orb = Container(
+      width: 42,
+      height: 42,
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.45),
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.25),
+        ),
+      ),
+      child: const Icon(
+        Icons.play_arrow_rounded,
+        color: Colors.white,
+        size: 24,
+      ),
+    );
+    if (LexinemaColors.glassBlurSigma <= 0) return ClipOval(child: orb);
+    return ClipOval(
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+        child: orb,
       ),
     );
   }

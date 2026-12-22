@@ -1682,7 +1682,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     var top = _hoverWordAnchor.dy - 180;
     if (top < margin) top = _hoverWordAnchor.dy + 26;
     if (top + 180 > size.height) top = size.height - 192;
-    final cleanWord = _hoverWord.replaceAll(RegExp(r"[^A-Za-z'-]"), '');
+    final cleanWord = _hoverWord.replaceAll(_nonWordRe, '');
     final vocab = context.read<VocabStore>();
     final app = context.read<AppState>();
     final saved = cleanWord.isNotEmpty && vocab.contains(cleanWord);
@@ -1693,6 +1693,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
       child: WordHoverCard(
         word: _hoverWord,
         entry: _hoverWordEntry,
+        contextSentence: _currentCue?.plainText,
         loading: _hoverWordLoading,
         saved: saved,
         onHoverEnter: () => _hoverWordHide?.cancel(),
@@ -4846,22 +4847,20 @@ class _LearningBar extends StatelessWidget {
         ? Colors.black54
         : Color(effective.backgroundColor)
             .withValues(alpha: effective.backgroundOpacity.clamp(0.0, 1.0));
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 40),
-      child: ClipRRect(
+    final translationFontSize = (rawFontSize * 0.78).clamp(12.0, 22.0);
+    final inner = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: background,
         borderRadius: BorderRadius.circular(12),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            decoration: BoxDecoration(
-              color: background,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.12),
-              ),
-            ),
-            child: Column(
+        border: Border.all(
+          color: LexinemaColors.isClassic
+              ? LexinemaColors.playerOverlayBorder
+              : Colors.white.withValues(alpha: 0.12),
+          width: LexinemaColors.isClassic ? 1.0 : 0.5,
+        ),
+      ),
+      child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -4875,31 +4874,14 @@ class _LearningBar extends StatelessWidget {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     for (final w in words)
-                      MouseRegion(
-                        onEnter: (e) => onWordHover?.call(w, e.position),
-                        onExit: (_) => onWordHoverExit?.call(),
-                        cursor: SystemMouseCursors.click,
-                        child: InkWell(
-                          onTap: () => onWordTap(w),
-                          borderRadius: BorderRadius.circular(4),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 2, vertical: 1),
-                            child: Text(
-                              w,
-                              style: TextStyle(
-                                fontSize: rawFontSize,
-                                color: fontColor,
-                                height: 1.3,
-                                decoration: (isWordSaved?.call(w) ?? false)
-                                    ? TextDecoration.underline
-                                    : TextDecoration.none,
-                                decorationColor: LexinemaColors.overlayAccent,
-                                decorationThickness: 1.8,
-                              ),
-                            ),
-                          ),
-                        ),
+                      _SubtitleWordToken(
+                        word: w,
+                        fontSize: rawFontSize,
+                        fontColor: fontColor,
+                        saved: isWordSaved?.call(w) ?? false,
+                        onTap: () => onWordTap(w),
+                        onHover: onWordHover,
+                        onHoverExit: onWordHoverExit,
                       ),
                   ],
                 ),
@@ -4990,21 +4972,109 @@ class _LearningBar extends StatelessWidget {
                   return Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(S.translating,
-                        style: const TextStyle(
-                            fontSize: 14, color: Colors.white54, height: 1.3)),
+                        style: TextStyle(
+                            fontSize: translationFontSize,
+                            color: LexinemaColors.overlayTextSecondary,
+                            height: 1.25)),
                   );
                 }
                 if (text.isEmpty) return const SizedBox.shrink();
                 return Padding(
                   padding: const EdgeInsets.only(top: 2),
                   child: Text(text,
-                      style: const TextStyle(
-                          fontSize: 14, color: Colors.white70, height: 1.3)),
+                      style: TextStyle(
+                          fontSize: translationFontSize,
+                          color: LexinemaColors.overlayTextSecondary,
+                          height: 1.25)),
                 );
               },
             ),
         ],
       ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 40),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: LexinemaColors.isClassic
+            ? inner
+            : BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                child: inner,
+              ),
+      ),
+    );
+  }
+}
+
+class _SubtitleWordToken extends StatefulWidget {
+  const _SubtitleWordToken({
+    required this.word,
+    required this.fontSize,
+    required this.fontColor,
+    required this.saved,
+    required this.onTap,
+    this.onHover,
+    this.onHoverExit,
+  });
+
+  final String word;
+  final double fontSize;
+  final Color fontColor;
+  final bool saved;
+  final VoidCallback onTap;
+  final void Function(String word, Offset globalPosition)? onHover;
+  final VoidCallback? onHoverExit;
+
+  @override
+  State<_SubtitleWordToken> createState() => _SubtitleWordTokenState();
+}
+
+class _SubtitleWordTokenState extends State<_SubtitleWordToken> {
+  bool _hovered = false;
+
+  static const List<Shadow> _legibilityShadow = [
+    Shadow(
+      color: Color(0xAA000000),
+      blurRadius: 4,
+      offset: Offset(0, 1),
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final underline = widget.saved || _hovered;
+    return MouseRegion(
+      onEnter: (e) {
+        setState(() => _hovered = true);
+        widget.onHover?.call(widget.word, e.position);
+      },
+      onExit: (_) {
+        setState(() => _hovered = false);
+        widget.onHoverExit?.call();
+      },
+      cursor: SystemMouseCursors.click,
+      child: InkWell(
+        onTap: widget.onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+          child: Text(
+            widget.word,
+            style: TextStyle(
+              fontSize: widget.fontSize,
+              fontWeight: FontWeight.w500,
+              color: widget.fontColor,
+              height: 1.3,
+              shadows: _legibilityShadow,
+              decoration: underline
+                  ? TextDecoration.underline
+                  : TextDecoration.none,
+              decorationColor: widget.saved
+                  ? LexinemaColors.marker
+                  : Colors.white.withValues(alpha: 0.65),
+              decorationThickness: widget.saved ? 1.8 : 1.0,
+            ),
           ),
         ),
       ),

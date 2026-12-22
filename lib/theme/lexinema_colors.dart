@@ -30,6 +30,7 @@ class LexinemaPalette {
     required this.cardHover,
     required this.textPrimary,
     required this.textSecondary,
+    required this.textTertiary,
     required this.divider,
     required this.sidebarText,
     required this.settingsNav,
@@ -55,6 +56,7 @@ class LexinemaPalette {
   final Color cardHover;
   final Color textPrimary;
   final Color textSecondary;
+  final Color textTertiary;
   final Color divider;
   final Color sidebarText;
   final Color settingsNav;
@@ -68,57 +70,62 @@ class LexinemaPalette {
   final Color settingsNavText;
   final Color settingsNavSelectedText;
 
+  /// 统一 4 层冷中性暗色表面（L0 `#121215` / L1 `#1A1A1F` / L2 `#222228` / L3 `#2C2C33`）
+  /// 与 3 级白色文字透明度（92% / 60% / 38%）。
   static const LexinemaPalette dark = LexinemaPalette(
-    background: Color(0xFF1B1B1D),
-    sidebar: Color(0xFF2A2928),
-    selected: Color(0xFF494746),
-    selectedForeground: Color(0xFFF2F2F2),
-    tabSelected: Color(0xFF3A3A3E),
-    tabContainer: Color(0xFF252528),
-    tabUnselectedText: Color(0xFFBEBEBF),
-    card: Color(0xFF232226),
-    cardHover: Color(0xFF2C2B2F),
-    textPrimary: Color(0xFFF2F2F2),
-    textSecondary: Color(0xFF9A9A9E),
+    background: Color(0xFF121215),
+    sidebar: Color(0xFF1A1A1F),
+    selected: Color(0xFF2C2C33),
+    selectedForeground: Color(0xEBFFFFFF),
+    tabSelected: Color(0xFF2C2C33),
+    tabContainer: Color(0xFF1A1A1F),
+    tabUnselectedText: Color(0x99FFFFFF),
+    card: Color(0xFF222228),
+    cardHover: Color(0xFF2C2C33),
+    textPrimary: Color(0xEBFFFFFF),
+    textSecondary: Color(0x99FFFFFF),
+    textTertiary: Color(0x61FFFFFF),
     divider: Color(0x14FFFFFF),
-    sidebarText: Color(0xFF9A9A9E),
-    settingsNav: Color(0xFF1E1E20),
-    settingsSeparator: Color(0xFF373738),
-    settingsCard: Color(0xFF252528),
-    settingsRowTitle: Color(0xFFF5F5F7),
-    settingsRowHint: Color(0xFF858587),
-    settingsSegment: Color(0xFF2D2D2F),
+    sidebarText: Color(0x99FFFFFF),
+    settingsNav: Color(0xFF1A1A1F),
+    settingsSeparator: Color(0xFF2E2E36),
+    settingsCard: Color(0xFF222228),
+    settingsRowTitle: Color(0xEBFFFFFF),
+    settingsRowHint: Color(0x99FFFFFF),
+    settingsSegment: Color(0xFF2C2C33),
     settingsSegmentBorder: Color(0x00000000),
-    settingsBackground: Color(0xFF1B1B1D),
-    settingsNavText: Color(0xFF858587),
-    settingsNavSelectedText: Color(0xFFF5F5F7),
+    settingsBackground: Color(0xFF121215),
+    settingsNavText: Color(0x99FFFFFF),
+    settingsNavSelectedText: Color(0xEBFFFFFF),
   );
 
+  /// 协调 4 层亮色表面（L0 `#FFFFFF` / L1 `#F5F6F8` / L2 `#EEEFF2` / L3 `#E4E6EB`）
+  /// 与 3 级 `#1D1D1F` 文字透明度（92% / 60% / 38%）。
   static const LexinemaPalette light = LexinemaPalette(
     background: Color(0xFFFFFFFF),
-    sidebar: Color(0xFFF3F5F8),
+    sidebar: Color(0xFFF5F6F8),
     selected: Color(0xFFE2ECFC),
     selectedForeground: Color(0xFF1A5CD3),
-    tabSelected: Color(0xFFD8D8DC),
-    tabContainer: Color(0xFFF7F7F8),
-    tabUnselectedText: Color(0xFF636363),
-    card: Color(0xFFF2F2F7),
-    cardHover: Color(0xFFE9E9EF),
-    textPrimary: Color(0xFF1D1D1F),
-    textSecondary: Color(0xFF636366),
+    tabSelected: Color(0xFFE4E6EB),
+    tabContainer: Color(0xFFF5F6F8),
+    tabUnselectedText: Color(0x991D1D1F),
+    card: Color(0xFFEEEFF2),
+    cardHover: Color(0xFFE4E6EB),
+    textPrimary: Color(0xEB1D1D1F),
+    textSecondary: Color(0x991D1D1F),
+    textTertiary: Color(0x611D1D1F),
     divider: Color(0xFFE5E5E7),
     sidebarText: Color(0xFF465368),
-    settingsNav: Color(0xFFF2F2F4),
+    settingsNav: Color(0xFFF5F6F8),
     settingsSeparator: Color(0xFFE1E1E3),
     settingsCard: Color(0xFFFFFFFF),
-    settingsRowTitle: Color(0xFF1D1D1F),
-    settingsRowHint: Color(0xFF8A8A8E),
+    settingsRowTitle: Color(0xEB1D1D1F),
+    settingsRowHint: Color(0x991D1D1F),
     settingsSegment: Color(0xFFFFFFFF),
-    // 原版亮色分段控件有 1px 描边（截图 #D7D8DA），暗色容器本身就是填充块。
     settingsSegmentBorder: Color(0xFFD7D8DA),
-    settingsBackground: Color(0xFFF5F5F7),
-    settingsNavText: Color(0xFF1D1D1F),
-    settingsNavSelectedText: Color(0xFF1D1D1F),
+    settingsBackground: Color(0xFFF5F6F8),
+    settingsNavText: Color(0x991D1D1F),
+    settingsNavSelectedText: Color(0xEB1D1D1F),
   );
 
   static LexinemaPalette of(Brightness brightness) =>
@@ -195,18 +202,18 @@ class LexinemaColors {
   static Color get glassSurface {
     if (_interfaceStyle == InterfaceStyle.classic) {
       return isLight
-          ? const Color(0xF8F5F5F7)
-          : const Color(0xF5252528);
+          ? const Color(0xF8F5F6F8)
+          : const Color(0xF5222228);
     }
     if (_interfaceStyle == InterfaceStyle.frostedGlass) {
       return isLight
           ? Colors.white.withValues(alpha: 0.74)
-          : const Color(0xFF232327).withValues(alpha: 0.74);
+          : const Color(0xFF222228).withValues(alpha: 0.74);
     }
     // Liquid Glass：更通透的高折射玻璃底色
     return isLight
         ? Colors.white.withValues(alpha: 0.56)
-        : const Color(0xFF202026).withValues(alpha: 0.52);
+        : const Color(0xFF1A1A1F).withValues(alpha: 0.54);
   }
 
   /// 悬浮胶囊/按钮高光描边色（Retina 0.5pt 柔和发丝边，避免生硬亮白框）。
@@ -278,12 +285,12 @@ class LexinemaColors {
     if (isClassic) return sidebar;
     if (isFrostedGlass) {
       return isLight
-          ? const Color(0xFFF3F5F8).withValues(alpha: 0.86)
-          : const Color(0xFF252528).withValues(alpha: 0.84);
+          ? const Color(0xFFF5F6F8).withValues(alpha: 0.86)
+          : const Color(0xFF1A1A1F).withValues(alpha: 0.84);
     }
     return isLight
-        ? const Color(0xFFF4F6FA).withValues(alpha: 0.78)
-        : const Color(0xFF242429).withValues(alpha: 0.72);
+        ? const Color(0xFFF5F6F8).withValues(alpha: 0.78)
+        : const Color(0xFF1A1A1F).withValues(alpha: 0.72);
   }
 
   /// 侧边栏选中项底色。
@@ -305,11 +312,11 @@ class LexinemaColors {
     if (isFrostedGlass) {
       return isLight
           ? Colors.white.withValues(alpha: 0.78)
-          : const Color(0xFF27272C).withValues(alpha: 0.76);
+          : const Color(0xFF222228).withValues(alpha: 0.76);
     }
     return isLight
         ? Colors.white.withValues(alpha: 0.64)
-        : const Color(0xFF26262E).withValues(alpha: 0.54);
+        : const Color(0xFF222228).withValues(alpha: 0.56);
   }
 
   /// 设置分段控件外框底色。
@@ -327,9 +334,9 @@ class LexinemaColors {
 
   /// 播放器暗色浮层（底部栏 / 顶部工具胶囊 / HUD / 弹出面板）表面色。
   static Color get playerOverlaySurface {
-    if (isClassic) return const Color(0xF0222225);
-    if (isFrostedGlass) return const Color(0xBA1E1E22);
-    return const Color(0x881A1A20);
+    if (isClassic) return const Color(0xF01A1A1F);
+    if (isFrostedGlass) return const Color(0xBA1A1A1F);
+    return const Color(0x94121215);
   }
 
   /// 播放器暗色浮层描边色。
@@ -376,6 +383,7 @@ class LexinemaColors {
   static Color get cardHover => _palette.cardHover;
   static Color get textPrimary => _palette.textPrimary;
   static Color get textSecondary => _palette.textSecondary;
+  static Color get textTertiary => _palette.textTertiary;
   static Color get divider => _palette.divider;
   static Color get accent => _accent;
   static Color get sidebarText => _palette.sidebarText;
@@ -390,24 +398,49 @@ class LexinemaColors {
   static Color get settingsNavText => _palette.settingsNavText;
   static Color get settingsNavSelectedText => _palette.settingsNavSelectedText;
 
-  // ══════════════════════ 播放器浮层（固定暗色） ══════════════════════
-  // 原版亮色主题下播放器仍是暗色渐变 + 白控件（2026-10-18 真机取证）。
-  static const Color overlayCard = Color(0xFF232226);
-  static const Color overlaySidebar = Color(0xFF2A2928);
-  static const Color overlaySelected = Color(0xFF494746);
-  static const Color overlayTextPrimary = Color(0xFFF2F2F2);
-  static const Color overlayTextSecondary = Color(0xFF9A9A9E);
-  static const Color overlayDivider = Color(0x14FFFFFF);
-  static const Color overlayTrackOff = Color(0xFF3F3F42);
-  static const Color overlayThumbOff = Color(0xFF929294);
+  // ══════════════════════ 语义与学习专用色 ══════════════════════
+  static const Color success = Color(0xFF30D158);
+  static const Color warning = Color(0xFFFF9F0A);
+  static const Color danger = Color(0xFFFF453A);
 
-  /// 播放器浮层里的强调色（进度条 / 滑块 / 选中图标）。
-  ///
-  /// 2026-10-25 原版 1.1.1 真机截图逐像素采样：齿轮面板里音量滑块的滑块与
-  /// 选中模式方块都是 `#1184FF`（＝系统蓝 `#0A84FF` 经截图色管偏移后的值，
-  /// 与设置页开关同源）；播放器浮层不跟 `settings.accentColor`。
+  /// 学习荧光笔黄：生词下划线、书签激活态与例句关键词高亮。
+  static const Color marker = Color(0xFFFFD60A);
+
+  // ══════════════════════ 媒体卡片悬停（无抖动发丝边 + 柔和阴影） ══════════════════════
+  static double get cardBorderWidth => isClassic ? 1.0 : 0.5;
+
+  static Color cardBorderColor({required bool hovered}) {
+    if (!hovered) return isClassic ? divider : glassBorder;
+    return isLight
+        ? const Color(0xFF0F172A).withValues(alpha: 0.16)
+        : Colors.white.withValues(alpha: 0.20);
+  }
+
+  static List<BoxShadow> cardHoverShadows({required bool hovered}) {
+    if (!hovered || isClassic) return const [];
+    return [
+      BoxShadow(
+        color: Colors.black.withValues(alpha: isLight ? 0.12 : 0.35),
+        blurRadius: isLight ? 20 : 24,
+        offset: Offset(0, isLight ? 8 : 12),
+      ),
+    ];
+  }
+
+  // ══════════════════════ 播放器浮层（固定暗色） ══════════════════════
+  static const Color overlayCard = Color(0xFF222228);
+  static const Color overlaySidebar = Color(0xFF1A1A1F);
+  static const Color overlaySelected = Color(0xFF2C2C33);
+  static const Color overlayTextPrimary = Color(0xEBFFFFFF);
+  static const Color overlayTextSecondary = Color(0x99FFFFFF);
+  static const Color overlayTextTertiary = Color(0x61FFFFFF);
+  static const Color overlayDivider = Color(0x14FFFFFF);
+  static const Color overlayTrackOff = Color(0xFF3A3A44);
+  static const Color overlayThumbOff = Color(0xFF9494A0);
+
+  /// 播放器浮层强调色（进度条 / 滑块 / 选中图标）。
   static const Color overlayAccent = Color(0xFF0A84FF);
 
-  /// 选中块底色（齿轮面板里高亮的播放模式方块，采样 `#3E4040`）。
-  static const Color overlayChip = Color(0xFF3E4040);
+  /// 选中块底色（齿轮面板里高亮的播放模式方块）。
+  static const Color overlayChip = Color(0xFF32323B);
 }

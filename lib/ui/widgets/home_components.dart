@@ -6,6 +6,7 @@ import '../../learning/vocab_store.dart';
 import '../../models/home_layout_config.dart';
 import '../../sources/media_source.dart';
 import '../../theme/lexinema_colors.dart';
+import '../../theme/tokens.dart';
 import '../home_aggregator.dart';
 import '../vocab_screen.dart';
 import 'cached_remote_image.dart';
@@ -790,41 +791,30 @@ class _HomeLibraryCoverCardState extends State<_HomeLibraryCoverCard> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
+          duration: LexMotion.fast,
+          curve: LexMotion.enter,
           width: 224,
           decoration: BoxDecoration(
             color: LexinemaColors.card,
             borderRadius: BorderRadius.circular(LexinemaColors.cardRadius),
             border: Border.all(
-              color: _hovered
-                  ? LexinemaColors.accent.withValues(alpha: 0.6)
-                  : LexinemaColors.divider,
-              width: _hovered ? 1.5 : 1,
+              color: LexinemaColors.cardBorderColor(hovered: _hovered),
+              width: LexinemaColors.cardBorderWidth,
             ),
-            boxShadow: _hovered && !LexinemaColors.isClassic
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(
-                        alpha: LexinemaColors.isLight ? 0.14 : 0.4,
-                      ),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
-                    ),
-                  ]
-                : const [],
+            boxShadow: LexinemaColors.cardHoverShadows(hovered: _hovered),
           ),
           child: ClipRRect(
-            borderRadius:
-                BorderRadius.circular(LexinemaColors.cardRadius - 1),
+            borderRadius: BorderRadius.circular(
+              LexinemaColors.cardRadius - LexinemaColors.cardBorderWidth,
+            ),
             child: Stack(
               fit: StackFit.expand,
               children: [
                 if (entry.posterUrl != null)
                   AnimatedScale(
                     scale: _hovered ? 1.04 : 1.0,
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeOutCubic,
+                    duration: LexMotion.fast,
+                    curve: LexMotion.enter,
                     child: CachedRemoteImage(
                       url: entry.posterUrl!,
                       fit: BoxFit.cover,
@@ -883,9 +873,7 @@ class _HomeLibraryCoverCardState extends State<_HomeLibraryCoverCard> {
                             view.name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
+                            style: LexType.headline.copyWith(
                               color: Colors.white,
                             ),
                           ),
@@ -893,10 +881,10 @@ class _HomeLibraryCoverCardState extends State<_HomeLibraryCoverCard> {
                         if (view.childCount != null && view.childCount! > 0)
                           Text(
                             '${view.childCount}',
-                            style: const TextStyle(
-                              fontSize: 11.5,
+                            style: LexType.footnote.copyWith(
                               fontWeight: FontWeight.w600,
-                              color: Colors.white70,
+                              color: LexinemaColors.overlayTextSecondary,
+                              fontFeatures: LexType.tabular,
                             ),
                           ),
                       ],

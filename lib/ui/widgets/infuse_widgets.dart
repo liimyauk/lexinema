@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../l10n/app_strings.dart';
 import '../../theme/lexinema_colors.dart';
+import '../../theme/tokens.dart';
 import 'cached_remote_image.dart';
 
 /// Infuse / Vidzer 1.3 风格顶部 Hero 轮播单页数据。
@@ -1033,41 +1034,30 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
               AspectRatio(
                 aspectRatio: 16 / 9,
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
+                  duration: LexMotion.fast,
+                  curve: LexMotion.enter,
                   decoration: BoxDecoration(
                     borderRadius:
                         BorderRadius.circular(LexinemaColors.cardRadius),
                     border: Border.all(
-                      color: _hovered
-                          ? LexinemaColors.accent.withValues(alpha: 0.6)
-                          : (LexinemaColors.isLiquidGlass
-                              ? LexinemaColors.glassBorder
-                              : LexinemaColors.divider),
-                      width: _hovered ? 1.5 : 1,
+                      color: LexinemaColors.cardBorderColor(hovered: _hovered),
+                      width: LexinemaColors.cardBorderWidth,
                     ),
-                    boxShadow: _hovered && !LexinemaColors.isClassic
-                        ? [
-                            BoxShadow(
-                              color: Colors.black.withValues(
-                                alpha: LexinemaColors.isLight ? 0.16 : 0.44,
-                              ),
-                              blurRadius: 16,
-                              offset: const Offset(0, 6),
-                            ),
-                          ]
-                        : const [],
+                    boxShadow:
+                        LexinemaColors.cardHoverShadows(hovered: _hovered),
                   ),
                   child: ClipRRect(
-                    borderRadius:
-                        BorderRadius.circular(LexinemaColors.cardRadius - 1),
+                    borderRadius: BorderRadius.circular(
+                      LexinemaColors.cardRadius -
+                          LexinemaColors.cardBorderWidth,
+                    ),
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
                         AnimatedScale(
-                          scale: _hovered ? 1.03 : 1.0,
-                          duration: const Duration(milliseconds: 200),
-                          curve: Curves.easeOutCubic,
+                          scale: _hovered ? 1.04 : 1.0,
+                          duration: LexMotion.fast,
+                          curve: LexMotion.enter,
                           child: Container(
                             color: LexinemaColors.card,
                             child: widget.imageUrl != null

@@ -9,6 +9,7 @@ import '../sources/jellyfin/jellyfin_emby_source.dart';
 import '../sources/media_source.dart';
 import '../state/app_state.dart';
 import '../theme/lexinema_colors.dart';
+import '../theme/tokens.dart';
 import 'person_detail_screen.dart';
 import 'player_screen.dart';
 import 'widgets/cached_remote_image.dart';
@@ -1527,36 +1528,27 @@ class _InfuseSimilarCardState extends State<_InfuseSimilarCard> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                curve: Curves.easeOutCubic,
+                duration: LexMotion.fast,
+                curve: LexMotion.enter,
                 width: 114,
                 height: 164,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius:
+                      BorderRadius.circular(LexinemaColors.cardRadius),
                   border: Border.all(
-                    color: _hovered
-                        ? LexinemaColors.accent.withValues(alpha: 0.65)
-                        : LexinemaColors.divider,
-                    width: _hovered ? 1.5 : 1,
+                    color: LexinemaColors.cardBorderColor(hovered: _hovered),
+                    width: LexinemaColors.cardBorderWidth,
                   ),
-                  boxShadow: _hovered
-                      ? [
-                          BoxShadow(
-                            color: Colors.black.withValues(
-                              alpha: LexinemaColors.isLight ? 0.16 : 0.44,
-                            ),
-                            blurRadius: 14,
-                            offset: const Offset(0, 6),
-                          ),
-                        ]
-                      : const [],
+                  boxShadow: LexinemaColors.cardHoverShadows(hovered: _hovered),
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BorderRadius.circular(
+                    LexinemaColors.cardRadius - LexinemaColors.cardBorderWidth,
+                  ),
                   child: AnimatedScale(
                     scale: _hovered ? 1.04 : 1.0,
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeOutCubic,
+                    duration: LexMotion.fast,
+                    curve: LexMotion.enter,
                     child: item.posterUrl == null
                         ? ColoredBox(
                             color: LexinemaColors.card,
