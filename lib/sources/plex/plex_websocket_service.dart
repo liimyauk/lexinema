@@ -34,25 +34,35 @@ class PlexWebSocketService {
   StreamSubscription<dynamic>? _sub;
   bool _closed = false;
 
-  final _notifications = StreamController<PlexNotification>.broadcast();
+  StreamController<PlexNotification> _notifications =
+      StreamController<PlexNotification>.broadcast();
 
   Stream<PlexNotification> get notifications => _notifications.stream;
 
   bool get isConnected => _transport != null;
 
-  /// `/:/websockets/notifications?X-Plex-Token=…`（http→ws / https→wss）。
+  /// `{server}/:/websockets/notifications?X-Plex-Token=…`（http→ws / https→wss，保留反代子路径）。
   Uri get socketUrl {
     final base = Uri.parse(serverBase);
     final scheme = base.scheme == 'https' ? 'wss' : 'ws';
+    final prefix = base.path.endsWith('/')
+        ? base.path.substring(0, base.path.length - 1)
+        : base.path;
     return base.replace(
       scheme: scheme,
-      path: '/:/websockets/notifications',
-      query: 'X-Plex-Token=$token&X-Plex-Client-Identifier=$clientIdentifier',
+      path: '$prefix/:/websockets/notifications',
+      queryParameters: {
+        'X-Plex-Token': token,
+        'X-Plex-Client-Identifier': clientIdentifier,
+      },
     );
   }
 
   Future<void> start() async {
     if (_transport != null) return;
+    if (_notifications.isClosed) {
+      _notifications = StreamController<PlexNotification>.broadcast();
+    }
     _closed = false;
     final transport = await _connect(socketUrl);
     await transport.ready;
@@ -66,7 +76,7 @@ class PlexWebSocketService {
       _onMessage,
       onError: (Object e) =>
           _log?.warn(subsystem, 'source=$sourceId WebSocket error: $e'),
-      onDone: _onDone,
+      onDone: () => _onDone(expected: transport),
       cancelOnError: false,
     );
   }
@@ -78,20 +88,32 @@ class PlexWebSocketService {
     final transport = _transport;
     _transport = null;
     await transport?.close();
-    await _notifications.close();
+    if (!_notifications.isClosed) await _notifications.close();
   }
 
   void _onMessage(dynamic raw) {
     if (raw is! String) return;
-    final decoded = jsonDecode(raw);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      _log?.warn(subsystem, 'source=$sourceId WebSocket invalid JSON frame');
+      return;
+    }
     if (decoded is! Map) return;
     final data = decoded.cast<String, dynamic>();
     final type = (data['type'] ?? '').toString();
-    _notifications.add(PlexNotification(type, data));
+    if (!_notifications.isClosed) {
+      _notifications.add(PlexNotification(type, data));
+    }
   }
 
-  void _onDone() {
+  void _onDone({WebSocketTransport? expected}) {
+    if (expected != null && _transport != null && !identical(_transport, expected)) {
+      return;
+    }
     _transport = null;
+    _sub = null;
     if (!_closed) {
       _log?.warn(subsystem, 'source=$sourceId WebSocket closed');
     }

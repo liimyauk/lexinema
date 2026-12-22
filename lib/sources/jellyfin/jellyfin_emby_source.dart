@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
@@ -579,6 +580,7 @@ class JellyfinEmbySource extends MediaSource implements MediaServerAuth {
     await ensureLogin();
     final existing = _socket;
     if (existing != null && existing.isConnected) return existing;
+    if (existing != null) unawaited(existing.stop());
     final socket = JellyfinWebSocketService(
       sourceId: config.id,
       baseUrl: gateway.base,

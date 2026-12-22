@@ -58,29 +58,36 @@ class FileBridgeServer {
       '$baseUrl${bridge.register(reader, name: name, contentType: contentType)}';
 
   Future<void> _handle(HttpRequest request) async {
-    final path = request.uri.path;
-    if (!path.startsWith(routePrefix)) {
-      await _writeText(request, HttpStatus.notFound, unavailableMessage);
-      return;
+    try {
+      final path = request.uri.path;
+      if (!path.startsWith(routePrefix)) {
+        await _writeText(request, HttpStatus.notFound, unavailableMessage);
+        return;
+      }
+      final token = path.substring(routePrefix.length);
+      final response = await bridge.handle(
+        token,
+        method: request.method,
+        rangeHeader: request.headers.value(HttpHeaders.rangeHeader),
+      );
+      if (response.unavailable) {
+        log?.warn(subsystem, '$unavailableMessage (token=$token)');
+        await _writeText(request, HttpStatus.notFound, unavailableMessage);
+        return;
+      }
+      request.response.statusCode = response.statusCode;
+      response.headers.forEach(request.response.headers.set);
+      final body = response.body;
+      if (body != null) {
+        await request.response.addStream(body);
+      }
+      await request.response.close();
+    } catch (_) {
+      try {
+        request.response.statusCode = HttpStatus.internalServerError;
+        await request.response.close();
+      } catch (_) {}
     }
-    final token = path.substring(routePrefix.length);
-    final response = await bridge.handle(
-      token,
-      method: request.method,
-      rangeHeader: request.headers.value(HttpHeaders.rangeHeader),
-    );
-    if (response.unavailable) {
-      log?.warn(subsystem, '$unavailableMessage (token=$token)');
-      await _writeText(request, HttpStatus.notFound, unavailableMessage);
-      return;
-    }
-    request.response.statusCode = response.statusCode;
-    response.headers.forEach(request.response.headers.set);
-    final body = response.body;
-    if (body != null) {
-      await request.response.addStream(body);
-    }
-    await request.response.close();
   }
 
   static Future<void> _writeText(

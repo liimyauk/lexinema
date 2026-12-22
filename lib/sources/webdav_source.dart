@@ -53,12 +53,25 @@ class WebDavSource extends MediaSource {
 
   @override
   Future<StreamTarget> openEntry(RemoteEntry entry) async {
-    final base = _normalizeBase(config.address);
-    final rel = entry.path.startsWith('/') ? entry.path : '/${entry.path}';
-    final auth = base64Encode(utf8.encode('${config.username}:${config.password}'));
+    final baseUri = Uri.parse(_normalizeBase(config.address));
+    final baseSegs = baseUri.pathSegments.where((s) => s.isNotEmpty).toList();
+    final entrySegs = entry.path.split('/').where((s) => s.isNotEmpty).toList();
+    final startsWithBase = baseSegs.isNotEmpty &&
+        entrySegs.length >= baseSegs.length &&
+        List<bool>.generate(
+          baseSegs.length,
+          (i) => entrySegs[i] == baseSegs[i],
+        ).every((m) => m);
+    final mergedSegs = startsWithBase ? entrySegs : [...baseSegs, ...entrySegs];
+    final hasAuth = config.username.isNotEmpty || config.password.isNotEmpty;
     return StreamTarget(
-      url: Uri.parse(base).resolve(rel).toString(),
-      headers: {'Authorization': 'Basic $auth'},
+      url: baseUri.replace(pathSegments: mergedSegs).toString(),
+      headers: hasAuth
+          ? {
+              'Authorization':
+                  'Basic ${base64Encode(utf8.encode('${config.username}:${config.password}'))}',
+            }
+          : const {},
     );
   }
 }

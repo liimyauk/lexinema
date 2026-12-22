@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'remote_file_reader.dart';
@@ -18,7 +19,7 @@ class FileBridge {
   static const String unavailableMessage = 'The file bridge is unavailable';
 
   final Map<String, _BridgeEntry> _entries = {};
-  int _counter = 0;
+  final Random _random = Random.secure();
 
   int get entryCount => _entries.length;
 
@@ -28,8 +29,8 @@ class FileBridge {
     String? name,
     String? contentType,
   }) {
-    final token = '${(_counter++).toRadixString(36)}'
-        '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+    final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
+    final token = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
     _entries[token] = _BridgeEntry(
       reader: reader,
       name: name,
@@ -73,6 +74,18 @@ class FileBridge {
     }
 
     final total = await entry.reader.length();
+    final parsed = _parseRange(rangeHeader, total);
+    if (parsed.unsatisfiable) {
+      return FileBridgeResponse(
+        statusCode: 416,
+        headers: {
+          'Accept-Ranges': 'bytes',
+          'Content-Range': 'bytes */${total < 0 ? 0 : total}',
+          'Content-Length': '0',
+        },
+        body: const Stream<List<int>>.empty(),
+      );
+    }
     if (total <= 0) {
       return FileBridgeResponse(
         statusCode: 200,
@@ -85,7 +98,7 @@ class FileBridge {
       );
     }
 
-    final range = _parseRange(rangeHeader, total);
+    final range = parsed.range;
     final start = range?.start ?? 0;
     final end = range?.end ?? total - 1;
     final length = end - start + 1;
@@ -133,27 +146,38 @@ class FileBridge {
     }
   }
 
-  /// 解析 `bytes=start-end`（end 可省）。非法时返回 null（视作整段）。
-  static _ByteRange? _parseRange(String? header, int total) {
-    if (header == null) return null;
-    final match = RegExp(r'bytes=(\d*)-(\d*)').firstMatch(header);
-    if (match == null) return null;
+  /// 解析 `bytes=start-end`（end 可省）。
+  /// 语法非法时忽略 Range（回 200 整段）；语法合法但越界时标记 unsatisfiable（回 416）。
+  static ({_ByteRange? range, bool unsatisfiable}) _parseRange(
+      String? header, int total) {
+    if (header == null) return (range: null, unsatisfiable: false);
+    final match = RegExp(r'^\s*bytes=(\d*)-(\d*)\s*$').firstMatch(header);
+    if (match == null) return (range: null, unsatisfiable: false);
     final startText = match.group(1)!;
     final endText = match.group(2)!;
+    if (startText.isEmpty && endText.isEmpty) {
+      return (range: null, unsatisfiable: false);
+    }
     // 后缀写法 `bytes=-N`：最后 N 字节。
     if (startText.isEmpty && endText.isNotEmpty) {
       final suffix = int.tryParse(endText);
-      if (suffix == null || suffix <= 0) return null;
+      if (suffix == null) return (range: null, unsatisfiable: false);
+      if (suffix <= 0 || total <= 0) {
+        return (range: null, unsatisfiable: true);
+      }
       final start = suffix >= total ? 0 : total - suffix;
-      return _ByteRange(start, total - 1);
+      return (range: _ByteRange(start, total - 1), unsatisfiable: false);
     }
-    if (startText.isEmpty) return null;
     final start = int.tryParse(startText);
-    if (start == null || start >= total) return null;
+    if (start == null) return (range: null, unsatisfiable: false);
+    if (total <= 0 || start >= total) {
+      return (range: null, unsatisfiable: true);
+    }
     var end = endText.isEmpty ? total - 1 : int.tryParse(endText);
-    if (end == null || end >= total) end = total - 1;
-    if (end < start) return null;
-    return _ByteRange(start, end);
+    if (end == null) return (range: null, unsatisfiable: false);
+    if (end >= total) end = total - 1;
+    if (end < start) return (range: null, unsatisfiable: true);
+    return (range: _ByteRange(start, end), unsatisfiable: false);
   }
 
   /// 文件名只保留安全字符（防响应头注入）。

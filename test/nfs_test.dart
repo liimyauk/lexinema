@@ -369,6 +369,10 @@ void main() {
         expect(p, NfsClient.procReaddirplus);
         args.opaque(); // dir handle
         expect(args.u64(), 0, reason: 'cookie 从 0 开始');
+        expect(args.fixedOpaque(8), List<int>.filled(8, 0),
+            reason: 'RFC 1813 cookieverf3 固定 8 字节');
+        expect(args.u32(), 8192, reason: 'dircount');
+        expect(args.u32(), 32768, reason: 'maxcount');
         final out = XdrWriter()
           ..u32(0) // status
           ..boolean(true);

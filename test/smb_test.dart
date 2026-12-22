@@ -605,18 +605,77 @@ void main() {
 
       bool signed(List<int>? packet) =>
           packet != null && packet.sublist(48, 64).any((b) => b != 0);
-      // NEGOTIATE / SESSION_SETUP 时还没有会话密钥；TREE_CONNECT 起带签名。
+      // NEGOTIATE / SESSION_SETUP 时还没有会话密钥；TREE_CONNECT 起带签名且置位 SIGNED 标志。
       expect(signed(packets[Smb2Command.negotiate]), isFalse);
       expect(signed(packets[Smb2Command.sessionSetup]), isFalse);
       expect(signed(packets[Smb2Command.treeConnect]), isTrue);
+      expect(
+        Smb2Header.parse(packets[Smb2Command.treeConnect]!).flags &
+            Smb2Header.flagSigned,
+        Smb2Header.flagSigned,
+      );
 
       // 后续请求同样签名，且签名随报文内容变化。
       await client.open('movie.mkv');
       expect(signed(packets[Smb2Command.create]), isTrue);
       expect(
+        Smb2Header.parse(packets[Smb2Command.create]!).flags &
+            Smb2Header.flagSigned,
+        Smb2Header.flagSigned,
+      );
+      expect(
         packets[Smb2Command.treeConnect]!.sublist(48, 64).toString(),
         isNot(packets[Smb2Command.create]!.sublist(48, 64).toString()),
       );
+    });
+
+    test('RFC 4493 AES-128-CMAC 测试向量与 Ntlm.type3WithKey', () {
+      final key = Uint8List.fromList(unhex('2b7e151628aed2a6abf7158809cf4f3c'));
+      expect(
+        hex(SmbClient.aes128Cmac(key, Uint8List(0))),
+        'bb1d6929e95937287fa37d129b756746',
+      );
+      expect(
+        hex(SmbClient.aes128Cmac(
+          key,
+          Uint8List.fromList(unhex('6bc1bee22e409f96e93d7e117393172a')),
+        )),
+        '070a16b46b4d4144f79bdd9dd04a287c',
+      );
+      expect(
+        hex(SmbClient.aes128Cmac(
+          key,
+          Uint8List.fromList(unhex(
+            '6bc1bee22e409f96e93d7e117393172a'
+            'ae2d8a571e03ac9c9eb76fac45af8e51'
+            '30c81c46a35ce411',
+          )),
+        )),
+        'dfa66747de9ae63030ca32611497c827',
+      );
+
+      final challenge = NtlmChallenge(
+        targetName: 'DOM',
+        flags: Ntlm.flagUnicode,
+        serverChallenge: Uint8List.fromList(unhex('0102030405060708')),
+        targetInfo: const [],
+      );
+      final auth = Ntlm.type3WithKey(
+        challenge: challenge,
+        user: 'user',
+        domain: 'DOM',
+        password: 'pw',
+        clientChallenge: unhex('1122334455667788'),
+        timestamp: 132000000000000000,
+      );
+      expect(auth.sessionBaseKey, hasLength(16));
+      final v2Hash = Ntlm.ntlmV2Hash('user', 'DOM', Ntlm.ntHash('pw'));
+      final view = ByteData.sublistView(auth.message);
+      final ntOffset = view.getUint32(24, Endian.little);
+      final proof = Uint8List.fromList(
+        auth.message.sublist(ntOffset, ntOffset + 16),
+      );
+      expect(hex(auth.sessionBaseKey), hex(Ntlm.sessionBaseKey(v2Hash, proof)));
     });
 
     test('会话建立失败：STATUS_LOGON_FAILURE → 契约文案', () async {

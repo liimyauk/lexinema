@@ -59,27 +59,37 @@ class JellyfinWebSocketService {
   Timer? _keepAliveTimer;
   bool _closed = false;
 
-  final _messages = StreamController<JellyfinSocketMessage>.broadcast();
+  StreamController<JellyfinSocketMessage> _messages =
+      StreamController<JellyfinSocketMessage>.broadcast();
 
   /// 已解析的会话消息流。
   Stream<JellyfinSocketMessage> get messages => _messages.stream;
 
   bool get isConnected => _transport != null;
 
-  /// `/socket?api_key=…&deviceId=…`（http→ws / https→wss）。
+  /// `{base}/socket?api_key=…&deviceId=…`（http→ws / https→wss，保留反代子路径）。
   Uri get socketUrl {
     final base = Uri.parse(baseUrl);
     final scheme = base.scheme == 'https' ? 'wss' : 'ws';
+    final prefix = base.path.endsWith('/')
+        ? base.path.substring(0, base.path.length - 1)
+        : base.path;
     return base.replace(
       scheme: scheme,
-      path: '/socket',
-      query: 'api_key=$accessToken&deviceId=$deviceId',
+      path: '$prefix/socket',
+      queryParameters: {
+        'api_key': accessToken,
+        'deviceId': deviceId,
+      },
     );
   }
 
   /// 建连并记 `source=<id> WebSocket connected`。
   Future<void> start() async {
     if (_transport != null) return;
+    if (_messages.isClosed) {
+      _messages = StreamController<JellyfinSocketMessage>.broadcast();
+    }
     _closed = false;
     final transport = await _connect(socketUrl);
     await transport.ready;
@@ -93,7 +103,7 @@ class JellyfinWebSocketService {
     _sub = transport.stream.listen(
       _onMessage,
       onError: _onError,
-      onDone: () => _onDone(),
+      onDone: () => _onDone(expected: transport),
       cancelOnError: false,
     );
   }
@@ -107,12 +117,18 @@ class JellyfinWebSocketService {
     final transport = _transport;
     _transport = null;
     await transport?.close();
-    await _messages.close();
+    if (!_messages.isClosed) await _messages.close();
   }
 
   void _onMessage(dynamic raw) {
     if (raw is! String) return;
-    final decoded = jsonDecode(raw);
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      _log?.warn(subsystem, 'source=$sourceId WebSocket invalid JSON frame');
+      return;
+    }
     if (decoded is! Map) return;
     final data = decoded.cast<String, dynamic>();
     final type = (data['MessageType'] ?? '').toString();
@@ -121,15 +137,22 @@ class JellyfinWebSocketService {
       _send({'MessageType': 'KeepAlive'});
       _armKeepAliveWatchdog();
     }
-    _messages.add(JellyfinSocketMessage(type, data));
+    if (!_messages.isClosed) {
+      _messages.add(JellyfinSocketMessage(type, data));
+    }
   }
 
   void _armKeepAliveWatchdog() {
     _keepAliveTimer?.cancel();
     _keepAliveTimer = Timer(keepAliveTimeout, () {
-      // 超时未见下一拍：视为半开连接，主动断开等上层重连。
+      // 超时未见下一拍：视为半开连接，先主动关闭旧连接再触发清理。
       _onError(TimeoutException('keep-alive timeout', keepAliveTimeout));
-      _onDone();
+      final stale = _transport;
+      final staleSub = _sub;
+      _sub = null;
+      if (staleSub != null) unawaited(staleSub.cancel());
+      if (stale != null) unawaited(stale.close().catchError((_) {}));
+      _onDone(expected: stale);
     });
   }
 
@@ -139,10 +162,14 @@ class JellyfinWebSocketService {
     _log?.warn(subsystem, 'source=$sourceId WebSocket error: $error');
   }
 
-  void _onDone() {
+  void _onDone({WebSocketTransport? expected}) {
+    if (expected != null && _transport != null && !identical(_transport, expected)) {
+      return;
+    }
     _keepAliveTimer?.cancel();
     _keepAliveTimer = null;
     _transport = null;
+    _sub = null;
     if (!_closed) {
       _log?.warn(subsystem, 'source=$sourceId WebSocket closed');
     }

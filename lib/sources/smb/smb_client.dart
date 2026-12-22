@@ -14,6 +14,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -90,6 +91,8 @@ abstract final class Ntlm {
     );
   }
 
+  static const int _filetimeEpochOffset = 116444736000000000;
+
   /// NTLMv2 响应 = NTProofStr + blob。
   static Uint8List v2Response({
     required String user,
@@ -103,7 +106,9 @@ abstract final class Ntlm {
     final hash = ntlmV2Hash(user, domain, ntHash(password));
     final blob = v2Blob(
       targetInfo: targetInfo,
-      timestamp: timestamp ?? DateTime.now().toUtc().millisecondsSinceEpoch * 10000,
+      timestamp: timestamp ??
+          (DateTime.now().toUtc().millisecondsSinceEpoch * 10000 +
+              _filetimeEpochOffset),
       clientChallenge: clientChallenge,
     );
     final proof = ntProofStr(hash, serverChallenge, blob);
@@ -179,8 +184,8 @@ abstract final class Ntlm {
     );
   }
 
-  /// 构造 NTLMSSP type 3（Authenticate）。
-  static Uint8List type3({
+  /// 构造 NTLMSSP type 3（Authenticate），同时返回 `sessionBaseKey`。
+  static ({Uint8List message, Uint8List sessionBaseKey}) type3WithKey({
     required NtlmChallenge challenge,
     required String user,
     required String domain,
@@ -247,8 +252,26 @@ abstract final class Ntlm {
       ..add(userBytes)
       ..add(workstationBytes)
       ..add(sessionKey);
-    return out.takeBytes();
+    return (message: out.takeBytes(), sessionBaseKey: key);
   }
+
+  /// 构造 NTLMSSP type 3（Authenticate）。
+  static Uint8List type3({
+    required NtlmChallenge challenge,
+    required String user,
+    required String domain,
+    required String password,
+    required List<int> clientChallenge,
+    int? timestamp,
+  }) =>
+      type3WithKey(
+        challenge: challenge,
+        user: user,
+        domain: domain,
+        password: password,
+        clientChallenge: clientChallenge,
+        timestamp: timestamp,
+      ).message;
 
   // ---- 内部小工具 ----
 
@@ -491,6 +514,7 @@ class Smb2Header {
   Uint8List? signature;
 
   static const int flagServerToRedir = 0x00000001;
+  static const int flagSigned = 0x00000008;
 
   bool get isResponse => (flags & flagServerToRedir) != 0;
 
@@ -1049,6 +1073,7 @@ class TcpSmbTransport implements SmbTransport {
   Completer<void>? _waiter;
   Object? _error;
   bool _done = false;
+  Future<void> _exchangeLock = Future<void>.value();
 
   void _onData(Uint8List chunk) {
     _buffer.add(chunk);
@@ -1080,14 +1105,24 @@ class TcpSmbTransport implements SmbTransport {
   }
 
   @override
-  Future<List<int>> exchange(List<int> request) async {
-    final header = ByteData(4)..setUint32(0, request.length, Endian.big);
-    _socket.add(header.buffer.asUint8List());
-    _socket.add(request);
-    await _socket.flush();
-    final lengthBytes = await _readExact(4);
-    final length = ByteData.sublistView(lengthBytes).getUint32(0, Endian.big);
-    return _readExact(length);
+  Future<List<int>> exchange(List<int> request) {
+    final prev = _exchangeLock;
+    final done = Completer<void>();
+    _exchangeLock = done.future;
+    return prev.catchError((_) {}).then((_) async {
+      try {
+        final header = ByteData(4)..setUint32(0, request.length, Endian.big);
+        _socket.add(header.buffer.asUint8List());
+        _socket.add(request);
+        await _socket.flush();
+        final lengthBytes = await _readExact(4);
+        final length =
+            ByteData.sublistView(lengthBytes).getUint32(0, Endian.big);
+        return await _readExact(length);
+      } finally {
+        done.complete();
+      }
+    });
   }
 
   @override
@@ -1142,17 +1177,30 @@ class SmbClient {
   int _treeId = 0;
   Smb2NegotiateResult? _negotiate;
   Uint8List? _signingKey;
+  Uint8List _preauthHash = Uint8List(64);
 
   Smb2NegotiateResult? get negotiate => _negotiate;
   int get sessionId => _sessionId;
   int get treeId => _treeId;
   bool get isSigned => _signingKey != null;
 
+  void _updatePreauthHash(List<int> packet) {
+    final buf = BytesBuilder(copy: false)
+      ..add(_preauthHash)
+      ..add(packet);
+    _preauthHash = Uint8List.fromList(crypto.sha512.convert(buf.takeBytes()).bytes);
+  }
+
   /// 走完 NEGOTIATE → SESSION_SETUP → TREE_CONNECT。
   Future<void> connect() async {
-    final negBody = await _send(Smb2Command.negotiate,
-        Smb2Messages.negotiateRequest());
-    _negotiate = Smb2Messages.parseNegotiate(negBody);
+    _preauthHash = Uint8List(64);
+    final neg = await _sendWithHeader(
+      Smb2Command.negotiate,
+      Smb2Messages.negotiateRequest(),
+    );
+    _updatePreauthHash(neg.rawRequest);
+    _updatePreauthHash(neg.rawResponse);
+    _negotiate = Smb2Messages.parseNegotiate(neg.body);
     if (!SmbDialect.supported.contains(_negotiate!.dialect)) {
       throw SmbException('Unknown dialect 0x${_negotiate!.dialect.toRadixString(16)}');
     }
@@ -1160,12 +1208,16 @@ class SmbClient {
     // NTLMSSP type2 可能在 NEGOTIATE 的 securityBlob，也可能在 SESSION_SETUP 回复里。
     var type2 = _extractNtlmssp(_negotiate!.securityBlob);
     if (type2 == null) {
-      final setupBody = await _send(
+      final setup1 = await _sendWithHeader(
         Smb2Command.sessionSetup,
-        Smb2Messages.sessionSetupRequest(Ntlm.type1(domain: domain, workstation: host)),
+        Smb2Messages.sessionSetupRequest(
+          Ntlm.type1(domain: domain, workstation: host),
+        ),
       );
-      _sessionId = _lastHeader!.sessionId;
-      final setup = Smb2Messages.parseSessionSetup(setupBody);
+      _updatePreauthHash(setup1.rawRequest);
+      _updatePreauthHash(setup1.rawResponse);
+      _sessionId = setup1.header.sessionId;
+      final setup = Smb2Messages.parseSessionSetup(setup1.body);
       type2 = _extractNtlmssp(setup.token);
     }
     if (type2 == null) {
@@ -1173,34 +1225,49 @@ class SmbClient {
     }
     final challenge = Ntlm.parseType2(type2);
     final clientChallenge = _randomBytes(8);
-    final authenticate = Ntlm.type3(
+    final effectiveDomain = domain.isEmpty ? challenge.targetName : domain;
+    final auth = Ntlm.type3WithKey(
       challenge: challenge,
       user: username,
-      domain: domain.isEmpty ? challenge.targetName : domain,
+      domain: effectiveDomain,
       password: password,
       clientChallenge: clientChallenge,
     );
 
-    final authBody = await _send(
+    final authRes = await _sendWithHeader(
       Smb2Command.sessionSetup,
-      Smb2Messages.sessionSetupRequest(authenticate),
+      Smb2Messages.sessionSetupRequest(auth.message),
     );
-    _sessionId = _lastHeader!.sessionId;
-    Smb2Messages.parseSessionSetup(authBody);
+    _updatePreauthHash(authRes.rawRequest);
+    _sessionId = authRes.header.sessionId;
+    Smb2Messages.parseSessionSetup(authRes.body);
 
-    // 签名密钥：NTLMv2 的 SessionBaseKey（= HMAC-MD5(NTLMv2Hash, NTProofStr)）。
-    final effectiveDomain = domain.isEmpty ? challenge.targetName : domain;
-    final v2Hash = Ntlm.ntlmV2Hash(username, effectiveDomain, Ntlm.ntHash(password));
-    final proof = Uint8List.fromList(authenticate.sublist(16, 32));
-    final sessionKey = Ntlm.sessionBaseKey(v2Hash, proof);
-    if (_negotiate!.requiresSigning) _signingKey = sessionKey;
+    // 签名密钥派生（MS-SMB2 §3.1.4.2 / §3.2.5.3.1）。
+    if (_negotiate!.requiresSigning) {
+      final dialect = _negotiate!.dialect;
+      if (dialect >= SmbDialect.smb311) {
+        _signingKey = _smb3Kdf(
+          auth.sessionBaseKey,
+          utf8.encode('SMBSigningKey\x00'),
+          _preauthHash,
+        );
+      } else if (dialect >= SmbDialect.smb300) {
+        _signingKey = _smb3Kdf(
+          auth.sessionBaseKey,
+          utf8.encode('SMB2AESCMAC\x00'),
+          utf8.encode('SmbSign\x00'),
+        );
+      } else {
+        _signingKey = Uint8List.fromList(auth.sessionBaseKey);
+      }
+    }
 
-    final treeBody = await _send(
+    final treeRes = await _sendWithHeader(
       Smb2Command.treeConnect,
       Smb2Messages.treeConnectRequest('\\\\$host\\$share'),
     );
-    _treeId = _lastHeader!.treeId;
-    Smb2Messages.parseTreeConnect(treeBody);
+    _treeId = treeRes.header.treeId;
+    Smb2Messages.parseTreeConnect(treeRes.body);
   }
 
   /// 打开文件/目录。返回 CREATE 结果（含 16 字节 fileId 的两段）。
@@ -1278,9 +1345,20 @@ class SmbClient {
 
   // ---- 内部 ----
 
-  Smb2Header? _lastHeader;
-
   Future<Uint8List> _send(
+    int command,
+    Uint8List body, {
+    Set<int> allowStatus = const {Smb2Status.success},
+  }) async =>
+      (await _sendWithHeader(command, body, allowStatus: allowStatus)).body;
+
+  Future<
+      ({
+        Smb2Header header,
+        Uint8List body,
+        Uint8List rawRequest,
+        Uint8List rawResponse,
+      })> _sendWithHeader(
     int command,
     Uint8List body, {
     Set<int> allowStatus = const {Smb2Status.success},
@@ -1300,9 +1378,10 @@ class SmbClient {
       bytes = _sign(bytes, key, header.messageId);
     }
     final response = await transport.exchange(bytes);
-    final responseHeader = Smb2Header.parse(response);
-    _lastHeader = responseHeader;
-    final responseBody = Uint8List.fromList(response.sublist(Smb2Header.size));
+    final responseBytes = Uint8List.fromList(response);
+    final responseHeader = Smb2Header.parse(responseBytes);
+    final responseBody =
+        Uint8List.fromList(responseBytes.sublist(Smb2Header.size));
     if (command != Smb2Command.sessionSetup &&
         !allowStatus.contains(responseHeader.status)) {
       final detail = responseHeader.status == Smb2Status.logonFailure
@@ -1310,21 +1389,111 @@ class SmbClient {
           : Smb2Status.describe(responseHeader.status);
       throw SmbException('SMB $command 失败：$detail');
     }
-    return responseBody;
+    return (
+      header: responseHeader,
+      body: responseBody,
+      rawRequest: bytes,
+      rawResponse: responseBytes,
+    );
   }
 
-  /// SMB3 用 HMAC-SHA256 截断 16 字节；SMB2.x 用 HMAC-MD5。
+  /// SMB3.x 用 SP800-108 派生密钥 + AES-128-CMAC；SMB2.x 用 HMAC-SHA256 截断 16 字节。
   Uint8List _sign(Uint8List message, Uint8List key, int messageId) {
     final dialect = _negotiate?.dialect ?? SmbDialect.smb210;
     final unsigned = Uint8List.fromList(message);
+    final view = ByteData.sublistView(unsigned);
+    final flags = view.getUint32(16, Endian.little) | Smb2Header.flagSigned;
+    view.setUint32(16, flags, Endian.little);
     for (var i = 48; i < 64; i++) {
       unsigned[i] = 0;
     }
     final mac = dialect >= SmbDialect.smb300
-        ? crypto.Hmac(crypto.sha256, key).convert(unsigned).bytes
-        : crypto.Hmac(crypto.md5, key).convert(unsigned).bytes;
+        ? aes128Cmac(key, unsigned)
+        : crypto.Hmac(crypto.sha256, key).convert(unsigned).bytes;
     unsigned.setRange(48, 64, mac.sublist(0, 16));
     return unsigned;
+  }
+
+  /// NIST SP800-108 计数器模式 KDF（HMAC-SHA256，L = 128 bits）。
+  static Uint8List _smb3Kdf(
+    Uint8List ki,
+    List<int> label,
+    List<int> context,
+  ) {
+    final input = BytesBuilder(copy: false)
+      ..add(const [0, 0, 0, 1]) // counter = 1 (32-bit BE)
+      ..add(label)
+      ..addByte(0) // separator
+      ..add(context)
+      ..add(const [0, 0, 0, 0x80]); // L = 128 bits (32-bit BE)
+    final mac = crypto.Hmac(crypto.sha256, ki).convert(input.takeBytes()).bytes;
+    return Uint8List.fromList(mac.sublist(0, 16));
+  }
+
+  /// RFC 4493 AES-128-CMAC（供 SMB 3.x 签名与单测向量验证）。
+  static Uint8List aes128Cmac(Uint8List key, Uint8List message) {
+    if (key.length != 16) {
+      throw ArgumentError.value(key.length, 'key.length', 'must be 16 bytes');
+    }
+    final aes = _Aes128(key);
+    final zero = Uint8List(16);
+    final l = aes.encryptBlock(zero);
+    final k1 = _cmacSubkey(l);
+    final k2 = _cmacSubkey(k1);
+
+    var n = (message.length + 15) ~/ 16;
+    final bool complete;
+    if (n == 0) {
+      n = 1;
+      complete = false;
+    } else {
+      complete = message.length % 16 == 0;
+    }
+
+    final lastBlock = Uint8List(16);
+    final lastStart = (n - 1) * 16;
+    final lastLen = message.length - lastStart;
+    if (complete) {
+      for (var i = 0; i < 16; i++) {
+        lastBlock[i] = message[lastStart + i] ^ k1[i];
+      }
+    } else {
+      for (var i = 0; i < lastLen; i++) {
+        lastBlock[i] = message[lastStart + i];
+      }
+      lastBlock[lastLen] = 0x80;
+      for (var i = 0; i < 16; i++) {
+        lastBlock[i] ^= k2[i];
+      }
+    }
+
+    var x = Uint8List(16);
+    final y = Uint8List(16);
+    for (var block = 0; block < n - 1; block++) {
+      final offset = block * 16;
+      for (var i = 0; i < 16; i++) {
+        y[i] = x[i] ^ message[offset + i];
+      }
+      x = aes.encryptBlock(y);
+    }
+    for (var i = 0; i < 16; i++) {
+      y[i] = x[i] ^ lastBlock[i];
+    }
+    return aes.encryptBlock(y);
+  }
+
+  static Uint8List _cmacSubkey(Uint8List src) {
+    final out = Uint8List(16);
+    var carry = 0;
+    for (var i = 15; i >= 0; i--) {
+      final b = src[i];
+      out[i] = ((b << 1) | carry) & 0xFF;
+      carry = (b & 0x80) != 0 ? 1 : 0;
+    }
+    if ((src[0] & 0x80) != 0) {
+      out[15] ^= 0x87;
+    }
+    return out;
   }
 
   /// 从 SPNEGO 数据里定位 NTLMSSP 消息。
@@ -1351,6 +1520,114 @@ class SmbClient {
     return Uint8List.fromList(
       List<int>.generate(n, (_) => rng.nextInt(256)),
     );
+  }
+}
+
+/// 纯 Dart FIPS-197 AES-128 单块加密（仅服务于 RFC 4493 AES-128-CMAC）。
+class _Aes128 {
+  _Aes128(Uint8List key) : _roundKeys = _expandKey(key);
+
+  final Uint8List _roundKeys; // 11 * 16 = 176 bytes
+
+  static const List<int> _sbox = [
+    0x63, 0x7c, 0x77, 0x7b, 0xf2, 0x6b, 0x6f, 0xc5, 0x30, 0x01, 0x67, 0x2b, 0xfe, 0xd7, 0xab, 0x76,
+    0xca, 0x82, 0xc9, 0x7d, 0xfa, 0x59, 0x47, 0xf0, 0xad, 0xd4, 0xa2, 0xaf, 0x9c, 0xa4, 0x72, 0xc0,
+    0xb7, 0xfd, 0x93, 0x26, 0x36, 0x3f, 0xf7, 0xcc, 0x34, 0xa5, 0xe5, 0xf1, 0x71, 0xd8, 0x31, 0x15,
+    0x04, 0xc7, 0x23, 0xc3, 0x18, 0x96, 0x05, 0x9a, 0x07, 0x12, 0x80, 0xe2, 0xeb, 0x27, 0xb2, 0x75,
+    0x09, 0x83, 0x2c, 0x1a, 0x1b, 0x6e, 0x5a, 0xa0, 0x52, 0x3b, 0xd6, 0xb3, 0x29, 0xe3, 0x2f, 0x84,
+    0x53, 0xd1, 0x00, 0xed, 0x20, 0xfc, 0xb1, 0x5b, 0x6a, 0xcb, 0xbe, 0x39, 0x4a, 0x4c, 0x58, 0xcf,
+    0xd0, 0xef, 0xaa, 0xfb, 0x43, 0x4d, 0x33, 0x85, 0x45, 0xf9, 0x02, 0x7f, 0x50, 0x3c, 0x9f, 0xa8,
+    0x51, 0xa3, 0x40, 0x8f, 0x92, 0x9d, 0x38, 0xf5, 0xbc, 0xb6, 0xda, 0x21, 0x10, 0xff, 0xf3, 0xd2,
+    0xcd, 0x0c, 0x13, 0xec, 0x5f, 0x97, 0x44, 0x17, 0xc4, 0xa7, 0x7e, 0x3d, 0x64, 0x5d, 0x19, 0x73,
+    0x60, 0x81, 0x4f, 0xdc, 0x22, 0x2a, 0x90, 0x88, 0x46, 0xee, 0xb8, 0x14, 0xde, 0x5e, 0x0b, 0xdb,
+    0xe0, 0x32, 0x3a, 0x0a, 0x49, 0x06, 0x24, 0x5c, 0xc2, 0xd3, 0xac, 0x62, 0x91, 0x95, 0xe4, 0x79,
+    0xe7, 0xc8, 0x37, 0x6d, 0x8d, 0xd5, 0x4e, 0xa9, 0x6c, 0x56, 0xf4, 0xea, 0x65, 0x7a, 0xae, 0x08,
+    0xba, 0x78, 0x25, 0x2e, 0x1c, 0xa6, 0xb4, 0xc6, 0xe8, 0xdd, 0x74, 0x1f, 0x4b, 0xbd, 0x8b, 0x8a,
+    0x70, 0x3e, 0xb5, 0x66, 0x48, 0x03, 0xf6, 0x0e, 0x61, 0x35, 0x57, 0xb9, 0x86, 0xc1, 0x1d, 0x9e,
+    0xe1, 0xf8, 0x98, 0x11, 0x69, 0xd9, 0x8e, 0x94, 0x9b, 0x1e, 0x87, 0xe9, 0xce, 0x55, 0x28, 0xdf,
+    0x8c, 0xa1, 0x89, 0x0d, 0xbf, 0xe6, 0x42, 0x68, 0x41, 0x99, 0x2d, 0x0f, 0xb0, 0x54, 0xbb, 0x16,
+  ];
+
+  static const List<int> _rcon = [
+    0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36,
+  ];
+
+  static Uint8List _expandKey(Uint8List key) {
+    final w = Uint8List(176);
+    w.setRange(0, 16, key);
+    for (var i = 16; i < 176; i += 4) {
+      var t0 = w[i - 4];
+      var t1 = w[i - 3];
+      var t2 = w[i - 2];
+      var t3 = w[i - 1];
+      if (i % 16 == 0) {
+        final tmp = t0;
+        t0 = _sbox[t1] ^ _rcon[i ~/ 16];
+        t1 = _sbox[t2];
+        t2 = _sbox[t3];
+        t3 = _sbox[tmp];
+      }
+      w[i] = w[i - 16] ^ t0;
+      w[i + 1] = w[i - 15] ^ t1;
+      w[i + 2] = w[i - 14] ^ t2;
+      w[i + 3] = w[i - 13] ^ t3;
+    }
+    return w;
+  }
+
+  static int _xtime(int a) => ((a << 1) ^ ((a & 0x80) != 0 ? 0x1b : 0)) & 0xFF;
+
+  Uint8List encryptBlock(Uint8List input) {
+    final s = Uint8List.fromList(input);
+    for (var i = 0; i < 16; i++) {
+      s[i] ^= _roundKeys[i];
+    }
+    for (var round = 1; round <= 10; round++) {
+      // SubBytes
+      for (var i = 0; i < 16; i++) {
+        s[i] = _sbox[s[i]];
+      }
+      // ShiftRows
+      var t = s[1];
+      s[1] = s[5];
+      s[5] = s[9];
+      s[9] = s[13];
+      s[13] = t;
+
+      t = s[2];
+      s[2] = s[10];
+      s[10] = t;
+      t = s[6];
+      s[6] = s[14];
+      s[14] = t;
+
+      t = s[15];
+      s[15] = s[11];
+      s[11] = s[7];
+      s[7] = s[3];
+      s[3] = t;
+
+      // MixColumns (rounds 1..9)
+      if (round < 10) {
+        for (var c = 0; c < 16; c += 4) {
+          final a0 = s[c];
+          final a1 = s[c + 1];
+          final a2 = s[c + 2];
+          final a3 = s[c + 3];
+          final x = a0 ^ a1 ^ a2 ^ a3;
+          s[c] = a0 ^ x ^ _xtime(a0 ^ a1);
+          s[c + 1] = a1 ^ x ^ _xtime(a1 ^ a2);
+          s[c + 2] = a2 ^ x ^ _xtime(a2 ^ a3);
+          s[c + 3] = a3 ^ x ^ _xtime(a3 ^ a0);
+        }
+      }
+      // AddRoundKey
+      final rk = round * 16;
+      for (var i = 0; i < 16; i++) {
+        s[i] ^= _roundKeys[rk + i];
+      }
+    }
+    return s;
   }
 }
 

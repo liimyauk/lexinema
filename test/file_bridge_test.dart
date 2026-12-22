@@ -128,15 +128,20 @@ void main() {
       expect(body.length, 10);
     });
 
-    test('非法/越界 Range 回落整段 200', () async {
+    test('语法非法 Range 回落 200，越界 Range 返回 416', () async {
       final bridge = FileBridge();
       final reader = FakeReader(sampleBytes(length: 100));
       final token = bridge.register(reader).substring('/bridge/'.length);
 
-      for (final header in ['bytes=abc', 'bytes=-0', 'bytes=100-', 'malformed']) {
+      for (final header in ['bytes=abc', 'malformed']) {
         final res = await bridge.handle(token, rangeHeader: header);
         expect(res.statusCode, 200, reason: header);
         expect(await res.readAll(), hasLength(100));
+      }
+      for (final header in ['bytes=-0', 'bytes=100-']) {
+        final res = await bridge.handle(token, rangeHeader: header);
+        expect(res.statusCode, 416, reason: header);
+        expect(res.headers['Content-Range'], 'bytes */100');
       }
     });
 

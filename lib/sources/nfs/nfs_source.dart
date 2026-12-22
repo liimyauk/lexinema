@@ -69,25 +69,46 @@ class NfsSource extends MediaSource {
   Future<NfsClient> _ensureClient() async {
     final existing = _client;
     if (existing != null) return existing;
-    final portmapper = RpcPortMapper(
-      client: OncRpcClient(
-        transport: await TcpRpcTransport.connect(host, rpcbindPort),
-        authFlavor: RpcAuthFlavor.none,
-        sysAuth: sysAuth,
-      ),
-    );
-    final mountPort = await portmapper.tcpPort(RpcProgram.mountd, NfsClient.mountVersion);
-    final nfsPort = await portmapper.tcpPort(RpcProgram.nfs, NfsClient.nfsVersion);
+    final portmapperTransport =
+        await TcpRpcTransport.connect(host, rpcbindPort);
+    final int mountPort;
+    final int nfsPort;
+    try {
+      final portmapper = RpcPortMapper(
+        client: OncRpcClient(
+          transport: portmapperTransport,
+          authFlavor: RpcAuthFlavor.none,
+          sysAuth: sysAuth,
+        ),
+      );
+      mountPort =
+          await portmapper.tcpPort(RpcProgram.mountd, NfsClient.mountVersion);
+      nfsPort = await portmapper.tcpPort(RpcProgram.nfs, NfsClient.nfsVersion);
+    } finally {
+      try {
+        await portmapperTransport.close();
+      } catch (_) {}
+    }
     if (mountPort == 0 || nfsPort == 0) {
       throw NfsException('NFS/mountd 未在 $host 上注册（mount=$mountPort nfs=$nfsPort）');
     }
+    final nfsTransport = await TcpRpcTransport.connect(host, nfsPort);
+    final TcpRpcTransport mountTransport;
+    try {
+      mountTransport = await TcpRpcTransport.connect(host, mountPort);
+    } catch (_) {
+      try {
+        await nfsTransport.close();
+      } catch (_) {}
+      rethrow;
+    }
     return _client = NfsClient(
       nfsRpc: OncRpcClient(
-        transport: await TcpRpcTransport.connect(host, nfsPort),
+        transport: nfsTransport,
         sysAuth: sysAuth,
       ),
       mountRpc: OncRpcClient(
-        transport: await TcpRpcTransport.connect(host, mountPort),
+        transport: mountTransport,
         sysAuth: sysAuth,
       ),
     );
@@ -167,15 +188,21 @@ class NfsSource extends MediaSource {
 
   /// 关闭到服务端的连接。
   Future<void> close() async {
-    try {
-      await _client?.nfsRpc.transport.close();
-      await _client?.mountRpc?.transport.close();
-    } catch (_) {
-      log?.warn(subsystem, 'Failed to close the NFS connection');
-    }
+    final client = _client;
     _client = null;
     _mounted = false;
     _handles.clear();
+    if (client == null) return;
+    try {
+      await client.nfsRpc.transport.close();
+    } catch (_) {
+      log?.warn(subsystem, 'Failed to close the NFS connection');
+    }
+    try {
+      await client.mountRpc?.transport.close();
+    } catch (_) {
+      log?.warn(subsystem, 'Failed to close the NFS mount connection');
+    }
   }
 
   static String _normalize(String path) {

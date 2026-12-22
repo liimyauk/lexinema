@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:http/http.dart' as http;
 
 import '../../l10n/app_strings.dart';
@@ -171,6 +173,7 @@ class PlexSource extends MediaSource {
     if (server == null || token.isEmpty) return null;
     final existing = _socket;
     if (existing != null && existing.isConnected) return existing;
+    if (existing != null) unawaited(existing.stop());
     final socket = PlexWebSocketService(
       sourceId: config.id,
       serverBase: server,

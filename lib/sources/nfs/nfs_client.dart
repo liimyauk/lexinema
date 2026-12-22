@@ -80,12 +80,18 @@ class NfsClient {
   Future<NfsDirectoryListing> readdirplus(
     NfsFileHandle dir, {
     int cookie = 0,
+    List<int>? cookieverf,
     int dirCount = 8192,
     int maxCount = 32768,
   }) async {
+    final verf = cookieverf ?? const [0, 0, 0, 0, 0, 0, 0, 0];
+    if (verf.length != 8) {
+      throw ArgumentError.value(cookieverf, 'cookieverf', 'must be 8 bytes');
+    }
     final reader = await _call(procReaddirplus, (w) {
       w.opaque(dir.bytes);
       w.u64(cookie);
+      w.fixedOpaque(verf);
       w.u32(dirCount);
       w.u32(maxCount);
     });

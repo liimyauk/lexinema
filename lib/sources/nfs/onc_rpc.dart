@@ -77,6 +77,7 @@ class TcpRpcTransport implements RpcTransport {
   Object? _error;
   bool _done = false;
   bool _closed = false;
+  Future<void> _exchangeLock = Future<void>.value();
 
   void _onData(Uint8List chunk) {
     _buffer.add(chunk);
@@ -108,10 +109,19 @@ class TcpRpcTransport implements RpcTransport {
   }
 
   @override
-  Future<List<int>> exchange(List<int> request) async {
-    _socket.add(_frame(request));
-    await _socket.flush();
-    return _readRecord();
+  Future<List<int>> exchange(List<int> request) {
+    final prev = _exchangeLock;
+    final done = Completer<void>();
+    _exchangeLock = done.future;
+    return prev.catchError((_) {}).then((_) async {
+      try {
+        _socket.add(_frame(request));
+        await _socket.flush();
+        return await _readRecord();
+      } finally {
+        done.complete();
+      }
+    });
   }
 
   Future<List<int>> _readRecord() async {

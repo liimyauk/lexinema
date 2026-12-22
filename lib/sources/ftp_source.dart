@@ -12,12 +12,22 @@ class FtpSource extends MediaSource {
   final SourceConfig config;
 
   String _ftpUrl(String path) {
-    final host = config.address.trim();
+    final rawHost = config.address.trim();
+    final port = int.tryParse(config.extra['port']?.toString() ?? '') ?? 21;
     final auth = config.username.isEmpty
         ? ''
         : '${Uri.encodeComponent(config.username)}:'
             '${Uri.encodeComponent(config.password)}@';
-    return 'ftp://$auth$host$path';
+    final hostPart = rawHost.contains(':') && !rawHost.startsWith('[')
+        ? '[$rawHost]'
+        : rawHost;
+    final portPart = (port == 21 || port <= 0) ? '' : ':$port';
+    final encodedPath = path
+        .split('/')
+        .where((s) => s.isNotEmpty)
+        .map(Uri.encodeComponent)
+        .join('/');
+    return 'ftp://$auth$hostPart$portPart/$encodedPath';
   }
 
   @override

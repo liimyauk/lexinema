@@ -97,6 +97,10 @@ class SmbSource extends MediaSource {
 
   @override
   Future<StreamTarget> openEntry(RemoteEntry entry) async {
+    final server = bridge;
+    if (server == null) {
+      throw const SmbException('SMB 播放需要文件桥（FileBridgeServer）');
+    }
     final client = await _ensureClient();
     await _ensureConnected();
     final normalized = _normalize(entry.path);
@@ -107,17 +111,20 @@ class SmbSource extends MediaSource {
       createDisposition: Smb2Disposition.open,
       createOptions: Smb2CreateOptions.nonDirectoryFile,
     );
+    try {
+      if (!server.running) await server.start();
+    } catch (_) {
+      try {
+        await client.closeHandle(created.fileId);
+      } catch (_) {}
+      rethrow;
+    }
     final size = created.endOfFile;
     final reader = SmbFileReader(
       client: client,
       fileId: created.fileId,
       size: size,
     );
-    final server = bridge;
-    if (server == null) {
-      throw const SmbException('SMB 播放需要文件桥（FileBridgeServer）');
-    }
-    if (!server.running) await server.start();
     final url = server.register(reader, name: p.basename(entry.path));
     log?.info(subsystem, 'bridged ${entry.path}');
     return StreamTarget(url: url);
@@ -126,17 +133,27 @@ class SmbSource extends MediaSource {
   /// 关闭到服务端的连接。
   Future<void> close() async {
     final client = _client;
-    if (client != null) {
+    _client = null;
+    _connected = false;
+    if (client == null) return;
+    try {
       try {
         await client.disconnectTree();
+      } catch (_) {
+        log?.warn(subsystem, 'Failed to close the SMB connection');
+      }
+      try {
         await client.logoff();
+      } catch (_) {
+        log?.warn(subsystem, 'Failed to close the SMB connection');
+      }
+    } finally {
+      try {
         await client.transport.close();
       } catch (_) {
         log?.warn(subsystem, 'Failed to close the SMB connection');
       }
     }
-    _client = null;
-    _connected = false;
   }
 
   static String _normalize(String path) =>
