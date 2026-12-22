@@ -1547,7 +1547,7 @@ class _InfuseSimilarCardState extends State<_InfuseSimilarCard> {
                   ),
                   child: AnimatedScale(
                     scale: _hovered ? 1.04 : 1.0,
-                    duration: LexMotion.fast,
+                    duration: LexMotion.base,
                     curve: LexMotion.enter,
                     child: item.posterUrl == null
                         ? ColoredBox(

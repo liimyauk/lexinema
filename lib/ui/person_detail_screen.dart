@@ -389,7 +389,7 @@ class _InfusePersonItemCardState extends State<_InfusePersonItemCard> {
                   ),
                   child: AnimatedScale(
                     scale: _hovered ? 1.04 : 1.0,
-                    duration: LexMotion.fast,
+                    duration: LexMotion.base,
                     curve: LexMotion.enter,
                     child: Container(
                       color: LexinemaColors.card,

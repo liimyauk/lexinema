@@ -1056,7 +1056,7 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                       children: [
                         AnimatedScale(
                           scale: _hovered ? 1.04 : 1.0,
-                          duration: LexMotion.fast,
+                          duration: LexMotion.base,
                           curve: LexMotion.enter,
                           child: Container(
                             color: LexinemaColors.card,
@@ -1096,7 +1096,19 @@ class _InfuseLandscapeCardState extends State<InfuseLandscapeCard> {
                         if (_hovered)
                           IgnorePointer(
                             child: Center(
-                              child: _landscapePlayOrb(),
+                              child: TweenAnimationBuilder<double>(
+                                tween: Tween(begin: 0.0, end: 1.0),
+                                duration: LexMotion.fast,
+                                curve: LexMotion.enter,
+                                builder: (_, t, child) => Opacity(
+                                  opacity: t,
+                                  child: Transform.scale(
+                                    scale: 0.9 + 0.1 * t,
+                                    child: child,
+                                  ),
+                                ),
+                                child: _landscapePlayOrb(),
+                              ),
                             ),
                           ),
                         if (widget.badge != null && widget.badge!.isNotEmpty)

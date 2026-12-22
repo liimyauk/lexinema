@@ -1036,7 +1036,7 @@ class _PosterCardState extends State<PosterCard> {
                     children: [
                       AnimatedScale(
                         scale: _hovered ? 1.04 : 1.0,
-                        duration: LexMotion.fast,
+                        duration: LexMotion.base,
                         curve: LexMotion.enter,
                         child: Container(
                           color: LexinemaColors.card,
@@ -1051,8 +1051,11 @@ class _PosterCardState extends State<PosterCard> {
                                       color: LexinemaColors.textSecondary)),
                         ),
                       ),
-                      if (_hovered)
-                        IgnorePointer(
+                      IgnorePointer(
+                        child: AnimatedOpacity(
+                          opacity: _hovered ? 1 : 0,
+                          duration: LexMotion.fast,
+                          curve: _hovered ? LexMotion.enter : LexMotion.exit,
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
@@ -1064,7 +1067,23 @@ class _PosterCardState extends State<PosterCard> {
                                 ],
                               ),
                             ),
-                            child: Center(
+                          ),
+                        ),
+                      ),
+                      if (_hovered)
+                        IgnorePointer(
+                          child: Center(
+                            child: TweenAnimationBuilder<double>(
+                              tween: Tween(begin: 0.0, end: 1.0),
+                              duration: LexMotion.fast,
+                              curve: LexMotion.enter,
+                              builder: (_, t, child) => Opacity(
+                                opacity: t,
+                                child: Transform.scale(
+                                  scale: 0.9 + 0.1 * t,
+                                  child: child,
+                                ),
+                              ),
                               child: _posterPlayOrb(),
                             ),
                           ),

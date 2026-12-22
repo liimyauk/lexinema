@@ -126,7 +126,7 @@ class WordHoverCard extends StatelessWidget {
             const SizedBox(height: LexSpace.sm),
             Container(
               height: 1,
-              color: Colors.white.withValues(alpha: 0.10),
+              color: LexinemaColors.overlayDivider,
             ),
             const SizedBox(height: LexSpace.sm),
             if (loading)
@@ -166,7 +166,7 @@ class WordHoverCard extends StatelessWidget {
               const SizedBox(height: LexSpace.sm),
               Container(
                 height: 1,
-                color: Colors.white.withValues(alpha: 0.08),
+                color: LexinemaColors.overlayDivider,
               ),
               const SizedBox(height: LexSpace.sm),
               _contextQuote(sentence),
@@ -287,7 +287,7 @@ class WordHoverCard extends StatelessWidget {
       );
     }
     final pattern = RegExp(
-      RegExp.escape(cleanTarget),
+      "(?<![A-Za-z'-])${RegExp.escape(cleanTarget)}(?![A-Za-z'-])",
       caseSensitive: false,
     );
     final spans = <InlineSpan>[const TextSpan(text: '“')];

@@ -97,7 +97,7 @@ class _CatalogCardState extends State<CatalogCard> {
                     children: [
                       AnimatedScale(
                         scale: _hovered ? 1.04 : 1.0,
-                        duration: LexMotion.fast,
+                        duration: LexMotion.base,
                         curve: LexMotion.enter,
                         child: Container(
                           color: LexinemaColors.card,
@@ -115,9 +115,13 @@ class _CatalogCardState extends State<CatalogCard> {
                                 ),
                         ),
                       ),
-                      // 悬停柔暗遮罩 + 居中毛玻璃播放图标（仅悬停时挂载 BackdropFilter，降低网格 GPU 开销）
-                      if (_hovered)
-                        IgnorePointer(
+                      // 悬停柔暗遮罩常驻 AnimatedOpacity（无模糊零 GPU 成本）；
+                      // 含模糊的播放球仍仅在悬停时挂载，并用 TweenAnimationBuilder 平滑淡入。
+                      IgnorePointer(
+                        child: AnimatedOpacity(
+                          opacity: _hovered ? 1 : 0,
+                          duration: LexMotion.fast,
+                          curve: _hovered ? LexMotion.enter : LexMotion.exit,
                           child: DecoratedBox(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
@@ -129,7 +133,23 @@ class _CatalogCardState extends State<CatalogCard> {
                                 ],
                               ),
                             ),
-                            child: Center(
+                          ),
+                        ),
+                      ),
+                      if (_hovered)
+                        IgnorePointer(
+                          child: Center(
+                            child: TweenAnimationBuilder<double>(
+                              tween: Tween(begin: 0.0, end: 1.0),
+                              duration: LexMotion.fast,
+                              curve: LexMotion.enter,
+                              builder: (_, t, child) => Opacity(
+                                opacity: t,
+                                child: Transform.scale(
+                                  scale: 0.9 + 0.1 * t,
+                                  child: child,
+                                ),
+                              ),
                               child: _playOrb(),
                             ),
                           ),

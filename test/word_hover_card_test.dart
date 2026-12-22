@@ -119,6 +119,33 @@ void main() {
     expect(highlighted!.style?.color, LexinemaColors.marker);
   });
 
+  testWidgets('contextSentence 按单词边界高亮，不误伤子串或连字符词', (tester) async {
+    const sentence = 'A thing in the in-law box';
+    await pumpCard(
+      tester,
+      const WordHoverCard(
+        word: 'in',
+        contextSentence: sentence,
+        entry: DictionaryEntry(word: 'in'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final richText = tester.widget<RichText>(
+      find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText() == '“$sentence”',
+      ),
+    );
+    final highlightedTexts = <String>[];
+    richText.text.visitChildren((span) {
+      if (span is TextSpan && span.style?.color == LexinemaColors.marker) {
+        highlightedTexts.add(span.text ?? '');
+      }
+      return true;
+    });
+    expect(highlightedTexts, ['in']);
+  });
+
   testWidgets('Classic 模式跳过 BackdropFilter，LiquidGlass 挂载模糊',
       (tester) async {
     LexinemaColors.configure(

@@ -1674,58 +1674,51 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Widget _buildHoverOverlay(BuildContext overlayContext) {
-    final size = MediaQuery.sizeOf(overlayContext);
-    const cardWidth = 300.0;
-    const margin = 12.0;
-    final left = (_hoverWordAnchor.dx - cardWidth / 2).clamp(margin,
-        (size.width - cardWidth - margin).clamp(margin, double.infinity));
-    var top = _hoverWordAnchor.dy - 180;
-    if (top < margin) top = _hoverWordAnchor.dy + 26;
-    if (top + 180 > size.height) top = size.height - 192;
     final cleanWord = _hoverWord.replaceAll(_nonWordRe, '');
     final vocab = context.read<VocabStore>();
     final app = context.read<AppState>();
     final saved = cleanWord.isNotEmpty && vocab.contains(cleanWord);
-    return Positioned(
-      left: left,
-      top: top,
-      width: 310.0,
-      child: WordHoverCard(
-        word: _hoverWord,
-        entry: _hoverWordEntry,
-        contextSentence: _currentCue?.plainText,
-        loading: _hoverWordLoading,
-        saved: saved,
-        onHoverEnter: () => _hoverWordHide?.cancel(),
-        onHoverExit: _onWordHoverExit,
-        onSpeak: cleanWord.isEmpty
-            ? null
-            : () => app.tts.speak(cleanWord).catchError((_) {}),
-        onToggleVocab: cleanWord.isEmpty
-            ? null
-            : () async {
-                if (vocab.contains(cleanWord)) {
-                  await vocab.remove(cleanWord);
-                } else {
-                  final def = _hoverWordEntry?.definitions.firstOrNull;
-                  final trans = def == null ? '' : def.meanings.join('；');
-                  final mediaTitle = app.queueIndex >= 0 &&
-                          app.queueIndex < app.queue.length
-                      ? app.queue[app.queueIndex].title
-                      : '';
-                  await vocab.add(VocabEntry(
-                    word: cleanWord,
-                    translation: trans,
-                    context: _hoverCue?.plainText ?? '',
-                    mediaTitle: mediaTitle,
-                    addedAt: DateTime.now(),
-                  ));
-                }
-                if (mounted) {
-                  _hoverWordOverlay?.markNeedsBuild();
-                  setState(() {});
-                }
-              },
+    final contextSentence = _hoverCue?.plainText ?? _currentCue?.plainText;
+    return Positioned.fill(
+      child: CustomSingleChildLayout(
+        delegate: _HoverCardLayoutDelegate(anchor: _hoverWordAnchor),
+        child: WordHoverCard(
+          word: _hoverWord,
+          entry: _hoverWordEntry,
+          contextSentence: contextSentence,
+          loading: _hoverWordLoading,
+          saved: saved,
+          onHoverEnter: () => _hoverWordHide?.cancel(),
+          onHoverExit: _onWordHoverExit,
+          onSpeak: cleanWord.isEmpty
+              ? null
+              : () => app.tts.speak(cleanWord).catchError((_) {}),
+          onToggleVocab: cleanWord.isEmpty
+              ? null
+              : () async {
+                  if (vocab.contains(cleanWord)) {
+                    await vocab.remove(cleanWord);
+                  } else {
+                    final def = _hoverWordEntry?.definitions.firstOrNull;
+                    final trans = def == null ? '' : def.meanings.join('；');
+                    final mediaTitle = app.queueIndex >= 0 &&
+                            app.queueIndex < app.queue.length
+                        ? app.queue[app.queueIndex].title
+                        : '';
+                    await vocab.add(VocabEntry(
+                      word: cleanWord,
+                      translation: trans,
+                      context: contextSentence ?? '',
+                      mediaTitle: mediaTitle,
+                      addedAt: DateTime.now(),
+                    ));
+                  }
+                  if (mounted) {
+                    _hoverWordOverlay?.markNeedsBuild();
+                    setState(() {});
+                  }
+                },
+        ),
       ),
     );
   }
@@ -4847,6 +4840,8 @@ class _LearningBar extends StatelessWidget {
         ? Colors.black54
         : Color(effective.backgroundColor)
             .withValues(alpha: effective.backgroundOpacity.clamp(0.0, 1.0));
+    final showTextShadow =
+        (effective?.backgroundOpacity ?? 0.54).clamp(0.0, 1.0) < 0.25;
     final translationFontSize = (rawFontSize * 0.78).clamp(12.0, 22.0);
     final inner = Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -4879,6 +4874,7 @@ class _LearningBar extends StatelessWidget {
                         fontSize: rawFontSize,
                         fontColor: fontColor,
                         saved: isWordSaved?.call(w) ?? false,
+                        showShadow: showTextShadow,
                         onTap: () => onWordTap(w),
                         onHover: onWordHover,
                         onHoverExit: onWordHoverExit,
@@ -5013,6 +5009,7 @@ class _SubtitleWordToken extends StatefulWidget {
     required this.fontSize,
     required this.fontColor,
     required this.saved,
+    required this.showShadow,
     required this.onTap,
     this.onHover,
     this.onHoverExit,
@@ -5022,6 +5019,7 @@ class _SubtitleWordToken extends StatefulWidget {
   final double fontSize;
   final Color fontColor;
   final bool saved;
+  final bool showShadow;
   final VoidCallback onTap;
   final void Function(String word, Offset globalPosition)? onHover;
   final VoidCallback? onHoverExit;
@@ -5063,10 +5061,9 @@ class _SubtitleWordTokenState extends State<_SubtitleWordToken> {
             widget.word,
             style: TextStyle(
               fontSize: widget.fontSize,
-              fontWeight: FontWeight.w500,
               color: widget.fontColor,
               height: 1.3,
-              shadows: _legibilityShadow,
+              shadows: widget.showShadow ? _legibilityShadow : null,
               decoration: underline
                   ? TextDecoration.underline
                   : TextDecoration.none,
@@ -5596,6 +5593,51 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
       ],
     );
   }
+}
+
+class _HoverCardLayoutDelegate extends SingleChildLayoutDelegate {
+  const _HoverCardLayoutDelegate({required this.anchor});
+
+  static const double _cardWidth = 310.0;
+  static const double _margin = 12.0;
+  static const double _aboveGap = 14.0;
+  static const double _belowGap = 26.0;
+
+  final Offset anchor;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
+    final maxWidth = _cardWidth.clamp(
+      0.0,
+      (constraints.maxWidth - _margin * 2).clamp(0.0, double.infinity),
+    );
+    final maxHeight =
+        (constraints.maxHeight - _margin * 2).clamp(0.0, double.infinity);
+    return BoxConstraints(
+      minWidth: maxWidth,
+      maxWidth: maxWidth,
+      maxHeight: maxHeight,
+    );
+  }
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) {
+    final maxLeft =
+        (size.width - childSize.width - _margin).clamp(_margin, double.infinity);
+    final left = (anchor.dx - childSize.width / 2).clamp(_margin, maxLeft);
+    var top = anchor.dy - childSize.height - _aboveGap;
+    if (top < _margin) {
+      top = anchor.dy + _belowGap;
+    }
+    final maxTop =
+        (size.height - childSize.height - _margin).clamp(_margin, double.infinity);
+    top = top.clamp(_margin, maxTop);
+    return Offset(left, top);
+  }
+
+  @override
+  bool shouldRelayout(covariant _HoverCardLayoutDelegate oldDelegate) =>
+      oldDelegate.anchor != anchor;
 }
 
 class _PlayerAppSlice {
