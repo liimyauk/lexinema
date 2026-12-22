@@ -23,6 +23,7 @@ export '../playback/subtitle_index/mkv_subtitle_index.dart'
     show MkvSubtitleIndex;
 
 import 'dart:ffi' as ffi;
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 
@@ -57,21 +58,7 @@ class EmbeddedSubtitleReader {
   final FrameGrabberLibrary? _externalLibrary;
   final int timeoutMs;
 
-  FrameGrabberLibrary? _cachedLibrary;
   bool _libraryFailed = false;
-
-  /// 原生库惰性加载（不可用返回 null，不反复重试 dlopen）。
-  FrameGrabberLibrary? get _library {
-    if (_externalLibrary != null) return _externalLibrary;
-    if (_cachedLibrary == null && !_libraryFailed) {
-      try {
-        _cachedLibrary = FrameGrabberLibrary.open();
-      } catch (_) {
-        _libraryFailed = true;
-      }
-    }
-    return _cachedLibrary;
-  }
 
   /// 读取首选内封字幕轨的全部 cue。
   ///
@@ -102,11 +89,13 @@ class EmbeddedSubtitleReader {
     AppLog.i(kSubtitleSubsystem, 'Reading subtitle cues from the subtitle index');
 
     // 1) 原生提取（能正确解码字幕包，含样式与换行）。
-    final lib = _library;
-    if (lib != null) {
+    // 注入假库（测试路径）仍在当前 isolate 执行；默认原生路径放进后台 Isolate，
+    // 避免最长 10s 的同步 C FFI 冻结 UI。
+    final externalLib = _externalLibrary;
+    if (externalLib != null) {
       final err = malloc<ffi.Int32>();
       try {
-        final text = lib.subtitleExtract(
+        final text = externalLib.subtitleExtract(
             mediaPath,
             null,
             track?.subtitleOrdinal ?? 0,
@@ -130,6 +119,31 @@ class EmbeddedSubtitleReader {
         AppLog.w(kSubtitleSubsystem, 'Failed to load subtitle cues: $e');
       } finally {
         malloc.free(err);
+      }
+    } else if (!_libraryFailed) {
+      final targetTrack = track ?? _syntheticTrack;
+      final ordinal = track?.subtitleOrdinal ?? 0;
+      final timeout = timeoutMs;
+      final res = await Isolate.run(
+        () => _extractNativeSubtitleInIsolate(
+          mediaPath,
+          targetTrack,
+          ordinal,
+          timeout,
+        ),
+      );
+      if (res.libraryUnavailable) {
+        _libraryFailed = true;
+      } else if (res.cues != null && !res.cues!.isEmpty) {
+        AppLog.i(kSubtitleSubsystem,
+            'Loaded subtitle cues count=${res.cues!.cues.length}');
+        return res.cues!;
+      } else if (res.code != 0) {
+        AppLog.w(kSubtitleSubsystem,
+            'Failed to load subtitle cues (${FrameGrabberErrors.describe(res.code)})');
+      } else if (res.error != null) {
+        AppLog.w(
+            kSubtitleSubsystem, 'Failed to load subtitle cues: ${res.error}');
       }
     }
 
@@ -216,6 +230,46 @@ class EmbeddedSubtitleReader {
       if (t.isDefault) return t;
     }
     return tracks.first;
+  }
+}
+
+({
+  IndexedSubtitleCues? cues,
+  int code,
+  bool libraryUnavailable,
+  String? error,
+}) _extractNativeSubtitleInIsolate(
+  String mediaPath,
+  IndexedSubtitleTrack track,
+  int ordinal,
+  int timeoutMs,
+) {
+  final FrameGrabberLibrary lib;
+  try {
+    lib = FrameGrabberLibrary.open();
+  } catch (_) {
+    return (cues: null, code: 0, libraryUnavailable: true, error: null);
+  }
+  final err = malloc<ffi.Int32>();
+  try {
+    final text = lib.subtitleExtract(mediaPath, null, ordinal, timeoutMs, err);
+    final code = err.value;
+    if (text != null && code == 0) {
+      final cues = IndexedSubtitleCues.fromAss(track, text);
+      if (!cues.isEmpty) {
+        return (cues: cues, code: 0, libraryUnavailable: false, error: null);
+      }
+    }
+    return (cues: null, code: code, libraryUnavailable: false, error: null);
+  } catch (e) {
+    return (
+      cues: null,
+      code: 0,
+      libraryUnavailable: false,
+      error: '$e',
+    );
+  } finally {
+    malloc.free(err);
   }
 }
 

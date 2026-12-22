@@ -38,6 +38,7 @@ class SubtitleTranslator {
   final Duration timeout;
 
   final http.Client _client;
+  final Map<String, Future<String>> _inflight = {};
   String? _edgeToken;
 
   /// 翻译一段文本到 [to]（默认简中）。命中缓存直接返回。
@@ -57,6 +58,14 @@ class SubtitleTranslator {
       log?.warn(subsystem, '$failedToReadCache: $e');
     }
 
+    final inflight = _inflight[key];
+    if (inflight != null) return inflight;
+    final future = _translateRemote(key, trimmed, to);
+    _inflight[key] = future;
+    return future.whenComplete(() => _inflight.remove(key));
+  }
+
+  Future<String> _translateRemote(String key, String trimmed, String to) async {
     var out = '';
     try {
       out = await _google(trimmed, to);

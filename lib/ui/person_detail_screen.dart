@@ -203,7 +203,9 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
                 children: [
                   widget.coverBuilder?.call(context, person.imageUrl!) ??
                       CachedRemoteImage(
-                          url: person.imageUrl!, fit: BoxFit.cover),
+                          url: person.imageUrl!,
+                          fit: BoxFit.cover,
+                          maxWidth: 480),
                   BackdropFilter(
                     filter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
                     child: const SizedBox.expand(),
@@ -261,7 +263,9 @@ class _PersonDetailScreenState extends State<PersonDetailScreen> {
                         )
                       : (widget.coverBuilder?.call(context, person.imageUrl!) ??
                           CachedRemoteImage(
-                              url: person.imageUrl!, fit: BoxFit.cover)),
+                              url: person.imageUrl!,
+                              fit: BoxFit.cover,
+                              maxWidth: 480)),
                 ),
               ),
               const SizedBox(width: 20),
@@ -401,7 +405,9 @@ class _InfusePersonItemCardState extends State<_InfusePersonItemCard> {
                           ? (widget.coverBuilder
                                   ?.call(context, item.posterUrl!) ??
                               CachedRemoteImage(
-                                  url: item.posterUrl!, fit: BoxFit.cover))
+                                  url: item.posterUrl!,
+                                  fit: BoxFit.cover,
+                                  maxWidth: 480))
                           : Center(
                               child: Icon(Icons.movie_outlined,
                                   size: 36,

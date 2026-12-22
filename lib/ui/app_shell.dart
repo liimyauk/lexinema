@@ -1052,7 +1052,10 @@ class _PosterCardState extends State<PosterCard> {
                         child: Container(
                           color: LexinemaColors.card,
                           child: item.posterUrl != null
-                              ? CachedRemoteImage(url: item.posterUrl!)
+                              ? CachedRemoteImage(
+                                  url: item.posterUrl!,
+                                  maxWidth: 480,
+                                )
                               : Center(
                                   child: Icon(Icons.movie_outlined,
                                       size: 36,

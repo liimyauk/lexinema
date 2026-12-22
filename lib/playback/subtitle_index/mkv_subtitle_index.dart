@@ -21,6 +21,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import '../../subtitles/subtitle_parsers.dart' as parsers;
@@ -72,8 +73,11 @@ class MkvSubtitleIndex {
 
   /// 打开并解析轨信息。不是 Matroska（无 EBML 头/无 Segment）抛
   /// [MkvSubtitleIndexException]；没有字幕轨时 [tracks] 为空。
-  static Future<MkvSubtitleIndex> open(String path) async {
-    final reader = await _EbmlStreamReader.open(path);
+  static Future<MkvSubtitleIndex> open(String path) =>
+      Isolate.run(() => _openImpl(path));
+
+  static Future<MkvSubtitleIndex> _openImpl(String path) async {
+    final reader = await _EbmlFileReader.open(path);
     try {
       // 文件头必须是 EBML。
       final id = await reader.readId();
@@ -105,7 +109,7 @@ class MkvSubtitleIndex {
 
   /// Segment 内部：找 Tracks；随后调用方继续扫 Cluster。
   static Future<void> _walkSegment(
-    _EbmlStreamReader reader,
+    _EbmlFileReader reader,
     int segmentSize,
     List<IndexedSubtitleTrack> tracks,
   ) async {
@@ -129,7 +133,7 @@ class MkvSubtitleIndex {
   }
 
   static Future<List<IndexedSubtitleTrack>> _parseTracks(
-    _EbmlStreamReader reader,
+    _EbmlFileReader reader,
     int tracksSize,
   ) async {
     final result = <IndexedSubtitleTrack>[];
@@ -171,7 +175,7 @@ class MkvSubtitleIndex {
   }
 
   static Future<_TrackDraft?> _parseTrackEntry(
-    _EbmlStreamReader reader,
+    _EbmlFileReader reader,
     int entrySize,
   ) async {
     final end = reader.position + entrySize;
@@ -209,8 +213,14 @@ class MkvSubtitleIndex {
   /// [maxCues] > 0 时凑够即停（语言检测只需要少量样本，避免大文件全量扫描；
   /// 默认 0 = 全量，保持既有行为）。
   Future<IndexedSubtitleCues> sampleCues(IndexedSubtitleTrack track,
-      {int maxCues = 0}) async {
-    final reader = await _EbmlStreamReader.open(path);
+      {int maxCues = 0}) {
+    final filePath = path;
+    return Isolate.run(() => _sampleCuesImpl(filePath, track, maxCues));
+  }
+
+  static Future<IndexedSubtitleCues> _sampleCuesImpl(
+      String path, IndexedSubtitleTrack track, int maxCues) async {
+    final reader = await _EbmlFileReader.open(path);
     try {
       final cues = <SubtitleCue>[];
       // 快进到第一个 Segment。
@@ -239,7 +249,7 @@ class MkvSubtitleIndex {
   }
 
   static Future<void> _collectCluster(
-    _EbmlStreamReader reader,
+    _EbmlFileReader reader,
     int clusterSize,
     IndexedSubtitleTrack track,
     List<SubtitleCue> cues, [
@@ -279,19 +289,32 @@ class MkvSubtitleIndex {
   }
 
   static Future<SubtitleCue?> _parseBlock(
-    _EbmlStreamReader reader,
+    _EbmlFileReader reader,
     int blockSize,
     IndexedSubtitleTrack track,
     int clusterBaseMs, {
     required bool isSimple,
   }) async {
-    final payload = await reader.readBytes(blockSize);
-    return _blockToCue(payload, track, clusterBaseMs,
+    if (blockSize <= 0) return null;
+    // 先读 1-8B 轨号 VINT：音视频块直接 O(1) seek 跳过，避免把几 MB 载荷读入内存。
+    final blockStart = reader.position;
+    final trackId = await reader.readId();
+    final remaining = blockSize - (reader.position - blockStart);
+    if (trackId < 0 || remaining < 0) {
+      if (remaining > 0) await reader.skip(remaining);
+      return null;
+    }
+    if (trackId != _blockTrackId(track.trackNumber) || remaining < 3) {
+      if (remaining > 0) await reader.skip(remaining);
+      return null;
+    }
+    final body = await reader.readBytes(remaining);
+    return _blockBodyToCue(body, track, clusterBaseMs,
         allowKeyframeFlag: isSimple);
   }
 
   static Future<SubtitleCue?> _parseBlockGroup(
-    _EbmlStreamReader reader,
+    _EbmlFileReader reader,
     int groupSize,
     IndexedSubtitleTrack track,
     int clusterBaseMs,
@@ -302,43 +325,26 @@ class MkvSubtitleIndex {
       if (el < 0) break;
       final size = await reader.readSize();
       if (el == _Ebml.block) {
-        final payload = await reader.readBytes(size);
-        return _blockToCue(payload, track, clusterBaseMs,
-            allowKeyframeFlag: false);
+        return _parseBlock(reader, size, track, clusterBaseMs,
+            isSimple: false);
       }
       await reader.skip(size);
     }
     return null;
   }
 
-  /// Matroska Block 载荷：轨 VINT + int16(相对簇时戳) + flags + 文本。
-  static SubtitleCue? _blockToCue(
-    Uint8List payload,
+  /// Matroska Block 载荷（已剥离轨号 VINT）：int16(相对簇时戳) + flags + 文本。
+  static SubtitleCue? _blockBodyToCue(
+    Uint8List body,
     IndexedSubtitleTrack track,
     int clusterBaseMs, {
     required bool allowKeyframeFlag,
   }) {
-    if (payload.isEmpty) return null;
-    // 轨号 VINT（保持 marker 位）。
-    final first = payload[0];
-    var idLen = 0;
-    for (var i = 0; i < 8; i++) {
-      if (first & (0x80 >> i) != 0) {
-        idLen = i + 1;
-        break;
-      }
-    }
-    if (idLen == 0 || payload.length < idLen + 3) return null;
-    var trackId = 0;
-    for (var i = 0; i < idLen; i++) {
-      trackId = (trackId << 8) | payload[i];
-    }
-    if (trackId != _blockTrackId(track.trackNumber)) return null;
-    final p = idLen;
-    final rawRel = (payload[p] << 8) | payload[p + 1];
+    if (body.length < 3) return null;
+    final rawRel = (body[0] << 8) | body[1];
     final relMs = rawRel >= 0x8000 ? rawRel - 0x10000 : rawRel;
-    final flags = payload[p + 2];
-    if (allowKeyframeFlag == false && (flags & 0x80) != 0) {
+    final flags = body[2];
+    if (!allowKeyframeFlag && (flags & 0x80) != 0) {
       // BlockGroup 的 Block 没有关键帧位；出现了按垃圾处理。
       return null;
     }
@@ -346,7 +352,7 @@ class MkvSubtitleIndex {
       // lacing（字幕轨几乎不用）：跳过（见文件头 D5 注明）。
       return null;
     }
-    final textBytes = Uint8List.sublistView(payload, p + 3);
+    final textBytes = Uint8List.sublistView(body, 3);
     final startMs = clusterBaseMs + relMs < 0 ? 0 : clusterBaseMs + relMs;
     final text = utf8.decode(textBytes, allowMalformed: true).trim();
     if (text.isEmpty) return null;
@@ -406,51 +412,58 @@ class _TrackDraft {
   String? name;
 }
 
-/// 流式 EBML 读取器（只 pull 需要的字节，内存占用与文件大小无关）。
-class _EbmlStreamReader {
-  _EbmlStreamReader._(this._stream);
+/// 基于 RandomAccessFile 的固定缓冲 EBML 读取器（跳过大块走 O(1) seek）。
+class _EbmlFileReader {
+  _EbmlFileReader._(this._raf, this._fileLength);
 
-  final Stream<List<int>> _stream;
-  final List<int> _buf = [];
+  static const int _bufferSize = 64 * 1024;
+
+  final RandomAccessFile _raf;
+  final int _fileLength;
+  final Uint8List _buf = Uint8List(_bufferSize);
   int _bufPos = 0;
-  int _consumed = 0;
-  bool _eof = false;
-  StreamIterator<List<int>>? _iterator;
+  int _bufEnd = 0;
+  int _rafPos = 0;
 
-  static Future<_EbmlStreamReader> open(String path) async {
+  static Future<_EbmlFileReader> open(String path) async {
     final file = File(path);
     if (!await file.exists()) {
       throw MkvSubtitleIndexException('file not found: $path');
     }
-    return _EbmlStreamReader._(file.openRead());
+    final raf = await file.open();
+    final len = await raf.length();
+    return _EbmlFileReader._(raf, len);
   }
 
-  int get position => _consumed;
+  int get _available => _bufEnd - _bufPos;
 
-  bool get isEof => _eof && _buf.length - _bufPos <= 0;
+  int get position => _rafPos - _available;
+
+  bool get isEof => position >= _fileLength;
 
   Future<bool> _fill(int need) async {
-    while (_buf.length - _bufPos < need) {
-      if (_eof) return false;
-      _iterator ??= StreamIterator(_stream);
-      if (!await _iterator!.moveNext()) {
-        _eof = true;
-        return _buf.length - _bufPos >= need;
+    if (_available >= need) return true;
+    if (need > _buf.length) return false;
+    final avail = _available;
+    if (_bufPos > 0) {
+      if (avail > 0) {
+        _buf.setRange(0, avail, _buf, _bufPos);
       }
-      _buf.addAll(_iterator!.current);
+      _bufPos = 0;
+      _bufEnd = avail;
     }
-    return true;
-  }
-
-  void _compact() {
-    if (_bufPos == 0) return;
-    _buf.removeRange(0, _bufPos);
-    _bufPos = 0;
+    while (_bufEnd - _bufPos < need) {
+      final read = await _raf.readInto(_buf, _bufEnd, _buf.length);
+      if (read <= 0) break;
+      _bufEnd += read;
+      _rafPos += read;
+    }
+    return _available >= need;
   }
 
   /// 元素 ID（VINT，保留 marker 位）；EOF 返回 -1。
   Future<int> readId() async {
-    if (!await _peekAvailable(1)) return -1;
+    if (!await _fill(1)) return -1;
     final first = _buf[_bufPos];
     var len = 0;
     for (var i = 0; i < 8; i++) {
@@ -465,14 +478,12 @@ class _EbmlStreamReader {
       v = (v << 8) | _buf[_bufPos + i];
     }
     _bufPos += len;
-    _consumed += len;
-    _compact();
     return v;
   }
 
   /// 元素长度（VINT 去 marker）；unknown（全 1）返回 -1。
   Future<int> readSize() async {
-    if (!await _peekAvailable(1)) return -2;
+    if (!await _fill(1)) return -2;
     final first = _buf[_bufPos];
     var len = 0;
     for (var i = 0; i < 8; i++) {
@@ -490,12 +501,8 @@ class _EbmlStreamReader {
       v = (v << 8) | b;
     }
     _bufPos += len;
-    _consumed += len;
-    _compact();
     return unknown ? -1 : v;
   }
-
-  Future<bool> _peekAvailable(int n) => _fill(n);
 
   Future<int> readUint(int size) async {
     if (size <= 0 || size > 8 || !await _fill(size)) return 0;
@@ -504,8 +511,6 @@ class _EbmlStreamReader {
       v = (v << 8) | _buf[_bufPos + i];
     }
     _bufPos += size;
-    _consumed += size;
-    _compact();
     return v;
   }
 
@@ -520,31 +525,40 @@ class _EbmlStreamReader {
   }
 
   Future<Uint8List> readBytes(int size) async {
-    if (size < 0) return Uint8List(0);
-    if (!await _fill(size)) return Uint8List(0);
-    final out = Uint8List.fromList(_buf.sublist(_bufPos, _bufPos + size));
-    _bufPos += size;
-    _consumed += size;
-    _compact();
+    if (size <= 0) return Uint8List(0);
+    if (position + size > _fileLength) return Uint8List(0);
+    final out = Uint8List(size);
+    var written = 0;
+    final avail = _available;
+    if (avail > 0) {
+      final take = avail < size ? avail : size;
+      out.setRange(0, take, _buf, _bufPos);
+      _bufPos += take;
+      written += take;
+    }
+    while (written < size) {
+      final read = await _raf.readInto(out, written, size);
+      if (read <= 0) return Uint8List(0);
+      _rafPos += read;
+      written += read;
+    }
     return out;
   }
 
   Future<void> skip(int size) async {
     if (size <= 0) return;
-    // 跳过也要走缓冲（流式没有 seek）。
-    const chunk = 64 * 1024;
-    var left = size;
-    while (left > 0) {
-      final take = left > chunk ? chunk : left;
-      if (!await _fill(take)) return;
-      _bufPos += take;
-      _consumed += take;
-      left -= take;
-      _compact();
+    if (size <= _available) {
+      _bufPos += size;
+      return;
     }
+    final target = (position + size).clamp(0, _fileLength);
+    _bufPos = 0;
+    _bufEnd = 0;
+    await _raf.setPosition(target);
+    _rafPos = target;
   }
 
   Future<void> close() async {
-    await _iterator?.cancel();
+    await _raf.close();
   }
 }

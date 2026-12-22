@@ -828,6 +828,7 @@ class _HomeLibraryCoverCardState extends State<_HomeLibraryCoverCard> {
                     child: CachedRemoteImage(
                       url: entry.posterUrl!,
                       fit: BoxFit.cover,
+                      maxWidth: 480,
                     ),
                   )
                 else

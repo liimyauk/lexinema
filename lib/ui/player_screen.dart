@@ -98,10 +98,20 @@ class _PlayerScreenState extends State<PlayerScreen> {
   late final PlayerWindowService _playerWindow;
   final _subs = <StreamSubscription>[];
 
-  Duration _position = Duration.zero;
-  int _lastPositionUiPaintMs = 0;
+  final ValueNotifier<Duration> _positionNotifier =
+      ValueNotifier<Duration>(Duration.zero);
+  Duration get _position => _positionNotifier.value;
+  set _position(Duration value) => _positionNotifier.value = value;
   Duration _duration = Duration.zero;
-  Duration _buffer = Duration.zero;
+  final ValueNotifier<Duration> _bufferNotifier =
+      ValueNotifier<Duration>(Duration.zero);
+  Duration _latestBuffer = Duration.zero;
+  Duration? _lastPrevSentenceTarget;
+  Duration? _lastNextSentenceTarget;
+  int _lastChapterIndex = -1;
+  String? _cachedTranslationKey;
+  Future<String>? _cachedTranslationFuture;
+  static final RegExp _nonWordRe = RegExp(r"[^A-Za-z'-]");
   bool _playing = false;
   bool _completed = false;
   double _rate = 1.0;
@@ -387,15 +397,38 @@ class _PlayerScreenState extends State<PlayerScreen> {
         final jumped = (p - _position).abs() > const Duration(seconds: 1);
         _prevPositionMs = prevMs;
         _position = p;
-        // 性能优化：控制栏隐藏且字幕句未切换时跳过整树 setState；
-        // 控制栏显示时按 ~4Hz 节流刷新进度条，大幅降低播放期 CPU/GPU 占用。
-        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        // 仅在句切换、大跳、播完或上一句/下一句/当前章节变化时重建整页；
+        // 进度条、时间标签与弹幕层通过 ValueNotifier 局部刷新。
+        final app = _app;
+        final sentenceNav = app != null &&
+            app.learningMode &&
+            app.settings.sentenceNavigation &&
+            _cues.isNotEmpty;
+        var navTargetChanged = false;
+        if (sentenceNav) {
+          final prevTarget = previousSentenceTarget(_cues, p);
+          final nextTarget = nextSentenceTarget(_cues, p);
+          if (prevTarget != _lastPrevSentenceTarget ||
+              nextTarget != _lastNextSentenceTarget) {
+            _lastPrevSentenceTarget = prevTarget;
+            _lastNextSentenceTarget = nextTarget;
+            navTargetChanged = true;
+          }
+        }
+        var chapterChanged = false;
+        if (_showChapters && _chapters.isNotEmpty) {
+          final chapterIdx = _currentChapterIndex();
+          if (chapterIdx != _lastChapterIndex) {
+            _lastChapterIndex = chapterIdx;
+            chapterChanged = true;
+          }
+        }
         final shouldRebuild = sentenceChanged ||
             jumped ||
             _completed ||
-            (_controlsVisible && nowMs - _lastPositionUiPaintMs >= 250);
+            navTargetChanged ||
+            chapterChanged;
         if (shouldRebuild && mounted) {
-          _lastPositionUiPaintMs = nowMs;
           setState(() {});
         }
         if (sentenceChanged) _scrollSubtitleListTo(sentenceIndex);
@@ -446,7 +479,13 @@ class _PlayerScreenState extends State<PlayerScreen> {
       }),
       _player.stream.buffer.listen((b) {
         if (!mounted) return;
-        setState(() => _buffer = b);
+        _latestBuffer = b;
+        if (!_controlsVisible) return;
+        if ((b - _bufferNotifier.value).abs() <
+            const Duration(milliseconds: 500)) {
+          return;
+        }
+        _bufferNotifier.value = b;
       }),
       _player.stream.playing.listen((v) {
         if (!mounted) return;
@@ -579,6 +618,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _disposeLastPreviewImage();
     _disposeHoverLookup();
     _subtitleScroll.dispose();
+    _positionNotifier.dispose();
+    _bufferNotifier.dispose();
     _playerWindow.reset();
     _player.dispose();
     super.dispose();
@@ -682,6 +723,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
   void _pokeControls() {
     // 点按画面 = 显示全部控件（边缘触发只管鼠标移动；点按行为原版未取证 D5）。
     if (!_controlsVisible || !_infoVisible) {
+      if (_bufferNotifier.value != _latestBuffer) {
+        _bufferNotifier.value = _latestBuffer;
+      }
       setState(() {
         _controlsVisible = true;
         _infoVisible = true;
@@ -1757,6 +1801,25 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
+  Future<String> _translationFutureFor(String text, String lang) {
+    final trimmed = text.trim();
+    final key = '$lang::$trimmed';
+    final cached = _cachedTranslationFuture;
+    if (_cachedTranslationKey == key && cached != null) {
+      return cached;
+    }
+    _cachedTranslationKey = key;
+    final fut = _translateCue(trimmed);
+    _cachedTranslationFuture = fut;
+    unawaited(fut.then((res) {
+      if (res.isEmpty && _cachedTranslationKey == key) {
+        _cachedTranslationFuture = null;
+        _cachedTranslationKey = null;
+      }
+    }));
+    return fut;
+  }
+
   /// 翻译当前句（学习条下方的译文行；命中 translation_cache 即零请求）。
   Future<String> _translateCue(String text) async {
     final app = context.read<AppState>();
@@ -1789,9 +1852,33 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final app = context.watch<AppState>();
-    if (_lastToken != app.playToken) {
-      _lastToken = app.playToken;
+    final slice = context.select<AppState, _PlayerAppSlice>(
+      (a) => _PlayerAppSlice(
+        playToken: a.playToken,
+        queueLength: a.queue.length,
+        queueIndex: a.queueIndex,
+        title: a.queue.isNotEmpty && a.queueIndex >= 0
+            ? a.queue[a.queueIndex].title
+            : S.videos,
+        learningMode: a.learningMode,
+        sentenceNavigation: a.settings.sentenceNavigation,
+        subtitleList: a.settings.subtitleList,
+        playerFillWindow: a.playerFillWindow,
+        danmakuEnabled: a.settings.danmakuEnabled,
+        danmakuSettings: _danmakuSettings(a),
+        subtitleStyle: a.settings.playerSubtitleStyleValue,
+        subtitleScale: a.settings.playerSubtitleScale,
+        translationLanguage: a.settings.translationLanguage,
+        inPictureInPicture: a.windowHost.inPictureInPicture,
+        playbackMode: a.playbackMode,
+        interfaceStyle: a.settings.interfaceStyle,
+        themeMode: a.themeMode,
+        uiLanguage: a.settings.uiLanguage,
+      ),
+    );
+    final app = context.read<AppState>();
+    if (_lastToken != slice.playToken) {
+      _lastToken = slice.playToken;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (app.queue.isNotEmpty) {
           _openQueue(app.queue, app.queueIndex < 0 ? 0 : app.queueIndex);
@@ -1799,19 +1886,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
       });
     }
     final cue = _currentCue;
-    final hasQueue = app.queue.isNotEmpty;
-    final title = hasQueue && app.queueIndex >= 0
-        ? app.queue[app.queueIndex].title
-        : S.videos;
+    final hasQueue = slice.queueLength > 0;
+    final title = hasQueue && slice.queueIndex >= 0 ? slice.title : S.videos;
     // 原 PRO 功能，现为基础免费：学习模式打开 + 对应开关打开 + 已载入字幕。
     final sentenceNav =
-        app.learningMode && app.settings.sentenceNavigation && _cues.isNotEmpty;
+        slice.learningMode && slice.sentenceNavigation && _cues.isNotEmpty;
     final subtitleListEnabled =
-        app.learningMode && app.settings.subtitleList && _cues.isNotEmpty;
+        slice.learningMode && slice.subtitleList && _cues.isNotEmpty;
     final previousSentence =
         sentenceNav ? previousSentenceTarget(_cues, _position) : null;
     final nextSentence =
         sentenceNav ? nextSentenceTarget(_cues, _position) : null;
+    _lastPrevSentenceTarget = previousSentence;
+    _lastNextSentenceTarget = nextSentence;
     final showSubtitleList = subtitleListEnabled && _subtitleListOpen;
     final subtitlePanelWidth = _subtitlePanelWidth(context);
 
@@ -1920,6 +2007,9 @@ class _PlayerScreenState extends State<PlayerScreen> {
             var revealed = false;
             if (atBottom && !_controlsVisible) {
               _controlsVisible = true;
+              if (_bufferNotifier.value != _latestBuffer) {
+                _bufferNotifier.value = _latestBuffer;
+              }
               revealed = true;
             }
             if (atTop && !_infoVisible) {
@@ -1991,19 +2081,14 @@ class _PlayerScreenState extends State<PlayerScreen> {
                   ),
 
                 // 弹幕画面层（1.2.0 _DanmakuLayer 同位；设置过滤在层内做）
-                if (app.settings.danmakuEnabled && _danmakuComments.isNotEmpty)
+                if (slice.danmakuEnabled && _danmakuComments.isNotEmpty)
                   Positioned.fill(
-                    child: Builder(
-                      builder: (_) {
-                        final danmakuSettings = _danmakuSettings(app);
-                        return DanmakuLayer(
-                          key: ValueKey(
-                              'danmaku-$_danmakuKey-${_danmakuComments.length}'),
-                          session: _resolveDanmakuSession(danmakuSettings),
-                          settings: danmakuSettings,
-                          position: _position,
-                        );
-                      },
+                    child: DanmakuLayer(
+                      key: ValueKey(
+                          'danmaku-$_danmakuKey-${_danmakuComments.length}'),
+                      session: _resolveDanmakuSession(slice.danmakuSettings),
+                      settings: slice.danmakuSettings,
+                      positionListenable: _positionNotifier,
                     ),
                   ),
 
@@ -2039,14 +2124,19 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             .speak(cue.plainText, chinese: false)
                             .catchError((_) {}),
                         onSpeakTranslation: () async {
-                          final text = await _translateCue(cue.plainText);
+                          final text = await _translationFutureFor(
+                              cue.plainText, slice.translationLanguage);
                           if (text.isNotEmpty) {
                             await app.tts
                                 .speak(text, chinese: true)
                                 .catchError((_) {});
                           }
                         },
-                        translate: () => _translateCue(cue.plainText),
+                        hasTranslation: true,
+                        translationFuture: _hideTranslation
+                            ? null
+                            : _translationFutureFor(
+                                cue.plainText, slice.translationLanguage),
                         hideTranslation: _hideTranslation,
                         onToggleTranslation: () {
                           final next = !_hideTranslation;
@@ -2059,7 +2149,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
                         looping: _loopingCue?.start == cue.start,
                         onToggleLoop: () => _toggleLoopCue(cue),
                         isWordSaved: (w) {
-                          final clean = w.replaceAll(RegExp(r"[^A-Za-z'-]"), '');
+                          final clean = w.replaceAll(_nonWordRe, '');
                           return clean.isNotEmpty &&
                               context.read<VocabStore>().contains(clean);
                         },
@@ -2477,15 +2567,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
                                       : () => _jumpEpisode(_nextEpisodeIndex!),
                                 ),
                                 const SizedBox(width: 10),
-                                Text(
-                                  '${_fmt(_position)} / ${_fmt(_duration)}',
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w500,
-                                    color: Colors.white70,
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures()
-                                    ],
+                                ValueListenableBuilder<Duration>(
+                                  valueListenable: _positionNotifier,
+                                  builder: (_, position, __) => Text(
+                                    '${_fmt(position)} / ${_fmt(_duration)}',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w500,
+                                      color: Colors.white70,
+                                      fontFeatures: [
+                                        FontFeature.tabularFigures()
+                                      ],
+                                    ),
                                   ),
                                 ),
                                 // 右组按钮较少但仍可能遇窄窗：放进横向滚动区，
@@ -2628,23 +2721,26 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 thumbShape: RoundSliderThumbShape(enabledThumbRadius: thumbR),
                 overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
               ),
-              child: Slider(
-                focusNode: _sliderFocusNode,
-                max: _duration.inMilliseconds
-                    .toDouble()
-                    .clamp(1, double.infinity),
-                value: _position.inMilliseconds.toDouble().clamp(
-                    0,
-                    _duration.inMilliseconds
+              child: AnimatedBuilder(
+                animation:
+                    Listenable.merge([_positionNotifier, _bufferNotifier]),
+                builder: (_, __) {
+                  final maxMs = _duration.inMilliseconds
+                      .toDouble()
+                      .clamp(1.0, double.infinity);
+                  return Slider(
+                    focusNode: _sliderFocusNode,
+                    max: maxMs,
+                    value: _positionNotifier.value.inMilliseconds
                         .toDouble()
-                        .clamp(1, double.infinity)),
-                secondaryTrackValue: _buffer.inMilliseconds.toDouble().clamp(
-                    0,
-                    _duration.inMilliseconds
+                        .clamp(0.0, maxMs),
+                    secondaryTrackValue: _bufferNotifier.value.inMilliseconds
                         .toDouble()
-                        .clamp(1, double.infinity)),
-                onChanged: (v) =>
-                    _player.seek(Duration(milliseconds: v.round())),
+                        .clamp(0.0, maxMs),
+                    onChanged: (v) =>
+                        _player.seek(Duration(milliseconds: v.round())),
+                  );
+                },
               ),
             ),
             ..._segmentMarkerWidgets(w),
@@ -4695,7 +4791,8 @@ class _LearningBar extends StatelessWidget {
     this.onWordHoverExit,
     this.onSpeakSentence,
     this.onSpeakTranslation,
-    this.translate,
+    this.hasTranslation = false,
+    this.translationFuture,
     this.style,
     this.scale = 1.0,
     this.hideTranslation = false,
@@ -4704,6 +4801,8 @@ class _LearningBar extends StatelessWidget {
     this.onToggleLoop,
     this.isWordSaved,
   });
+
+  static final RegExp _whitespaceRe = RegExp(r'\s+');
 
   final SubtitleCue cue;
   final bool hideTranslation;
@@ -4729,13 +4828,15 @@ class _LearningBar extends StatelessWidget {
   /// 朗读译文（原版「朗读译文」入口；无译文时先翻译）。
   final VoidCallback? onSpeakTranslation;
 
-  /// 取当前句译文（命中 translation_cache 时同步返回）。
-  final Future<String> Function()? translate;
+  /// 译文区是否启用（隐藏译文时仍显示揭晓提示）。
+  final bool hasTranslation;
+
+  /// 已按当前句缓存的译文 Future（避免每次重建重复查库或发起网络请求）。
+  final Future<String>? translationFuture;
 
   @override
   Widget build(BuildContext context) {
-    final words =
-        cue.plainText.split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
+    final words = cue.plainText.split(_whitespaceRe).where((w) => w.isNotEmpty);
     final effective = style;
     // 原版字幕样式生效范围：字体颜色、背景色 + 不透明度、字号缩放。
     final rawFontSize = effective == null ? 20.0 : 20.0 * scale;
@@ -4857,7 +4958,7 @@ class _LearningBar extends StatelessWidget {
             ],
           ),
           // 译文行（支持盲听遮罩：隐藏时显示轻提示，按 T 或点击揭晓）。
-          if (translate != null && hideTranslation)
+          if (hasTranslation && hideTranslation)
             Padding(
               padding: const EdgeInsets.only(top: 3),
               child: InkWell(
@@ -4879,9 +4980,9 @@ class _LearningBar extends StatelessWidget {
                 ),
               ),
             )
-          else if (translate != null)
+          else if (hasTranslation && translationFuture != null)
             FutureBuilder<String>(
-              future: translate!(),
+              future: translationFuture,
               builder: (context, snap) {
                 final text = snap.data ?? '';
                 if (snap.connectionState != ConnectionState.done &&
@@ -5425,4 +5526,91 @@ class _DanmakuSearchDialogState extends State<_DanmakuSearchDialog> {
       ],
     );
   }
+}
+
+class _PlayerAppSlice {
+  const _PlayerAppSlice({
+    required this.playToken,
+    required this.queueLength,
+    required this.queueIndex,
+    required this.title,
+    required this.learningMode,
+    required this.sentenceNavigation,
+    required this.subtitleList,
+    required this.playerFillWindow,
+    required this.danmakuEnabled,
+    required this.danmakuSettings,
+    required this.subtitleStyle,
+    required this.subtitleScale,
+    required this.translationLanguage,
+    required this.inPictureInPicture,
+    required this.playbackMode,
+    required this.interfaceStyle,
+    required this.themeMode,
+    required this.uiLanguage,
+  });
+
+  final int playToken;
+  final int queueLength;
+  final int queueIndex;
+  final String title;
+  final bool learningMode;
+  final bool sentenceNavigation;
+  final bool subtitleList;
+  final bool playerFillWindow;
+  final bool danmakuEnabled;
+  final DanmakuSettings danmakuSettings;
+  final PlayerSubtitleStyle subtitleStyle;
+  final double subtitleScale;
+  final String translationLanguage;
+  final bool inPictureInPicture;
+  final PlaybackMode playbackMode;
+  final InterfaceStyle interfaceStyle;
+  final AppThemeMode themeMode;
+  final AppLanguage uiLanguage;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _PlayerAppSlice &&
+          other.playToken == playToken &&
+          other.queueLength == queueLength &&
+          other.queueIndex == queueIndex &&
+          other.title == title &&
+          other.learningMode == learningMode &&
+          other.sentenceNavigation == sentenceNavigation &&
+          other.subtitleList == subtitleList &&
+          other.playerFillWindow == playerFillWindow &&
+          other.danmakuEnabled == danmakuEnabled &&
+          other.danmakuSettings == danmakuSettings &&
+          other.subtitleStyle == subtitleStyle &&
+          other.subtitleScale == subtitleScale &&
+          other.translationLanguage == translationLanguage &&
+          other.inPictureInPicture == inPictureInPicture &&
+          other.playbackMode == playbackMode &&
+          other.interfaceStyle == interfaceStyle &&
+          other.themeMode == themeMode &&
+          other.uiLanguage == uiLanguage;
+
+  @override
+  int get hashCode => Object.hash(
+        playToken,
+        queueLength,
+        queueIndex,
+        title,
+        learningMode,
+        sentenceNavigation,
+        subtitleList,
+        playerFillWindow,
+        danmakuEnabled,
+        danmakuSettings,
+        subtitleStyle,
+        subtitleScale,
+        translationLanguage,
+        inPictureInPicture,
+        playbackMode,
+        interfaceStyle,
+        themeMode,
+        uiLanguage,
+      );
 }

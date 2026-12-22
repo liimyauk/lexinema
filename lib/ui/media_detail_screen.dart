@@ -485,7 +485,8 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                 fit: StackFit.expand,
                 children: [
                   widget.coverBuilder?.call(context, heroUrl) ??
-                      CachedRemoteImage(url: heroUrl, fit: BoxFit.cover),
+                      CachedRemoteImage(
+                          url: heroUrl, fit: BoxFit.cover, maxWidth: 1440),
                   if (blurHero)
                     BackdropFilter(
                       filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
@@ -562,7 +563,9 @@ class _MediaDetailScreenState extends State<MediaDetailScreen> {
                         )
                       : (widget.coverBuilder?.call(context, item.posterUrl!) ??
                           CachedRemoteImage(
-                              url: item.posterUrl!, fit: BoxFit.cover)),
+                              url: item.posterUrl!,
+                              fit: BoxFit.cover,
+                              maxWidth: 480)),
                 ),
               ),
               const SizedBox(width: 22),
@@ -1562,7 +1565,9 @@ class _InfuseSimilarCardState extends State<_InfuseSimilarCard> {
                           )
                         : (widget.coverBuilder?.call(context, item.posterUrl!) ??
                             CachedRemoteImage(
-                                url: item.posterUrl!, fit: BoxFit.cover)),
+                                url: item.posterUrl!,
+                                fit: BoxFit.cover,
+                                maxWidth: 480)),
                   ),
                 ),
               ),

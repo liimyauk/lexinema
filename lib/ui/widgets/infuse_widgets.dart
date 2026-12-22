@@ -332,6 +332,7 @@ class _InfuseHeroBannerState extends State<InfuseHeroBanner>
                 url: slide.imageUrl!,
                 fallbackUrl: slide.fallbackImageUrl,
                 fit: BoxFit.cover,
+                maxWidth: 1440,
               )
         else
           Container(
