@@ -163,7 +163,7 @@ void main() {
         .select("SELECT sql FROM sqlite_master WHERE name = 'sources'")
         .first['sql'] as String;
     final evidence = File(
-            '../analysis/evidence/original_db_111_sources_altered.sql')
+            'test/fixtures/evidence/original_db_111_sources_altered.sql')
         .readAsStringSync()
         .trim();
     expect(altered, evidence);
