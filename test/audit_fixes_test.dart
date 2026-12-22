@@ -10,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:lexinema/danmaku/danmaku_filter.dart';
 import 'package:lexinema/db/database.dart';
 import 'package:lexinema/db/learning_cache_repository.dart';
+import 'package:lexinema/learning/dictionary_client.dart';
 import 'package:lexinema/learning/subtitle_translation_prefetch.dart';
 import 'package:lexinema/learning/subtitle_translator.dart';
 import 'package:lexinema/playback/cache/media_cache_server.dart';
@@ -307,5 +308,20 @@ Short VTT line
     expect(chapters, hasLength(1));
     expect(chapters.single.title, 'ok');
     expect(chapters.single.start, const Duration(milliseconds: 12500));
+  });
+
+  test('P2: parseBingDictionary 数字实体越界或溢出不抛 RangeError 并保留原文', () {
+    const html = '''
+<div class="hd_prUS b_primtxt">美&#160;[&#230; &#99999999; &#x110000; &#X110000; &#99999999999999999999999;]</div>
+<ul><li><span class="pos">n.</span><span class="def b_regtxt">&#230; &#99999999; &#x110000; &#99999999999999999999999;</span></li></ul>
+''';
+    final entry = parseBingDictionary('cat', html);
+    expect(entry.phonetics, hasLength(1));
+    expect(
+      entry.phonetics.single.value,
+      'æ &#99999999; &#x110000; &#X110000; &#99999999999999999999999;',
+    );
+    expect(entry.definitions, hasLength(1));
+    expect(entry.definitions.single.meanings.join(';'), contains('æ'));
   });
 }

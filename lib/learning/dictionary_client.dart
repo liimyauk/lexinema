@@ -279,10 +279,16 @@ String _decodeBody(http.Response res) =>
 
 /// 数字实体（`&#230;` → æ）与常用命名实体。音标里常见 `&#230;`/`&#240;`。
 String _decodeEntities(String raw) => raw
-    .replaceAllMapped(
-        RegExp(r'&#(\d+);'), (m) => String.fromCharCode(int.parse(m.group(1)!)))
-    .replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);'),
-        (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)))
+    .replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+      final cp = int.tryParse(m.group(1)!);
+      if (cp == null || cp < 0 || cp > 0x10FFFF) return m.group(0)!;
+      return String.fromCharCode(cp);
+    })
+    .replaceAllMapped(RegExp(r'&#[xX]([0-9a-fA-F]+);'), (m) {
+      final cp = int.tryParse(m.group(1)!, radix: 16);
+      if (cp == null || cp < 0 || cp > 0x10FFFF) return m.group(0)!;
+      return String.fromCharCode(cp);
+    })
     .replaceAll('&nbsp;', ' ')
     .replaceAll('&amp;', '&')
     .replaceAll('&lt;', '<')

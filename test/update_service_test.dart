@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -204,6 +205,80 @@ void main() {
       await svc.setAutoCheck(false);
       expect(settings.updatesAutoCheck, isFalse);
       expect(settings.suEnableAutomaticChecks, isFalse);
+    });
+
+    test('cancelDownload 中断进行中的下载并允许重试', () async {
+      final settings = await store();
+      final stagingDir = Directory('${dir.path}/staging');
+      final firstChunkSent = Completer<void>();
+      final stalledController = StreamController<List<int>>();
+      addTearDown(() async {
+        if (!stalledController.isClosed) await stalledController.close();
+      });
+      var downloadAttempt = 0;
+
+      final client = MockClient.streaming((request, bodyStream) async {
+        if (request.url == UpdateService.defaultFeed) {
+          final payload = jsonEncode({
+            'tag_name': 'v1.1.0',
+            'assets': [
+              {
+                'name': 'Lexinema-macos.dmg',
+                'browser_download_url':
+                    'https://example.com/Lexinema-macos.dmg',
+                'size': 8,
+              }
+            ],
+          });
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(payload)),
+            200,
+          );
+        }
+        downloadAttempt++;
+        if (downloadAttempt == 1) {
+          Future<void>.microtask(() {
+            stalledController.add(const [1, 2, 3]);
+            if (!firstChunkSent.isCompleted) firstChunkSent.complete();
+          });
+          return http.StreamedResponse(
+            stalledController.stream,
+            200,
+            contentLength: 8,
+          );
+        }
+        return http.StreamedResponse(
+          Stream.value(const [1, 2, 3, 4, 5, 6, 7, 8]),
+          200,
+          contentLength: 8,
+        );
+      });
+
+      final svc = UpdateService(
+        settings: settings,
+        client: client,
+        bundlePath: '/Applications/Lexinema.app/Contents/MacOS/Lexinema',
+        stagingDirOverride: stagingDir.path,
+        now: now,
+      );
+      expect(await svc.checkForUpdates(), UpdateCheckOutcome.available);
+
+      final firstDownload = svc.downloadUpdate();
+      await firstChunkSent.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(svc.phase, UpdatePhase.downloading);
+
+      svc.cancelDownload();
+      expect(await firstDownload.timeout(const Duration(seconds: 2)), isFalse);
+      expect(svc.phase, UpdatePhase.available);
+      if (stagingDir.existsSync()) {
+        expect(stagingDir.listSync(), isEmpty);
+      }
+
+      expect(await svc.downloadUpdate().timeout(const Duration(seconds: 2)),
+          isTrue);
+      expect(svc.phase, UpdatePhase.readyToInstall);
+      expect(downloadAttempt, 2);
     });
   });
 

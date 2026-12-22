@@ -245,6 +245,7 @@ class UpdateService extends ChangeNotifier {
   /// `downloading -> error error=network`（窗口文案「下载失败：…」）。
   bool _cancelRequested = false;
   StreamSubscription<List<int>>? _downloadSub;
+  Completer<void>? _downloadDone;
 
   Future<bool> downloadUpdate() async {
     if (_downloading || _asset == null) return false;
@@ -277,6 +278,7 @@ class UpdateService extends ChangeNotifier {
       stagedFile = file;
       final sink = file.openWrite(mode: FileMode.write);
       final done = Completer<void>();
+      _downloadDone = done;
       try {
         _downloadSub = response.stream.listen(
           (chunk) {
@@ -298,6 +300,7 @@ class UpdateService extends ChangeNotifier {
         );
         await done.future;
       } finally {
+        if (identical(_downloadDone, done)) _downloadDone = null;
         final sub = _downloadSub;
         _downloadSub = null;
         if (sub != null) {
@@ -340,6 +343,7 @@ class UpdateService extends ChangeNotifier {
     } finally {
       _downloading = false;
       _downloadSub = null;
+      _downloadDone = null;
     }
   }
 
@@ -368,6 +372,9 @@ class UpdateService extends ChangeNotifier {
     final sub = _downloadSub;
     _downloadSub = null;
     if (sub != null) unawaited(sub.cancel());
+    final done = _downloadDone;
+    _downloadDone = null;
+    if (done != null && !done.isCompleted) done.complete();
     _transition(UpdatePhase.available, withBuild: true);
   }
 

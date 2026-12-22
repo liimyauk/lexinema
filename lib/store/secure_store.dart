@@ -81,6 +81,9 @@ class SecureStore {
   }
 
   static String _quoteSecurityArg(String value) {
+    if (value.contains('\n') || value.contains('\r')) {
+      throw ArgumentError.value(value, 'value', 'keychain 参数不允许包含换行符');
+    }
     final escaped = value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
     return '"$escaped"';
   }
@@ -117,6 +120,12 @@ class SecureStore {
           '-a ${_quoteSecurityArg(key(account))} '
           '-w $encoded -U\n';
       r = await runner('/usr/bin/security', const ['-i'], cmd);
+      final stderrText = ((r.stderr as String?) ?? '').trim();
+      if (r.exitCode != 0 || stderrText.isNotEmpty) {
+        final detail = stderrText.isEmpty ? 'exit ${r.exitCode}' : stderrText;
+        throw Exception('keychain 写入失败($detail)');
+      }
+      return;
     } else {
       r = await _run('/usr/bin/security', [
         'add-generic-password',

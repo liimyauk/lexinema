@@ -183,5 +183,51 @@ void main() {
       expect(capturedStdin, contains('-w $encoded -U'));
       expect(capturedStdin, contains('"lexinema-v1.source:emby-2:password"'));
     });
+
+    test('write：security -i 退出码为 0 但 stderr 非空时仍抛异常', () async {
+      final store = SecureStore(
+        runWithStdin: (exe, args, stdin) async => ProcessResult(
+          0,
+          0,
+          '',
+          'security: SecKeychainAddGenericPassword: User interaction is not allowed.\n',
+        ),
+      );
+      await expectLater(
+        store.write('source:emby-3:password', 'secret'),
+        throwsException,
+      );
+    });
+
+    test('write：service 或 account 含换行符时拒绝调用 security -i', () async {
+      var invoked = false;
+      Future<ProcessResult> runner(
+          String exe, List<String> args, String stdin) async {
+        invoked = true;
+        return ProcessResult(0, 0, '', '');
+      }
+
+      final badService = SecureStore(service: 'svc\nbad', runWithStdin: runner);
+      await expectLater(
+        badService.write('acc', 'secret'),
+        throwsArgumentError,
+      );
+      final badServiceCr =
+          SecureStore(service: 'svc\rbad', runWithStdin: runner);
+      await expectLater(
+        badServiceCr.write('acc', 'secret'),
+        throwsArgumentError,
+      );
+      final store = SecureStore(runWithStdin: runner);
+      await expectLater(
+        store.write('acc\nbad', 'secret'),
+        throwsArgumentError,
+      );
+      await expectLater(
+        store.write('acc\rbad', 'secret'),
+        throwsArgumentError,
+      );
+      expect(invoked, isFalse);
+    });
   });
 }
