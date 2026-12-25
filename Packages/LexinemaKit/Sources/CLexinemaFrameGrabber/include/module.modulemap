@@ -1,0 +1,6 @@
+// CLexinemaFrameGrabber — source-level C module (FFmpeg 6.0 based).
+// Public ABI: lex_frame_grabber.h (generic frame grabber + subtitle extractor).
+module CLexinemaFrameGrabber {
+    header "lex_frame_grabber.h"
+    export *
+}

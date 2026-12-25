@@ -1,48 +1,24 @@
-# Miscellaneous
-*.class
-*.log
-*.pyc
-*.swp
-.DS_Store
-.atom/
+# --- Vendored binary frameworks (restored by Scripts/setup_frameworks.sh) ---
+Vendor/
+
+# --- Swift Package Manager ---
 .build/
-.buildlog/
-.history
-.svn/
 .swiftpm/
-migrate_working_dir/
+Packages/LexinemaKit/.build/
+Packages/LexinemaKit/.swiftpm/
 
-# IntelliJ related
-*.iml
-*.ipr
-*.iws
+# --- Xcode build products & user data ---
+App/build/
+App/.derived/
+build/
+*.xcuserdata
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+
+# --- macOS & editor noise ---
+.DS_Store
+*.swp
+*.log
 .idea/
-
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins-dependencies
-.pub-cache/
-.pub/
-/build/
-/coverage/
-
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
-
-# Widget Preview related
-.widget_preview/
+*.iml

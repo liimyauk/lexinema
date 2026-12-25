@@ -1,0 +1,528 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 46;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		EC59F93F163DF4EA7E803BB4 /* LexinemaKit in Frameworks */ = {isa = PBXBuildFile; productRef = 11BB34583D7FED27C71E6CD3 /* LexinemaKit */; };
+		001EE5C5AAC7B10CDEECFD82 /* Avcodec.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F4512092AB0C795E9019682E /* Avcodec.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		0196CF5BC8AC854196830970 /* Xml2.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 32D6580C248F23C6CDF52C91 /* Xml2.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		043E10446339FCDA9E571ABA /* Uchardet.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4FB854D2849C70A5001183E9 /* Uchardet.xcframework */; };
+		0A3E3B5B37F280359BBEAA15 /* Mbedx509.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 79FE3299C04B4B98994DCDE8 /* Mbedx509.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		194A56B58EACD41AD530FA21 /* Avformat.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9F32C2E36B55F528AD324D4E /* Avformat.xcframework */; };
+		1FE2DD7C854B9FA5B999AB4F /* Swresample.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6D93A950BBFF799ABEFAB5A8 /* Swresample.xcframework */; };
+		269D35C8E3D6E42772233217 /* Mpv.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 371E2B61E7F11DCE06FEE909 /* Mpv.xcframework */; };
+		2BB10B5E48E985E632A42036 /* Mbedcrypto.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 80709435B9C1EAC80666E122 /* Mbedcrypto.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		2EB1F4B6DF7ACF76286F0F08 /* Swresample.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6D93A950BBFF799ABEFAB5A8 /* Swresample.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		328187122D0BA0558913CB07 /* Xml2.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 32D6580C248F23C6CDF52C91 /* Xml2.xcframework */; };
+		34800387466C045FD74B124A /* Fribidi.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 68EF0743D86CFFBEC1BF9B42 /* Fribidi.xcframework */; };
+		352BC7BB9A0F53A1578DA633 /* AppMenuBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97538079A39641C184BB7A43 /* AppMenuBuilder.swift */; };
+		399F044DA2C111458375D22B /* Mbedcrypto.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 80709435B9C1EAC80666E122 /* Mbedcrypto.xcframework */; };
+		556D3D988D10C4A6021DD99B /* Avfilter.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 9C47E38E13A8C158DF31D91A /* Avfilter.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		5AEC3539876FDF7371CA86E2 /* Harfbuzz.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = DCBB3513ED67B5A693C8FDEA /* Harfbuzz.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		60EED7D17E5E69A56EA667AF /* Mbedtls.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F11A45D8141E8D3FF06DC481 /* Mbedtls.xcframework */; };
+		60F30EF8AF3DF056A814DD1D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 89EECE0B90A58689BFBC9A9A /* Assets.xcassets */; };
+		641FD28B141C7A1AEBCFFA23 /* Ass.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6EF7BC6068F6D2394D337BEE /* Ass.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		66935D0D666A9FB8516EE4C4 /* Harfbuzz.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = DCBB3513ED67B5A693C8FDEA /* Harfbuzz.xcframework */; };
+		6D881BE6D66D3AB80E43056C /* Png16.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 776E2C5503FC32D3B0027C04 /* Png16.xcframework */; };
+		74FB56BFBA468F920BBDD52E /* LexinemaAppMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 183D05BFBEE14ABE03CE07B1 /* LexinemaAppMain.swift */; };
+		75D221368540B53970943242 /* Uchardet.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 4FB854D2849C70A5001183E9 /* Uchardet.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		78D8AF28A3DE9FFD295299AD /* Avutil.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 407AAFF6C510153721BD20EE /* Avutil.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		7D7C4D596113A79C9D52DFF1 /* Ass.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6EF7BC6068F6D2394D337BEE /* Ass.xcframework */; };
+		7DF0DFA699196B7C45B16B6F /* Cocoa.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E350F6FB9A205CE2F2E94C3D /* Cocoa.framework */; };
+		808775F3014632627BE17EC2 /* Avfilter.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9C47E38E13A8C158DF31D91A /* Avfilter.xcframework */; };
+		940A2A24F543F09FF656C6A6 /* Avutil.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 407AAFF6C510153721BD20EE /* Avutil.xcframework */; };
+		945791BED1DB987DA0AB3A14 /* Fribidi.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 68EF0743D86CFFBEC1BF9B42 /* Fribidi.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A1F96E76FBEBA901AC627E41 /* Png16.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 776E2C5503FC32D3B0027C04 /* Png16.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		A23586BE01C28F130A338A8A /* Mbedtls.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F11A45D8141E8D3FF06DC481 /* Mbedtls.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		B48BDF52B565E6F549719239 /* Freetype.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6451391DF48D7EFE922F4A0A /* Freetype.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		B96DC3DEA14B2DB7A1597687 /* Dav1d.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 50A405FF90ABE3702813D5D0 /* Dav1d.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		C3E9D477446F24896F050DA9 /* Avformat.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 9F32C2E36B55F528AD324D4E /* Avformat.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		D6DD38E6E963A63004FDC5CC /* WindowHostController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4D815E7BF4B5A67630BD266 /* WindowHostController.swift */; };
+		D775B4363C444D7630E9F398 /* Freetype.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6451391DF48D7EFE922F4A0A /* Freetype.xcframework */; };
+		DEB97F25EF9141CDA1575674 /* Swscale.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 20CE2461646575F906378A98 /* Swscale.xcframework */; };
+		DED75FFFCC469D8B5DA04456 /* Mbedx509.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 79FE3299C04B4B98994DCDE8 /* Mbedx509.xcframework */; };
+		E492E9A03181120455EA26E6 /* Mpv.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 371E2B61E7F11DCE06FEE909 /* Mpv.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		E7DCA58C080CBAF6FB627045 /* Dav1d.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 50A405FF90ABE3702813D5D0 /* Dav1d.xcframework */; };
+		EF8A12A5A76A418B22850E2C /* Avcodec.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = F4512092AB0C795E9019682E /* Avcodec.xcframework */; };
+		FD1465F85A54C0C28CA42A3F /* Swscale.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 20CE2461646575F906378A98 /* Swscale.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CBF7C308EB029A6D8DBB40DF /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				641FD28B141C7A1AEBCFFA23 /* Ass.xcframework in Embed Frameworks */,
+				001EE5C5AAC7B10CDEECFD82 /* Avcodec.xcframework in Embed Frameworks */,
+				556D3D988D10C4A6021DD99B /* Avfilter.xcframework in Embed Frameworks */,
+				C3E9D477446F24896F050DA9 /* Avformat.xcframework in Embed Frameworks */,
+				78D8AF28A3DE9FFD295299AD /* Avutil.xcframework in Embed Frameworks */,
+				B96DC3DEA14B2DB7A1597687 /* Dav1d.xcframework in Embed Frameworks */,
+				B48BDF52B565E6F549719239 /* Freetype.xcframework in Embed Frameworks */,
+				945791BED1DB987DA0AB3A14 /* Fribidi.xcframework in Embed Frameworks */,
+				5AEC3539876FDF7371CA86E2 /* Harfbuzz.xcframework in Embed Frameworks */,
+				2BB10B5E48E985E632A42036 /* Mbedcrypto.xcframework in Embed Frameworks */,
+				A23586BE01C28F130A338A8A /* Mbedtls.xcframework in Embed Frameworks */,
+				0A3E3B5B37F280359BBEAA15 /* Mbedx509.xcframework in Embed Frameworks */,
+				E492E9A03181120455EA26E6 /* Mpv.xcframework in Embed Frameworks */,
+				A1F96E76FBEBA901AC627E41 /* Png16.xcframework in Embed Frameworks */,
+				2EB1F4B6DF7ACF76286F0F08 /* Swresample.xcframework in Embed Frameworks */,
+				FD1465F85A54C0C28CA42A3F /* Swscale.xcframework in Embed Frameworks */,
+				75D221368540B53970943242 /* Uchardet.xcframework in Embed Frameworks */,
+				0196CF5BC8AC854196830970 /* Xml2.xcframework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		07DA9621657B074E14F0F28B /* Info.plist */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		183D05BFBEE14ABE03CE07B1 /* LexinemaAppMain.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = LexinemaAppMain.swift; sourceTree = "<group>"; };
+		20CE2461646575F906378A98 /* Swscale.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Swscale.xcframework; path = ../Vendor/Frameworks/Swscale.xcframework; sourceTree = "<group>"; };
+		32D6580C248F23C6CDF52C91 /* Xml2.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Xml2.xcframework; path = ../Vendor/Frameworks/Xml2.xcframework; sourceTree = "<group>"; };
+		371E2B61E7F11DCE06FEE909 /* Mpv.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Mpv.xcframework; path = ../Vendor/Frameworks/Mpv.xcframework; sourceTree = "<group>"; };
+		407AAFF6C510153721BD20EE /* Avutil.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Avutil.xcframework; path = ../Vendor/Frameworks/Avutil.xcframework; sourceTree = "<group>"; };
+		4FB854D2849C70A5001183E9 /* Uchardet.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Uchardet.xcframework; path = ../Vendor/Frameworks/Uchardet.xcframework; sourceTree = "<group>"; };
+		50A405FF90ABE3702813D5D0 /* Dav1d.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Dav1d.xcframework; path = ../Vendor/Frameworks/Dav1d.xcframework; sourceTree = "<group>"; };
+		6451391DF48D7EFE922F4A0A /* Freetype.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Freetype.xcframework; path = ../Vendor/Frameworks/Freetype.xcframework; sourceTree = "<group>"; };
+		68EF0743D86CFFBEC1BF9B42 /* Fribidi.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Fribidi.xcframework; path = ../Vendor/Frameworks/Fribidi.xcframework; sourceTree = "<group>"; };
+		6D93A950BBFF799ABEFAB5A8 /* Swresample.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Swresample.xcframework; path = ../Vendor/Frameworks/Swresample.xcframework; sourceTree = "<group>"; };
+		6EF7BC6068F6D2394D337BEE /* Ass.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Ass.xcframework; path = ../Vendor/Frameworks/Ass.xcframework; sourceTree = "<group>"; };
+		776E2C5503FC32D3B0027C04 /* Png16.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Png16.xcframework; path = ../Vendor/Frameworks/Png16.xcframework; sourceTree = "<group>"; };
+		79FE3299C04B4B98994DCDE8 /* Mbedx509.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Mbedx509.xcframework; path = ../Vendor/Frameworks/Mbedx509.xcframework; sourceTree = "<group>"; };
+		80709435B9C1EAC80666E122 /* Mbedcrypto.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Mbedcrypto.xcframework; path = ../Vendor/Frameworks/Mbedcrypto.xcframework; sourceTree = "<group>"; };
+		89EECE0B90A58689BFBC9A9A /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		8CB74C1B967BC9448973B7E1 /* Lexinema.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Lexinema.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		97538079A39641C184BB7A43 /* AppMenuBuilder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AppMenuBuilder.swift; sourceTree = "<group>"; };
+		9C47E38E13A8C158DF31D91A /* Avfilter.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Avfilter.xcframework; path = ../Vendor/Frameworks/Avfilter.xcframework; sourceTree = "<group>"; };
+		9F32C2E36B55F528AD324D4E /* Avformat.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Avformat.xcframework; path = ../Vendor/Frameworks/Avformat.xcframework; sourceTree = "<group>"; };
+		A4D815E7BF4B5A67630BD266 /* WindowHostController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WindowHostController.swift; sourceTree = "<group>"; };
+		CF2A32980AF0B9DBA070BA68 /* LexinemaDebug.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = LexinemaDebug.entitlements; sourceTree = "<group>"; };
+		DCBB3513ED67B5A693C8FDEA /* Harfbuzz.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Harfbuzz.xcframework; path = ../Vendor/Frameworks/Harfbuzz.xcframework; sourceTree = "<group>"; };
+		E350F6FB9A205CE2F2E94C3D /* Cocoa.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Cocoa.framework; path = Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.0.sdk/System/Library/Frameworks/Cocoa.framework; sourceTree = DEVELOPER_DIR; };
+		E9A34F7A5C997F6F2C41E1B6 /* Lexinema.entitlements */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.plist.entitlements; path = Lexinema.entitlements; sourceTree = "<group>"; };
+		F11A45D8141E8D3FF06DC481 /* Mbedtls.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Mbedtls.xcframework; path = ../Vendor/Frameworks/Mbedtls.xcframework; sourceTree = "<group>"; };
+		F4512092AB0C795E9019682E /* Avcodec.xcframework */ = {isa = PBXFileReference; includeInIndex = 1; name = Avcodec.xcframework; path = ../Vendor/Frameworks/Avcodec.xcframework; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		BD21E0731F84535B1654101C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				EC59F93F163DF4EA7E803BB4 /* LexinemaKit in Frameworks */,
+				7DF0DFA699196B7C45B16B6F /* Cocoa.framework in Frameworks */,
+				7D7C4D596113A79C9D52DFF1 /* Ass.xcframework in Frameworks */,
+				EF8A12A5A76A418B22850E2C /* Avcodec.xcframework in Frameworks */,
+				808775F3014632627BE17EC2 /* Avfilter.xcframework in Frameworks */,
+				194A56B58EACD41AD530FA21 /* Avformat.xcframework in Frameworks */,
+				940A2A24F543F09FF656C6A6 /* Avutil.xcframework in Frameworks */,
+				E7DCA58C080CBAF6FB627045 /* Dav1d.xcframework in Frameworks */,
+				D775B4363C444D7630E9F398 /* Freetype.xcframework in Frameworks */,
+				34800387466C045FD74B124A /* Fribidi.xcframework in Frameworks */,
+				66935D0D666A9FB8516EE4C4 /* Harfbuzz.xcframework in Frameworks */,
+				399F044DA2C111458375D22B /* Mbedcrypto.xcframework in Frameworks */,
+				60EED7D17E5E69A56EA667AF /* Mbedtls.xcframework in Frameworks */,
+				DED75FFFCC469D8B5DA04456 /* Mbedx509.xcframework in Frameworks */,
+				269D35C8E3D6E42772233217 /* Mpv.xcframework in Frameworks */,
+				6D881BE6D66D3AB80E43056C /* Png16.xcframework in Frameworks */,
+				1FE2DD7C854B9FA5B999AB4F /* Swresample.xcframework in Frameworks */,
+				DEB97F25EF9141CDA1575674 /* Swscale.xcframework in Frameworks */,
+				043E10446339FCDA9E571ABA /* Uchardet.xcframework in Frameworks */,
+				328187122D0BA0558913CB07 /* Xml2.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0EE38A52F3FE942E96A8065B /* OS X */ = {
+			isa = PBXGroup;
+			children = (
+				E350F6FB9A205CE2F2E94C3D /* Cocoa.framework */,
+			);
+			name = "OS X";
+			sourceTree = "<group>";
+		};
+		603F335D03B808E18536C4AB /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				8CB74C1B967BC9448973B7E1 /* Lexinema.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		74521279291C0C1EB108C279 = {
+			isa = PBXGroup;
+			children = (
+				603F335D03B808E18536C4AB /* Products */,
+				E0FA55D64850CC936CDEEEE4 /* Frameworks */,
+				E639448F9D0D67F1FB96D206 /* LexinemaApp */,
+				6EF7BC6068F6D2394D337BEE /* Ass.xcframework */,
+				F4512092AB0C795E9019682E /* Avcodec.xcframework */,
+				9C47E38E13A8C158DF31D91A /* Avfilter.xcframework */,
+				9F32C2E36B55F528AD324D4E /* Avformat.xcframework */,
+				407AAFF6C510153721BD20EE /* Avutil.xcframework */,
+				50A405FF90ABE3702813D5D0 /* Dav1d.xcframework */,
+				6451391DF48D7EFE922F4A0A /* Freetype.xcframework */,
+				68EF0743D86CFFBEC1BF9B42 /* Fribidi.xcframework */,
+				DCBB3513ED67B5A693C8FDEA /* Harfbuzz.xcframework */,
+				80709435B9C1EAC80666E122 /* Mbedcrypto.xcframework */,
+				F11A45D8141E8D3FF06DC481 /* Mbedtls.xcframework */,
+				79FE3299C04B4B98994DCDE8 /* Mbedx509.xcframework */,
+				371E2B61E7F11DCE06FEE909 /* Mpv.xcframework */,
+				776E2C5503FC32D3B0027C04 /* Png16.xcframework */,
+				6D93A950BBFF799ABEFAB5A8 /* Swresample.xcframework */,
+				20CE2461646575F906378A98 /* Swscale.xcframework */,
+				4FB854D2849C70A5001183E9 /* Uchardet.xcframework */,
+				32D6580C248F23C6CDF52C91 /* Xml2.xcframework */,
+			);
+			sourceTree = "<group>";
+		};
+		E0FA55D64850CC936CDEEEE4 /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				0EE38A52F3FE942E96A8065B /* OS X */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		E639448F9D0D67F1FB96D206 /* LexinemaApp */ = {
+			isa = PBXGroup;
+			children = (
+				97538079A39641C184BB7A43 /* AppMenuBuilder.swift */,
+				183D05BFBEE14ABE03CE07B1 /* LexinemaAppMain.swift */,
+				A4D815E7BF4B5A67630BD266 /* WindowHostController.swift */,
+				07DA9621657B074E14F0F28B /* Info.plist */,
+				E9A34F7A5C997F6F2C41E1B6 /* Lexinema.entitlements */,
+				CF2A32980AF0B9DBA070BA68 /* LexinemaDebug.entitlements */,
+				89EECE0B90A58689BFBC9A9A /* Assets.xcassets */,
+			);
+			name = LexinemaApp;
+			path = LexinemaApp;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		DE8E3D4CE447748FA2EAC0FF /* Lexinema */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4787D7779A82F6B03CF68DFC /* Build configuration list for PBXNativeTarget "Lexinema" */;
+			buildPhases = (
+				3A318D66BD22CF006C65A121 /* Sources */,
+				BD21E0731F84535B1654101C /* Frameworks */,
+				2C687ADF8BC4BD22BEFF2771 /* Resources */,
+				CBF7C308EB029A6D8DBB40DF /* Embed Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Lexinema;
+			packageProductDependencies = (
+				11BB34583D7FED27C71E6CD3 /* LexinemaKit */,
+			);
+			productName = Lexinema;
+			productReference = 8CB74C1B967BC9448973B7E1 /* Lexinema.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		C0A32408ACE738BD173D1A06 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				ORGANIZATIONNAME = Lexinema;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 3550F88BF7B2AA460EE1C22D /* Build configuration list for PBXProject "Lexinema" */;
+			compatibilityVersion = "Xcode 3.2";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 74521279291C0C1EB108C279;
+			minimizedProjectReferenceProxies = 0;
+			packageReferences = (
+				58A4DF55CA4D0B33D2ADA122 /* XCLocalSwiftPackageReference "LexinemaKit" */,
+			);
+			preferredProjectObjectVersion = 100;
+			productRefGroup = 603F335D03B808E18536C4AB /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				DE8E3D4CE447748FA2EAC0FF /* Lexinema */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		2C687ADF8BC4BD22BEFF2771 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				60F30EF8AF3DF056A814DD1D /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		3A318D66BD22CF006C65A121 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				352BC7BB9A0F53A1578DA633 /* AppMenuBuilder.swift in Sources */,
+				74FB56BFBA468F920BBDD52E /* LexinemaAppMain.swift in Sources */,
+				D6DD38E6E963A63004FDC5CC /* WindowHostController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		066A7BEA1757C3013B649500 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		105413A85649812BA2366EEE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = "$(ARCHS_STANDARD)";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = LexinemaApp/LexinemaDebug.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_LANGUAGE = en;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_TESTABILITY = YES;
+				FRAMEWORK_SEARCH_PATHS = "$(inherited)";
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LexinemaApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.3.0;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = app.lexinema.lexinema;
+				PRODUCT_COPYRIGHT = "Copyright © 2026 app.lexinema. All rights reserved.";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		16DF44220DC96155535F15A7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_STRICT_CONCURRENCY = complete;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		6DEDD09791ECE23236B9119F /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = (
+					arm64,
+					x86_64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = LexinemaApp/Lexinema.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_LANGUAGE = en;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				ENABLE_NS_ASSERTIONS = NO;
+				FRAMEWORK_SEARCH_PATHS = "$(inherited)";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = LexinemaApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MARKETING_VERSION = 1.3.0;
+				ONLY_ACTIVE_ARCH = NO;
+				PRODUCT_BUNDLE_IDENTIFIER = app.lexinema.lexinema;
+				PRODUCT_COPYRIGHT = "Copyright © 2026 app.lexinema. All rights reserved.";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		3550F88BF7B2AA460EE1C22D /* Build configuration list for PBXProject "Lexinema" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				16DF44220DC96155535F15A7 /* Debug */,
+				066A7BEA1757C3013B649500 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4787D7779A82F6B03CF68DFC /* Build configuration list for PBXNativeTarget "Lexinema" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6DEDD09791ECE23236B9119F /* Release */,
+				105413A85649812BA2366EEE /* Debug */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		58A4DF55CA4D0B33D2ADA122 /* XCLocalSwiftPackageReference "LexinemaKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../Packages/LexinemaKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		11BB34583D7FED27C71E6CD3 /* LexinemaKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 58A4DF55CA4D0B33D2ADA122 /* XCLocalSwiftPackageReference "LexinemaKit" */;
+			productName = LexinemaKit;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = C0A32408ACE738BD173D1A06 /* Project object */;
+}

@@ -1,0 +1,16 @@
+// CLibMPV — libmpv C API (client.h / render.h / render_gl.h / stream_cb.h).
+//
+// The headers are copied verbatim from media_kit_video 1.3.1 into include/mpv/
+// by Scripts/setup_frameworks.sh. The module links the universal Mpv.xcframework
+// (plus its FFmpeg/uchardet dependencies) through @rpath, so the same module
+// works in `swift test` (rpath injected via Package.swift linkerSettings) and
+// inside Lexinema.app (Contents/Frameworks, embedded & signed by the Xcode app).
+//
+// `mpv/client.h` is the only header exposed by the umbrella: render_gl.h pulls
+// OpenGL headers and render.h/stream_cb.h are self-contained C declarations a
+// Swift module can import transitively via client.h's own includes. Keeping the
+// umbrella narrow avoids dragging OpenGL into every importer.
+module CLibMPV {
+    umbrella header "mpv_umbrella.h"
+    export *
+}

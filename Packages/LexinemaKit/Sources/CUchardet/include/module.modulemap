@@ -1,0 +1,9 @@
+// CUchardet — uchardet C API (character encoding detection).
+//
+// The Uchardet.xcframework from media_kit_libs_macos_video 1.1.4 ships without
+// headers; include/uchardet.h declares the five exported functions plus
+// uchardet_reset. The module links Uchardet.xcframework via @rpath.
+module CUchardet {
+    header "uchardet.h"
+    export *
+}

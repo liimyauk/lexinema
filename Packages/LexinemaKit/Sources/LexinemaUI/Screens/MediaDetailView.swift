@@ -1,0 +1,807 @@
+import LexinemaCore
+import LexinemaDatabase
+import LexinemaSources
+import LexinemaState
+import SwiftUI
+
+/// Media detail page supporting both remote catalog items (`Movie` / `Series` / `Season` / `Episode`)
+/// and local SQLite library entries (`localEntryId`).
+public struct MediaDetailView: View {
+    @Environment(\.lexTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    public let appState: AppState
+    public let sourceId: String?
+    public let initialRemoteItem: CatalogItem?
+    public let localEntryId: Int?
+    public let onNavigate: ((MainNavigationDestination) -> Void)?
+
+    // Remote state
+    @State private var item: CatalogItem?
+    @State private var detail: CatalogItemDetail?
+    @State private var episodes: [CatalogItem] = []
+    @State private var similar: [CatalogItem] = []
+    @State private var selectedSeason: Int?
+    @State private var selectedVersionIndex = 0
+    @State private var isLoading = true
+    @State private var isToggling = false
+    @State private var errorMessage: String?
+
+    // Local SQLite state
+    @State private var localEntry: EntryRow?
+    @State private var localVersion: VersionRow?
+    @State private var localUserData: UserData?
+    @State private var localSeasons: [EntryRow] = []
+    @State private var localEpisodesBySeason: [Int: [LibraryEntryRow]] = [:]
+    @State private var selectedLocalSeasonId: Int?
+
+    public init(
+        appState: AppState,
+        sourceId: String,
+        item: CatalogItem,
+        onNavigate: ((MainNavigationDestination) -> Void)? = nil
+    ) {
+        self.appState = appState
+        self.sourceId = sourceId
+        self.initialRemoteItem = item
+        self.localEntryId = nil
+        self.onNavigate = onNavigate
+        self._item = State(initialValue: item)
+    }
+
+    public init(
+        appState: AppState,
+        localEntryId: Int,
+        onNavigate: ((MainNavigationDestination) -> Void)? = nil
+    ) {
+        self.appState = appState
+        self.sourceId = nil
+        self.initialRemoteItem = nil
+        self.localEntryId = localEntryId
+        self.onNavigate = onNavigate
+    }
+
+    private var isZh: Bool { S.currentLanguage == .simplifiedChinese }
+    private var isLocalMode: Bool { localEntryId != nil }
+
+    public var body: some View {
+        ZStack(alignment: .topLeading) {
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 28) {
+                    if isLocalMode {
+                        localBody
+                    } else {
+                        remoteBody
+                    }
+                }
+                .padding(.bottom, LexSpace.xxl)
+            }
+            .ignoresSafeArea(edges: .top)
+
+            // Floating back button
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.isLight ? theme.palette.textPrimary : .white)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        Circle()
+                            .fill(theme.isLight ? Color.white.opacity(0.82) : Color.black.opacity(0.48))
+                            .overlay(Circle().strokeBorder(.white.opacity(0.2), lineWidth: 0.75))
+                    )
+            }
+            .buttonStyle(.plain)
+            .help(S.back)
+            .padding(.leading, 20)
+            .padding(.top, 22)
+        }
+        .background(theme.palette.background)
+        .toolbar(.hidden, for: .automatic)
+        .task {
+            if isLocalMode {
+                loadLocal()
+            } else {
+                await loadRemote()
+            }
+        }
+    }
+
+    // MARK: - Remote Body
+
+    @ViewBuilder
+    private var remoteBody: some View {
+        if let item {
+            let heroURL = detail?.backdropUrls.first ?? item.backdropUrl ?? item.stillUrl ?? item.posterUrl
+            let genres = detail?.genres.isEmpty == false ? detail!.genres : item.genres
+            let rating = detail?.communityRating ?? item.communityRating
+            let official = detail?.officialRating ?? item.officialRating
+            let runtime = ServerItemPlaybackHelper.formatRuntimeTicks(item.runTimeTicks)
+
+            heroSection(
+                backdropURL: heroURL,
+                posterURL: item.posterUrl,
+                headers: item.headers,
+                title: item.title,
+                year: item.year,
+                runtime: runtime,
+                rating: rating,
+                officialRating: official,
+                genres: genres,
+                overview: item.overview,
+                versions: item.mediaVersions,
+                isFavorite: item.favorite,
+                isPlayed: item.played,
+                hasResume: item.hasResume || (item.isFolder && primaryRemoteEpisode?.hasResume == true),
+                localRevealPath: nil,
+                onPlayPrimary: { playRemotePrimary(resume: true) },
+                onPlayFromStart: { playRemotePrimary(resume: false) },
+                onToggleFavorite: { Task { await toggleRemoteFavorite() } },
+                onTogglePlayed: { Task { await toggleRemotePlayed() } }
+            )
+
+            if isLoading && episodes.isEmpty && (detail == nil) {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(isZh ? "加载详情…" : "Loading details…")
+                        .font(LexType.footnote)
+                        .foregroundStyle(theme.palette.textSecondary)
+                }
+                .padding(.horizontal, LexSpace.gutter)
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(LexType.footnote)
+                    .foregroundStyle(LexTheme.danger)
+                    .padding(.horizontal, LexSpace.gutter)
+            }
+
+            if item.isFolder && !episodes.isEmpty {
+                remoteEpisodesSection
+            }
+
+            if let people = detail?.people, !people.isEmpty {
+                castShelf(people: people)
+            }
+
+            if !similar.isEmpty, let sourceId {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeaderRow(title: isZh ? "更多类似" : "More Like This")
+                    HorizontalShelfScroll(items: similar, itemWidth: 140) { sim in
+                        CatalogCardView(
+                            item: sim,
+                            style: .poster,
+                            imageCache: appState.imageCache,
+                            posterStore: appState.library.posterStore,
+                            onPlay: {
+                                Task {
+                                    await ServerItemPlaybackHelper.playCatalogItem(
+                                        appState: appState,
+                                        sourceId: sourceId,
+                                        item: sim
+                                    )
+                                }
+                            },
+                            onDetails: {
+                                onNavigate?(.mediaDetail(sourceId: sourceId, item: sim))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Local Body
+
+    @ViewBuilder
+    private var localBody: some View {
+        if let entry = localEntry {
+            let runtime = entry.runtimeMs.flatMap { $0 > 0 ? ServerItemPlaybackHelper.formatRuntimeTicks($0 * 10_000) : nil }
+            let isFav = localUserData?.favorite ?? false
+            let isPlayed = localUserData?.played ?? false
+            let hasResume = (localUserData?.positionMs ?? 0) > 0 && !isPlayed
+
+            heroSection(
+                backdropURL: entry.backdropRef ?? entry.posterRef,
+                posterURL: entry.posterRef,
+                headers: [:],
+                title: entry.title,
+                year: entry.year,
+                runtime: runtime,
+                rating: entry.communityRating,
+                officialRating: nil,
+                genres: [],
+                overview: entry.overview,
+                versions: [],
+                isFavorite: isFav,
+                isPlayed: isPlayed,
+                hasResume: hasResume,
+                localRevealPath: localVersion?.remoteKey,
+                onPlayPrimary: {
+                    if let id = entry.id {
+                        ServerItemPlaybackHelper.playLocalEntry(appState: appState, entryId: id, resume: true)
+                    }
+                },
+                onPlayFromStart: {
+                    if let id = entry.id {
+                        ServerItemPlaybackHelper.playLocalEntry(appState: appState, entryId: id, resume: false)
+                    }
+                },
+                onToggleFavorite: { toggleLocalFavorite() },
+                onTogglePlayed: { toggleLocalPlayed() }
+            )
+
+            if entry.kind == "series" && !localSeasons.isEmpty {
+                localEpisodesSection(seriesTitle: entry.title)
+            }
+        } else {
+            EmptyStateView(
+                systemImage: "film",
+                title: isZh ? "未找到本地条目" : "Local entry not found"
+            )
+            .padding(.top, 80)
+        }
+    }
+
+    // MARK: - Hero Section
+
+    @ViewBuilder
+    private func heroSection(
+        backdropURL: String?,
+        posterURL: String?,
+        headers: [String: String],
+        title: String,
+        year: Int?,
+        runtime: String?,
+        rating: Double?,
+        officialRating: String?,
+        genres: [String],
+        overview: String?,
+        versions: [MediaVersion],
+        isFavorite: Bool,
+        isPlayed: Bool,
+        hasResume: Bool,
+        localRevealPath: String?,
+        onPlayPrimary: @escaping () -> Void,
+        onPlayFromStart: @escaping () -> Void,
+        onToggleFavorite: @escaping () -> Void,
+        onTogglePlayed: @escaping () -> Void
+    ) -> some View {
+        ZStack(alignment: .bottomLeading) {
+            // Backdrop
+            GeometryReader { geo in
+                if let backdropURL, !backdropURL.isEmpty {
+                    CachedRemoteImage(
+                        url: backdropURL,
+                        fallbackURL: posterURL,
+                        headers: headers,
+                        contentMode: .fill,
+                        maxPixelSize: 1440,
+                        imageCache: appState.imageCache,
+                        posterStore: appState.library.posterStore
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                } else {
+                    LinearGradient(
+                        colors: [Color(rgb: 0x1F2230), Color(rgb: 0x0E1016)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+            }
+            .frame(height: 410)
+
+            // Scrim + bottom blend
+            LinearGradient(
+                stops: [
+                    .init(color: .black.opacity(0.25), location: 0.0),
+                    .init(color: theme.palette.background.opacity(0.55), location: 0.55),
+                    .init(color: theme.palette.background.opacity(0.92), location: 0.86),
+                    .init(color: theme.palette.background, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 410)
+
+            HStack(alignment: .bottom, spacing: 24) {
+                // Poster
+                CachedRemoteImage(
+                    url: posterURL,
+                    headers: headers,
+                    contentMode: .fill,
+                    maxPixelSize: 560,
+                    imageCache: appState.imageCache,
+                    posterStore: appState.library.posterStore
+                )
+                .frame(width: 170, height: 255)
+                .background(theme.palette.card)
+                .clipShape(RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+                        .strokeBorder(.white.opacity(0.18), lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(0.45), radius: 22, x: 0, y: 10)
+
+                // Metadata + Actions
+                VStack(alignment: .leading, spacing: 11) {
+                    Text(title)
+                        .font(LexType.display)
+                        .foregroundStyle(theme.palette.textPrimary)
+                        .lineLimit(2)
+
+                    HStack(spacing: 10) {
+                        if let year, year > 0 {
+                            metaBadge("\(year)")
+                        }
+                        if let runtime {
+                            metaBadge(runtime)
+                        }
+                        if let rating, rating > 0 {
+                            HStack(spacing: 3) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color(rgb: 0xFFB020))
+                                Text(String(format: "%.1f", rating))
+                                    .font(LexType.tabularFootnote.weight(.semibold))
+                            }
+                            .foregroundStyle(theme.palette.textPrimary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(theme.palette.card.opacity(0.85)))
+                        }
+                        if let officialRating, !officialRating.isEmpty {
+                            metaBadge(officialRating)
+                        }
+                    }
+
+                    if !genres.isEmpty {
+                        Text(genres.prefix(4).joined(separator: " · "))
+                            .font(LexType.footnote.weight(.medium))
+                            .foregroundStyle(theme.palette.textSecondary)
+                    }
+
+                    if let overview, !overview.isEmpty {
+                        Text(overview)
+                            .font(LexType.body)
+                            .foregroundStyle(theme.palette.textSecondary)
+                            .lineLimit(4)
+                            .frame(maxWidth: 640, alignment: .leading)
+                    }
+
+                    if versions.count > 1 {
+                        HStack(spacing: 8) {
+                            Text(isZh ? "版本" : "Version")
+                                .font(LexType.caption.weight(.semibold))
+                                .foregroundStyle(theme.palette.textSecondary)
+                            Picker("", selection: $selectedVersionIndex) {
+                                ForEach(Array(versions.enumerated()), id: \.offset) { idx, ver in
+                                    Text(ver.displayLabel).tag(idx)
+                                }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 340)
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Button(action: onPlayPrimary) {
+                            Label(
+                                hasResume ? (isZh ? "继续播放" : "Resume") : (isZh ? "立即播放" : "Play"),
+                                systemImage: "play.fill"
+                            )
+                            .font(LexType.body.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 22)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(theme.accent))
+                        }
+                        .buttonStyle(.plain)
+
+                        if hasResume {
+                            Button(action: onPlayFromStart) {
+                                Label(S.playFromStart, systemImage: "arrow.counterclockwise")
+                                    .font(LexType.body.weight(.semibold))
+                                    .foregroundStyle(theme.palette.textPrimary)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .background(
+                                        Capsule()
+                                            .fill(theme.palette.card.opacity(0.9))
+                                            .overlay(Capsule().strokeBorder(theme.palette.divider, lineWidth: 0.75))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        circleIconButton(
+                            systemImage: isFavorite ? "heart.fill" : "heart",
+                            active: isFavorite,
+                            help: isFavorite ? S.removeFavorite : S.addFavorite,
+                            action: onToggleFavorite
+                        )
+
+                        circleIconButton(
+                            systemImage: isPlayed ? "checkmark.circle.fill" : "checkmark.circle",
+                            active: isPlayed,
+                            help: isPlayed ? S.markUnwatched : S.markWatched,
+                            action: onTogglePlayed
+                        )
+
+                        if let revealPath = localRevealPath, !revealPath.isEmpty {
+                            circleIconButton(
+                                systemImage: "folder",
+                                active: false,
+                                help: S.revealInFileManager
+                            ) {
+                                appState.library.revealInFinder(path: revealPath)
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                }
+            }
+            .padding(.horizontal, LexSpace.gutter)
+            .padding(.bottom, 16)
+        }
+    }
+
+    private func metaBadge(_ text: String) -> some View {
+        Text(text)
+            .font(LexType.tabularCaption.weight(.semibold))
+            .foregroundStyle(theme.palette.textPrimary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(theme.palette.card.opacity(0.85))
+                    .overlay(Capsule().strokeBorder(theme.palette.divider, lineWidth: 0.5))
+            )
+    }
+
+    private func circleIconButton(
+        systemImage: String,
+        active: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(active ? theme.accent : theme.palette.textPrimary)
+                .frame(width: 36, height: 36)
+                .lexinemaCircleButtonSurface(theme: theme, active: active)
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .disabled(isToggling)
+    }
+
+    // MARK: - Episodes & Cast
+
+    private var remoteSeasons: [Int] {
+        let unique = Set(episodes.compactMap(\.seasonNumber))
+        return unique.sorted { a, b in
+            if a == 0 && b != 0 { return false }
+            if b == 0 && a != 0 { return true }
+            return a < b
+        }
+    }
+
+    private var visibleRemoteEpisodes: [CatalogItem] {
+        let list = selectedSeason == nil
+            ? episodes
+            : episodes.filter { $0.seasonNumber == selectedSeason }
+        return list.sorted { a, b in
+            let sa = a.seasonNumber ?? Int.max
+            let sb = b.seasonNumber ?? Int.max
+            if sa != sb { return sa < sb }
+            let ea = a.episodeNumber ?? Int.max
+            let eb = b.episodeNumber ?? Int.max
+            if ea != eb { return ea < eb }
+            return a.title < b.title
+        }
+    }
+
+    private var primaryRemoteEpisode: CatalogItem? {
+        let eps = visibleRemoteEpisodes
+        return eps.first(where: \.hasResume) ?? eps.first(where: { !$0.played }) ?? eps.first
+    }
+
+    private var remoteEpisodesSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Text(S.episodesLabel)
+                    .font(LexType.headline)
+                    .foregroundStyle(theme.palette.textPrimary)
+                if remoteSeasons.count > 1 {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(remoteSeasons, id: \.self) { season in
+                                let selected = (selectedSeason == season)
+                                Button {
+                                    withAnimation(LexMotion.fast) { selectedSeason = season }
+                                } label: {
+                                    Text(season == 0 ? (isZh ? "特别篇" : "Specials") : (isZh ? "第 \(season) 季" : "Season \(season)"))
+                                        .font(LexType.caption.weight(selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? .white : theme.palette.textSecondary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 5)
+                                        .background(Capsule().fill(selected ? theme.accent : theme.palette.card))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, LexSpace.gutter)
+
+            let eps = visibleRemoteEpisodes
+            HorizontalShelfScroll(items: eps, itemWidth: 252) { ep in
+                CatalogCardView(
+                    title: ep.episodeNumber.map { "\(isZh ? "第\($0)集" : "E\($0)") · \(cleanCatalogEpisodeName(ep, isZh: isZh))" } ?? ep.title,
+                    subtitle: ServerItemPlaybackHelper.formatRuntimeTicks(ep.runTimeTicks),
+                    imageURL: ep.stillUrl ?? ep.backdropUrl ?? ep.posterUrl,
+                    fallbackImageURL: ep.posterUrl,
+                    headers: ep.headers,
+                    style: .landscape,
+                    progress: catalogProgressOf(ep),
+                    isPlayed: ep.played,
+                    cornerBadge: formatEpisodeCode(season: ep.seasonNumber, episode: ep.episodeNumber),
+                    imageCache: appState.imageCache,
+                    posterStore: appState.library.posterStore,
+                    onPlay: {
+                        guard let sourceId else { return }
+                        Task {
+                            await ServerItemPlaybackHelper.playCatalogItem(
+                                appState: appState,
+                                sourceId: sourceId,
+                                item: ep,
+                                seasonEpisodes: eps
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private func localEpisodesSection(seriesTitle: String) -> some View {
+        let activeSeasonId = selectedLocalSeasonId ?? localSeasons.first?.id ?? 0
+        let rows = localEpisodesBySeason[activeSeasonId] ?? []
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Text(S.episodesLabel)
+                    .font(LexType.headline)
+                    .foregroundStyle(theme.palette.textPrimary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(localSeasons, id: \.id) { season in
+                            let sid = season.id ?? 0
+                            let selected = (sid == activeSeasonId)
+                            Button {
+                                selectedLocalSeasonId = sid
+                            } label: {
+                                Text(season.title.isEmpty ? (isZh ? "第 \(season.indexNumber ?? 1) 季" : "Season \(season.indexNumber ?? 1)") : season.title)
+                                    .font(LexType.caption.weight(selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? .white : theme.palette.textSecondary)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(selected ? theme.accent : theme.palette.card))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, LexSpace.gutter)
+
+            let columns = [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 14, alignment: .top)]
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
+                ForEach(rows, id: \.entryId) { row in
+                    CatalogCardView(
+                        title: row.title,
+                        subtitle: row.indexNumber.map { isZh ? "第 \($0) 集" : "Episode \($0)" },
+                        imageURL: row.posterRef,
+                        style: .landscape,
+                        isPlayed: row.played,
+                        localPathForReveal: row.remoteKey,
+                        imageCache: appState.imageCache,
+                        posterStore: appState.library.posterStore,
+                        onPlay: {
+                            let queue = ServerItemPlaybackHelper.buildLocalEpisodeQueue(
+                                seriesTitle: seriesTitle,
+                                targetEntryId: row.entryId,
+                                rows: rows
+                            )
+                            appState.playbackQueue.play(items: queue.items, startIndex: queue.startIndex, openWindow: true)
+                        },
+                        onRevealInFinder: { appState.library.revealInFinder(path: $0) }
+                    )
+                }
+            }
+            .padding(.horizontal, LexSpace.gutter)
+        }
+    }
+
+    private func castShelf(people: [CatalogPerson]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeaderRow(title: isZh ? "演职人员" : "Cast & Crew")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(people) { person in
+                        Button {
+                            if let sourceId {
+                                onNavigate?(.person(sourceId: sourceId, person: person))
+                            }
+                        } label: {
+                            VStack(spacing: 6) {
+                                CachedRemoteImage(
+                                    url: person.imageUrl,
+                                    contentMode: .fill,
+                                    maxPixelSize: 220,
+                                    imageCache: appState.imageCache,
+                                    posterStore: appState.library.posterStore
+                                )
+                                .frame(width: 72, height: 72)
+                                .background(theme.palette.card)
+                                .clipShape(Circle())
+                                .overlay(Circle().strokeBorder(theme.palette.divider, lineWidth: 0.75))
+
+                                Text(person.name)
+                                    .font(LexType.caption.weight(.semibold))
+                                    .foregroundStyle(theme.palette.textPrimary)
+                                    .lineLimit(1)
+                                Text(person.role ?? person.typeLabel)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(theme.palette.textSecondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 84)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, LexSpace.gutter)
+            }
+        }
+    }
+
+    // MARK: - Loaders & Actions
+
+    private func loadRemote() async {
+        guard let sourceId, let initial = item else {
+            isLoading = false
+            return
+        }
+        isLoading = true
+        errorMessage = nil
+        do {
+            guard let src = await ServerItemPlaybackHelper.serverSource(appState: appState, sourceId: sourceId) else {
+                isLoading = false
+                errorMessage = S.serverUnavailable
+                return
+            }
+            if let fetchedDetail = try? await src.itemDetail(itemId: initial.id) {
+                detail = fetchedDetail
+                item = fetchedDetail.item
+                selectedVersionIndex = 0
+            }
+            if initial.isFolder {
+                let eps = try await src.catalogEpisodes(parentId: initial.id, recursive: initial.isSeries)
+                episodes = eps
+                selectedSeason = remoteSeasons.first
+            }
+            if let sim = try? await src.similarItems(itemId: initial.id) {
+                similar = sim
+            }
+            isLoading = false
+        } catch {
+            isLoading = false
+            errorMessage = initial.isFolder ? S.episodeLoadFailed : S.detailLoadFailed
+        }
+    }
+
+    private func loadLocal() {
+        guard let entryId = localEntryId else { return }
+        let media = appState.library.media
+        guard let entry = media.entryById(entryId) else { return }
+        localEntry = entry
+        localUserData = media.userData(entryId)
+
+        if entry.kind == "series" {
+            let seasons = media.seasons(of: entryId)
+            localSeasons = seasons
+            var bySeason: [Int: [LibraryEntryRow]] = [:]
+            let allRows = media.episodePlaybackRowsOf(entryId)
+            for season in seasons {
+                guard let sid = season.id else { continue }
+                bySeason[sid] = allRows.filter { $0.parentEntryId == sid }
+            }
+            if seasons.isEmpty && !allRows.isEmpty {
+                let pseudoSeason = EntryRow(id: entryId, kind: "season", title: isZh ? "全部剧集" : "Episodes", indexNumber: 1)
+                localSeasons = [pseudoSeason]
+                bySeason[entryId] = allRows
+            }
+            localEpisodesBySeason = bySeason
+            selectedLocalSeasonId = localSeasons.first?.id
+        } else {
+            let row = media.libraryRows(topLevelOnly: false, limit: 1000).first(where: { $0.entryId == entryId })
+            localVersion = row?.versionId.flatMap { media.versionById($0) }
+        }
+        isLoading = false
+    }
+
+    private func playRemotePrimary(resume: Bool) {
+        guard let sourceId, let item else { return }
+        Task {
+            if item.isFolder, let ep = primaryRemoteEpisode {
+                await ServerItemPlaybackHelper.playCatalogItem(
+                    appState: appState,
+                    sourceId: sourceId,
+                    item: ep,
+                    seasonEpisodes: visibleRemoteEpisodes,
+                    resume: resume
+                )
+            } else {
+                await ServerItemPlaybackHelper.playCatalogItem(
+                    appState: appState,
+                    sourceId: sourceId,
+                    item: item,
+                    versionIndex: selectedVersionIndex,
+                    resume: resume
+                )
+            }
+        }
+    }
+
+    private func toggleRemoteFavorite() async {
+        guard let sourceId, let current = item, !isToggling else { return }
+        isToggling = true
+        defer { isToggling = false }
+        if let updated = await ServerItemPlaybackHelper.toggleFavorite(
+            appState: appState,
+            sourceId: sourceId,
+            item: current
+        ) {
+            item?.favorite = updated
+        }
+    }
+
+    private func toggleRemotePlayed() async {
+        guard let sourceId, let current = item, !isToggling else { return }
+        isToggling = true
+        defer { isToggling = false }
+        if let updated = await ServerItemPlaybackHelper.togglePlayed(
+            appState: appState,
+            sourceId: sourceId,
+            item: current
+        ) {
+            item?.played = updated
+        }
+    }
+
+    private func toggleLocalFavorite() {
+        guard let id = localEntry?.id else { return }
+        let next = !(localUserData?.favorite ?? false)
+        Task {
+            _ = try? await appState.library.toggleFavorite(entryId: id, favorite: next)
+            localUserData = appState.library.media.userData(id)
+        }
+    }
+
+    private func toggleLocalPlayed() {
+        guard let id = localEntry?.id else { return }
+        let next = !(localUserData?.played ?? false)
+        Task {
+            _ = try? await appState.library.togglePlayed(entryId: id, played: next)
+            localUserData = appState.library.media.userData(id)
+        }
+    }
+}
