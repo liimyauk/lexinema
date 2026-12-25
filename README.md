@@ -1,5 +1,9 @@
 # Lexinema
 
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+![Platform: macOS 14.0+](https://img.shields.io/badge/macOS-14.0%2B-informational.svg)
+![Swift 6](https://img.shields.io/badge/Swift-6.0-orange.svg)
+
 原生 **Swift 6 + SwiftUI + AppKit** 打造的 macOS 媒体库与沉浸式视频播放器（**macOS 14.0+**，**Apple Silicon & Intel Universal**）。
 
 支持本地文件夹与多协议远程媒体源、Emby / Jellyfin / Plex 媒体服务器聚合、原生 libmpv 硬件解码播放、双语字幕悬停查词与单句精听、高帧率弹幕渲染以及片头/片尾智能跳过。
@@ -106,8 +110,10 @@
 │   ├── contract/
 │   ├── evidence/
 │   └── snapshots/
-└── Vendor/                          # gitignored：setup_frameworks.sh 拉取的二进制框架
-    └── Frameworks/                  # 18 个 Universal (arm64 + x86_64) XCFramework
+├── Vendor/                          # gitignored：setup_frameworks.sh 拉取的二进制框架
+│   └── Frameworks/                  # 18 个 Universal (arm64 + x86_64) XCFramework
+├── LICENSE                          # GNU General Public License v3.0
+└── README.md
 ```
 
 ### `LexinemaKit` 分层模块
@@ -209,3 +215,16 @@ xcodebuild -project App/Lexinema.xcodeproj \
   - `logs/`：按天滚动日志目录
   - 播放缓存目录
 - **SQLite Schema 版本**：`PRAGMA user_version = 9`（**13 张表 + 9 个索引**），与旧版本数据完全向后兼容，支持从历史版本平滑迁移。
+
+---
+
+## 开源协议
+
+本项目基于 **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** 开源。你可以自由使用、修改和再分发本项目代码，但任何基于本项目的衍生作品在分发时同样须遵守 GPL-3.0 协议并公开源码。
+
+### 第三方依赖许可说明
+构建与运行期间动态链接的预编译框架（由 `Scripts/setup_frameworks.sh` 从 `media-kit/libmpv-darwin-build` 获取）各自遵循其上游开源协议，包括但不限于：
+- **libmpv**：LGPL-2.1+（以 `-Dgpl=false` 构建）
+- **FFmpeg 6.0**：LGPL-3.0（以 `--enable-shared --enable-version3` 构建）
+- **uchardet**：MPL-1.1 / GPL-2.0 / LGPL-2.1
+- **libass / FreeType / FriBidi / HarfBuzz / dav1d / libpng / libxml2 / mbedTLS**：各自上游宽松或弱 Copyleft 协议（ISC / FTL / LGPL / MIT / BSD / Apache-2.0）
