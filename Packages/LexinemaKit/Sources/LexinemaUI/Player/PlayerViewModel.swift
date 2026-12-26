@@ -308,6 +308,9 @@ public final class PlayerViewModel {
     @ObservationIgnored private var activeCustomUserAgent: String?
     @ObservationIgnored private var activeExternalSubtitles: [JellyfinExternalSubtitleStream] = []
     @ObservationIgnored private var activePlaySessionId: String?
+    @ObservationIgnored private var activeMediaSourceId: String?
+    @ObservationIgnored private var lastPersistedTechSpecsByKey: [String: MediaTechSpecs] = [:]
+    @ObservationIgnored private let techSpecsCache: MediaTechSpecsCache
     @ObservationIgnored private var isRemoteDirectPreview: Bool = false
     @ObservationIgnored private var streamRecoveryAttempts: Int = 0
     @ObservationIgnored private var lastRecoveryPositionSec: Double = 0
@@ -370,7 +373,8 @@ public final class PlayerViewModel {
         controlsHideNs: UInt64 = PlayerViewModel.defaultControlsHideNs,
         nowProvider: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         playCallbackOverride: (@MainActor () -> Void)? = nil,
-        pauseCallbackOverride: (@MainActor () -> Void)? = nil
+        pauseCallbackOverride: (@MainActor () -> Void)? = nil,
+        techSpecsCache: MediaTechSpecsCache = .shared
     ) {
         self.appState = appState
         self.autoCreateEngine = autoCreateEngine
@@ -382,6 +386,7 @@ public final class PlayerViewModel {
         self.nowProvider = nowProvider
         self.playCallbackOverride = playCallbackOverride
         self.pauseCallbackOverride = pauseCallbackOverride
+        self.techSpecsCache = techSpecsCache
 
         self.baseVolume = appState.settings.volume
         self.preMuteVolume = appState.settings.volume > 0 ? appState.settings.volume : 100.0
@@ -622,6 +627,8 @@ public final class PlayerViewModel {
         }
         activeStreamTarget = nil
         activeTargetThroughCache = false
+        activeMediaSourceId = nil
+        lastPersistedTechSpecsByKey.removeAll()
         isRemoteStream = false
         appState.playbackQueue.isActivelyPlaying = false
 
@@ -672,6 +679,8 @@ public final class PlayerViewModel {
         }
         activeStreamTarget = nil
         activeTargetThroughCache = false
+        activeMediaSourceId = nil
+        lastPersistedTechSpecsByKey.removeAll()
         isRemoteStream = false
         appState.playbackQueue.isActivelyPlaying = false
 
@@ -902,6 +911,8 @@ public final class PlayerViewModel {
         activeCustomUserAgent = nil
         activeExternalSubtitles = []
         activePlaySessionId = nil
+        activeMediaSourceId = nil
+        lastPersistedTechSpecsByKey.removeAll()
         isRemoteDirectPreview = false
         autoFittedItemKey = nil
         restoredTracksForItemKey = nil
@@ -982,6 +993,7 @@ public final class PlayerViewModel {
                 self.activeCustomUserAgent = customUA
                 self.activeExternalSubtitles = resolvedPlayback?.externalSubtitles ?? []
                 self.activePlaySessionId = resolvedPlayback?.playSessionId
+                self.activeMediaSourceId = resolvedPlayback?.mediaSourceId ?? requestedMediaSourceId
 
                 self.openResolvedTarget(
                     item: item,
@@ -1315,6 +1327,7 @@ public final class PlayerViewModel {
         }
 
         if let item = currentItem {
+            persistTechSpecsIfChanged(from: snap, item: item)
             applyAutoWindowFitIfNeeded(for: item, params: snap.videoParams)
             applyAutoFullscreenIfNeeded(isPlaying: snap.isPlaying)
             restoreTrackSelectionsIfNeeded(for: item, tracks: snap.tracks)
@@ -1427,6 +1440,239 @@ public final class PlayerViewModel {
         if detailsSnapshot != next {
             detailsSnapshot = next
         }
+    }
+
+    // MARK: - Post-playback tech specs sidecar cache (C1)
+
+    /// Pure mapping from runtime MPV playback snapshot + details snapshot into `MediaTechSpecs`.
+    /// Never leaks loopback (`127.0.0.1` / `localhost`) cache-proxy URLs or URL credentials/tokens.
+    public nonisolated static func makeTechSpecs(
+        from details: PlaybackDetailsSnapshot,
+        snapshot: MPVPlaybackSnapshot,
+        item: QueueItem
+    ) -> MediaTechSpecs {
+        makeTechSpecs(from: details, snapshot: snapshot, item: item, resolvedTarget: nil)
+    }
+
+    nonisolated static func makeTechSpecs(
+        from details: PlaybackDetailsSnapshot,
+        snapshot: MPVPlaybackSnapshot,
+        item: QueueItem,
+        resolvedTarget: StreamTarget?
+    ) -> MediaTechSpecs {
+        let rawContainer = details.formatContainer()
+        let container: String? = (rawContainer == "—" || rawContainer.isEmpty) ? nil : rawContainer
+
+        let sizeBytes: Int64? = {
+            if let s = details.fileSizeBytes, s > 0 { return Int64(s) }
+            if let known = resolvedTarget?.knownLength, known > 0 { return known }
+            if let known = item.target.knownLength, known > 0 { return known }
+            return nil
+        }()
+
+        let effectiveVideoBitrate = snapshot.videoBitrate > 0 ? snapshot.videoBitrate : details.videoBitrate
+        let effectiveAudioBitrate = snapshot.audioBitrate > 0 ? snapshot.audioBitrate : details.audioBitrate
+        let combinedBitrate = Int64(max(0, effectiveVideoBitrate)) + Int64(max(0, effectiveAudioBitrate))
+        let totalBitrate: Int64? = combinedBitrate > 0 ? combinedBitrate : nil
+
+        let sanitizedPath = MediaDetailTechSpecsHelper.sanitizedDisplayPath(candidates: [
+            item.target.localPath,
+            resolvedTarget?.localPath,
+            item.target.url,
+            resolvedTarget?.url,
+        ])
+
+        let nonEmpty: (String?) -> String? = { raw in
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+
+        let activeVideoTrack = snapshot.videoTracks.first(where: \.isSelected) ?? snapshot.videoTracks.first
+        let vp = snapshot.videoParams
+        let hwFmt = (nonEmpty(vp.hwPixelFormat) ?? nonEmpty(details.hwPixelFormat))?.lowercased() ?? ""
+        let swFmt = (nonEmpty(vp.pixelFormat) ?? nonEmpty(details.pixelFormat))?.lowercased() ?? ""
+        let bitDepth: Int? = MediaTechSpecFormatter.parseBitDepth(hwFmt.isEmpty ? swFmt : hwFmt)
+            ?? (!hwFmt.isEmpty && !swFmt.isEmpty ? MediaTechSpecFormatter.parseBitDepth(swFmt) : nil)
+
+        let primaries = nonEmpty(vp.primaries) ?? nonEmpty(details.primaries)
+        let gamma = nonEmpty(vp.gamma) ?? nonEmpty(details.gamma)
+        let colormatrix = nonEmpty(vp.colormatrix) ?? nonEmpty(details.colormatrix)
+        let sigPeak = vp.sigPeak > 0 ? vp.sigPeak : details.sigPeak
+        let colorLevels = nonEmpty(vp.colorlevels) ?? nonEmpty(details.colorLevels)
+
+        let cmLower = (colormatrix ?? "").lowercased()
+        let gLower = (gamma ?? "").lowercased()
+        let videoRange: String?
+        let videoRangeType: String?
+        if cmLower == "dolbyvision" || cmLower.contains("dolby") {
+            videoRange = "Dolby Vision"
+            videoRangeType = "DOVI"
+        } else if gLower == "pq" || gLower == "smpte2084" {
+            videoRange = "HDR"
+            videoRangeType = "HDR10"
+        } else if gLower == "hlg" || gLower == "arib-std-b67" {
+            videoRange = "HDR"
+            videoRangeType = "HLG"
+        } else if sigPeak > 1.05 {
+            videoRange = "HDR"
+            videoRangeType = "HDR"
+        } else if gamma != nil || primaries != nil || colormatrix != nil || colorLevels != nil {
+            videoRange = "SDR"
+            videoRangeType = "SDR"
+        } else {
+            videoRange = nil
+            videoRangeType = nil
+        }
+
+        let videoWidth = vp.width > 0 ? vp.width : (details.width > 0 ? details.width : nil)
+        let videoHeight = vp.height > 0 ? vp.height : (details.height > 0 ? details.height : nil)
+        let videoFps = snapshot.estimatedFps > 0 ? snapshot.estimatedFps : (details.fps > 0 ? details.fps : nil)
+        let videoCodec = nonEmpty(details.videoFormat)
+            ?? nonEmpty(activeVideoTrack?.codec)
+            ?? nonEmpty(details.videoCodec)
+
+        let candidateVideo = MediaVideoStreamInfo(
+            codec: videoCodec,
+            width: videoWidth,
+            height: videoHeight,
+            bitDepth: bitDepth,
+            frameRate: videoFps,
+            bitrate: effectiveVideoBitrate > 0 ? Int64(effectiveVideoBitrate) : nil,
+            videoRange: videoRange,
+            videoRangeType: videoRangeType,
+            colorPrimaries: primaries,
+            colorTransfer: gamma,
+            colorSpace: colormatrix
+        )
+        let video: MediaVideoStreamInfo? = candidateVideo.isEmpty ? nil : candidateVideo
+
+        let audioTracks = snapshot.tracks.filter { $0.kind == .audio }
+        let audioStreams: [MediaAudioStreamInfo] = audioTracks.map { track in
+            let isActive = (snapshot.audioTrackId != nil && track.id == snapshot.audioTrackId) || track.isSelected
+            let chCount: Int? = isActive
+                ? (snapshot.audioParams.channelCount > 0 ? snapshot.audioParams.channelCount : (details.audioChannelCount > 0 ? details.audioChannelCount : nil))
+                : nil
+            let chLayout: String? = isActive
+                ? (nonEmpty(snapshot.audioParams.hrChannels) ?? nonEmpty(details.audioChannels))
+                : nil
+            let sr: Int? = isActive
+                ? (snapshot.audioParams.sampleRate > 0 ? snapshot.audioParams.sampleRate : (details.audioSampleRate > 0 ? details.audioSampleRate : nil))
+                : nil
+            let br: Int64? = isActive && effectiveAudioBitrate > 0 ? Int64(effectiveAudioBitrate) : nil
+            return MediaAudioStreamInfo(
+                codec: nonEmpty(track.codec) ?? (isActive ? nonEmpty(details.audioCodec) : nil),
+                channels: chCount,
+                channelLayout: chLayout,
+                language: nonEmpty(track.lang),
+                sampleRate: sr,
+                bitrate: br,
+                isDefault: track.isDefault,
+                title: nonEmpty(track.title)
+            )
+        }
+
+        let subtitleStreams: [MediaSubtitleStreamInfo] = snapshot.tracks
+            .filter { $0.kind == .subtitle }
+            .map { track in
+                MediaSubtitleStreamInfo(
+                    codec: nonEmpty(track.codec),
+                    language: nonEmpty(track.lang),
+                    isExternal: track.isExternal,
+                    isDefault: track.isDefault,
+                    isForced: track.isForced,
+                    title: nonEmpty(track.title)
+                )
+            }
+
+        return MediaTechSpecs(
+            container: container,
+            sizeBytes: sizeBytes,
+            bitrate: totalBitrate,
+            filePath: sanitizedPath,
+            video: video,
+            audioStreams: audioStreams,
+            subtitleStreams: subtitleStreams,
+            sourceLabel: "MPV"
+        )
+    }
+
+    func persistTechSpecsIfChanged(from snap: MPVPlaybackSnapshot, item: QueueItem) {
+        let hasVideoCodec = (snap.videoTracks.first?.codec?.isEmpty == false)
+            || !detailsSnapshot.videoFormat.isEmpty
+            || !detailsSnapshot.videoCodec.isEmpty
+        let hasTracks = !snap.tracks.isEmpty
+        guard hasVideoCodec || hasTracks else { return }
+
+        let specs = Self.makeTechSpecs(
+            from: detailsSnapshot,
+            snapshot: snap,
+            item: item,
+            resolvedTarget: activeStreamTarget
+        )
+        guard !specs.isEmpty else { return }
+
+        let keys = resolveTechSpecsCacheKeys(for: item)
+        guard !keys.isEmpty else { return }
+
+        var changedKeys: [String] = []
+        for key in keys where lastPersistedTechSpecsByKey[key] != specs {
+            lastPersistedTechSpecsByKey[key] = specs
+            changedKeys.append(key)
+        }
+        guard !changedKeys.isEmpty else { return }
+
+        let cache = techSpecsCache
+        Task.detached(priority: .utility) {
+            for key in changedKeys {
+                await cache.store(specs, forKey: key)
+            }
+        }
+    }
+
+    private func resolveTechSpecsCacheKeys(for item: QueueItem) -> [String] {
+        var keys: [String] = []
+        var seen = Set<String>()
+        let appendUnique: (String) -> Void = { key in
+            if !key.isEmpty && seen.insert(key).inserted {
+                keys.append(key)
+            }
+        }
+
+        let kind = item.sourceType.map { SourceKind.fromString($0) }
+        if let sid = item.sourceId, !sid.isEmpty,
+           let rid = item.remoteItemId, !rid.isEmpty,
+           kind?.isServer == true {
+            for key in MediaTechSpecsCacheKeys.remoteWriteKeys(sourceId: sid, itemId: rid, versionId: activeMediaSourceId) {
+                appendUnique(key)
+            }
+        }
+
+        if item.key.hasPrefix("db:"),
+           let versionId = Int(item.key.dropFirst("db:".count)),
+           let version = appState.library.media.versionById(versionId) {
+            appendUnique(MediaTechSpecsCacheKeys.localKey(for: version))
+            if let serverCfg = appState.sources.sources.first(where: {
+                $0.kind.isServer && appState.sources.rowId(for: $0.id) == version.sourceId
+            }) {
+                for key in MediaTechSpecsCacheKeys.remoteWriteKeys(
+                    sourceId: serverCfg.id,
+                    itemId: version.remoteKey,
+                    versionId: activeMediaSourceId
+                ) {
+                    appendUnique(key)
+                }
+            }
+        } else if let localPath = item.target.localPath,
+                  !localPath.isEmpty,
+                  let sid = item.sourceId,
+                  !sid.isEmpty,
+                  Int(sid) != nil {
+            appendUnique(MediaTechSpecsCache.localKey(sourceId: sid, remoteKey: localPath))
+        }
+
+        return keys
     }
 
     private func handleEndFile(_ event: MPVEndFileEvent) {

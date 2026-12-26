@@ -52,6 +52,9 @@ public struct MediaSourceData: Sendable, Equatable {
     public let videoCodec: String?
     public let width: Int?
     public let height: Int?
+    public let videoStream: MediaVideoStreamInfo?
+    public let audioStreams: [MediaAudioStreamInfo]
+    public let subtitleStreams: [MediaSubtitleStreamInfo]
 
     public init(
         id: String,
@@ -65,7 +68,10 @@ public struct MediaSourceData: Sendable, Equatable {
         bitrate: Int? = nil,
         videoCodec: String? = nil,
         width: Int? = nil,
-        height: Int? = nil
+        height: Int? = nil,
+        videoStream: MediaVideoStreamInfo? = nil,
+        audioStreams: [MediaAudioStreamInfo] = [],
+        subtitleStreams: [MediaSubtitleStreamInfo] = []
     ) {
         self.id = id
         self.name = name
@@ -79,6 +85,14 @@ public struct MediaSourceData: Sendable, Equatable {
         self.videoCodec = videoCodec
         self.width = width
         self.height = height
+        self.videoStream = videoStream
+        self.audioStreams = audioStreams
+        self.subtitleStreams = subtitleStreams
+    }
+
+    /// Sanitized path suitable for UI display (URL credentials and tokens stripped).
+    public var sanitizedFilePath: String? {
+        MediaTechSpecFormatter.sanitizeFilePath(path)
     }
 
     /// Direct remote URL for `.strm` / HTTP entries.
@@ -1259,17 +1273,66 @@ public actor JellyfinApiGateway {
     private static func mediaSourcesOf(_ raw: Any?) -> [MediaSourceData] {
         guard let list = raw as? [[String: Any]] else { return [] }
         return list.map { m in
-            var videoCodec: String?
-            var width: Int?
-            var height: Int?
+            var defaultVideo: MediaVideoStreamInfo?
+            var firstVideo: MediaVideoStreamInfo?
+            var audioStreams: [MediaAudioStreamInfo] = []
+            var subtitleStreams: [MediaSubtitleStreamInfo] = []
+
             if let streams = m["MediaStreams"] as? [[String: Any]] {
-                for s in streams where string(s["Type"]) == "Video" {
-                    videoCodec = string(s["Codec"])
-                    width = int(s["Width"])
-                    height = int(s["Height"])
-                    break
+                for s in streams {
+                    switch string(s["Type"]) {
+                    case "Video":
+                        let info = MediaVideoStreamInfo(
+                            codec: string(s["Codec"]),
+                            profile: string(s["Profile"]),
+                            width: int(s["Width"]),
+                            height: int(s["Height"]),
+                            bitDepth: int(s["BitDepth"]),
+                            frameRate: double(s["AverageFrameRate"]) ?? double(s["RealFrameRate"]),
+                            bitrate: int64(s["BitRate"]),
+                            videoRange: string(s["VideoRange"]),
+                            videoRangeType: string(s["VideoRangeType"]),
+                            colorPrimaries: string(s["ColorPrimaries"]),
+                            colorTransfer: string(s["ColorTransfer"]),
+                            colorSpace: string(s["ColorSpace"]),
+                            displayTitle: string(s["DisplayTitle"])
+                        )
+                        if firstVideo == nil {
+                            firstVideo = info
+                        }
+                        if defaultVideo == nil && (s["IsDefault"] as? Bool) == true {
+                            defaultVideo = info
+                        }
+                    case "Audio":
+                        audioStreams.append(MediaAudioStreamInfo(
+                            codec: string(s["Codec"]),
+                            profile: string(s["Profile"]),
+                            channels: int(s["Channels"]),
+                            channelLayout: string(s["ChannelLayout"]),
+                            language: string(s["Language"]),
+                            sampleRate: int(s["SampleRate"]),
+                            bitrate: int64(s["BitRate"]),
+                            isDefault: (s["IsDefault"] as? Bool) == true,
+                            title: string(s["Title"]),
+                            displayTitle: string(s["DisplayTitle"])
+                        ))
+                    case "Subtitle":
+                        subtitleStreams.append(MediaSubtitleStreamInfo(
+                            codec: string(s["Codec"]),
+                            language: string(s["Language"]),
+                            isExternal: (s["IsExternal"] as? Bool) == true,
+                            isDefault: (s["IsDefault"] as? Bool) == true,
+                            isForced: (s["IsForced"] as? Bool) == true,
+                            title: string(s["Title"]),
+                            displayTitle: string(s["DisplayTitle"])
+                        ))
+                    default:
+                        break
+                    }
                 }
             }
+
+            let selectedVideo = defaultVideo ?? firstVideo
             return MediaSourceData(
                 id: string(m["Id"]) ?? "",
                 name: string(m["Name"]) ?? "",
@@ -1280,9 +1343,12 @@ public actor JellyfinApiGateway {
                 directStreamUrl: string(m["DirectStreamUrl"]),
                 size: int(m["Size"]),
                 bitrate: int(m["Bitrate"]),
-                videoCodec: videoCodec,
-                width: width,
-                height: height
+                videoCodec: selectedVideo?.codec,
+                width: selectedVideo?.width,
+                height: selectedVideo?.height,
+                videoStream: selectedVideo,
+                audioStreams: audioStreams,
+                subtitleStreams: subtitleStreams
             )
         }
     }
@@ -1342,6 +1408,12 @@ public actor JellyfinApiGateway {
     private static func int(_ value: Any?) -> Int? {
         if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
         if let s = value as? String { return Int(s) }
+        return nil
+    }
+
+    private static func int64(_ value: Any?) -> Int64? {
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.int64Value }
+        if let s = value as? String { return Int64(s) }
         return nil
     }
 

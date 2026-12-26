@@ -38,6 +38,9 @@ public struct CatalogCardView: View {
     public let onToggleFavorite: (() -> Void)?
     public let onTogglePlayed: (() -> Void)?
     public let onRevealInFinder: ((String) -> Void)?
+    public let onInfo: (() -> Void)?
+    public let infoHelp: String?
+    public let reserveSubtitleSpace: Bool
 
     @State private var isHovered = false
     @State private var hoverTask: Task<Void, Never>?
@@ -63,7 +66,10 @@ public struct CatalogCardView: View {
         onDetails: (() -> Void)? = nil,
         onToggleFavorite: (() -> Void)? = nil,
         onTogglePlayed: (() -> Void)? = nil,
-        onRevealInFinder: ((String) -> Void)? = nil
+        onRevealInFinder: ((String) -> Void)? = nil,
+        onInfo: (() -> Void)? = nil,
+        infoHelp: String? = nil,
+        reserveSubtitleSpace: Bool = false
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -86,6 +92,9 @@ public struct CatalogCardView: View {
         self.onToggleFavorite = onToggleFavorite
         self.onTogglePlayed = onTogglePlayed
         self.onRevealInFinder = onRevealInFinder
+        self.onInfo = onInfo
+        self.infoHelp = infoHelp
+        self.reserveSubtitleSpace = reserveSubtitleSpace
     }
 
     public init(
@@ -97,7 +106,8 @@ public struct CatalogCardView: View {
         onPlay: @escaping () -> Void,
         onDetails: (() -> Void)? = nil,
         onToggleFavorite: (() -> Void)? = nil,
-        onTogglePlayed: (() -> Void)? = nil
+        onTogglePlayed: (() -> Void)? = nil,
+        reserveSubtitleSpace: Bool = false
     ) {
         let subtitle: String? = {
             if let year = item.year, year > 0 { return String(year) }
@@ -122,7 +132,8 @@ public struct CatalogCardView: View {
             onPlay: onPlay,
             onDetails: onDetails,
             onToggleFavorite: onToggleFavorite,
-            onTogglePlayed: onTogglePlayed
+            onTogglePlayed: onTogglePlayed,
+            reserveSubtitleSpace: reserveSubtitleSpace
         )
     }
 
@@ -234,6 +245,18 @@ public struct CatalogCardView: View {
                                         )
                                 }
                                 Spacer()
+                                if let onInfo {
+                                    Button(action: onInfo) {
+                                        Image(systemName: "info.circle")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .frame(width: 24, height: 24)
+                                            .background(Circle().fill(.black.opacity(isHovered ? 0.65 : 0.45)))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .opacity(isHovered ? 1.0 : 0.82)
+                                    .help(infoHelp ?? (isZh ? "媒体信息" : "Media Info"))
+                                }
                             }
                             .padding(.horizontal, 6)
                             .padding(.bottom, (progress ?? 0) > 0 ? 12 : 6)
@@ -290,6 +313,9 @@ public struct CatalogCardView: View {
                     if let onDetails {
                         Button(isZh ? "详情" : "Details", action: onDetails)
                     }
+                    if let onInfo {
+                        Button(isZh ? "媒体信息" : "Media Info", action: onInfo)
+                    }
                     if let onToggleFavorite {
                         Button(
                             isFavorite
@@ -316,6 +342,7 @@ public struct CatalogCardView: View {
                 title: title,
                 subtitle: subtitle,
                 rating: rating,
+                reserveSubtitleSpace: reserveSubtitleSpace,
                 primaryColor: theme.palette.textPrimary,
                 secondaryColor: theme.palette.textSecondary
             )
@@ -362,6 +389,7 @@ private struct CatalogCardMetadataView: View, Equatable {
     let title: String
     let subtitle: String?
     let rating: Double?
+    let reserveSubtitleSpace: Bool
     let primaryColor: Color
     let secondaryColor: Color
 
@@ -394,6 +422,13 @@ private struct CatalogCardMetadataView: View, Equatable {
                             .foregroundStyle(secondaryColor)
                     }
                 }
+            } else if reserveSubtitleSpace {
+                HStack(spacing: 4) {
+                    Text(" ")
+                        .font(LexType.tabularFootnote)
+                        .lineLimit(1)
+                }
+                .hidden()
             }
         }
     }

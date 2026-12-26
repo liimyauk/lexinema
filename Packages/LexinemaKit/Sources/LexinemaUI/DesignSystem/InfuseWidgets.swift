@@ -104,7 +104,7 @@ public struct HorizontalShelfScroll<Item: Identifiable, ItemView: View>: View {
             LazyHStack(alignment: .top, spacing: spacing) {
                 ForEach(items) { item in
                     content(item)
-                        .frame(width: itemWidth)
+                        .frame(width: itemWidth, alignment: .top)
                 }
             }
             .padding(.horizontal, LexSpace.gutter)

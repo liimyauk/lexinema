@@ -305,6 +305,34 @@ public actor PlexSource: MediaSource {
         case "episode": normalizedType = "Episode"
         default: normalizedType = it.type ?? "Video"
         }
+        let versions: [MediaVersion] = it.mediaVersions.enumerated().map { idx, mv in
+            let versionRef: String
+            if let key = mv.partKey, !key.isEmpty {
+                versionRef = api.partUrl(serverBase: server, partKey: key, token: token)
+            } else {
+                versionRef = ref
+            }
+            let versionName = MediaTechSpecFormatter.formatResolutionBadge(width: mv.width, height: mv.height)
+                ?? mv.container?.uppercased()
+                ?? ""
+            return MediaVersion(
+                id: mv.id.isEmpty ? "\(it.ratingKey)-\(idx)" : mv.id,
+                name: versionName,
+                streamRef: versionRef,
+                container: mv.container,
+                videoCodec: mv.videoCodec,
+                width: mv.width,
+                height: mv.height,
+                bitrate: mv.bitrate.flatMap(Int.init(exactly:)),
+                sizeBytes: mv.sizeBytes.flatMap(Int.init(exactly:)),
+                isRemote: false,
+                headers: ["X-Plex-Token": token],
+                filePath: mv.filePath,
+                videoStream: mv.videoStream,
+                audioStreams: mv.audioStreams,
+                subtitleStreams: mv.subtitleStreams
+            )
+        }
         return CatalogItem(
             id: it.ratingKey,
             title: title,
@@ -324,7 +352,8 @@ public actor PlexSource: MediaSource {
             seriesName: it.grandparentTitle,
             seasonNumber: it.parentIndex,
             episodeNumber: it.index,
-            overview: it.summary
+            overview: it.summary,
+            mediaVersions: versions
         )
     }
 }

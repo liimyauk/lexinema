@@ -636,7 +636,11 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
                 bitrate: ms.bitrate,
                 sizeBytes: ms.size,
                 isRemote: isRemote,
-                headers: Self.headersForStream(url: ref, token: ctx.token, userAgent: customUserAgent, isRemote: isRemote)
+                headers: Self.headersForStream(url: ref, token: ctx.token, userAgent: customUserAgent, isRemote: isRemote),
+                filePath: ms.sanitizedFilePath,
+                videoStream: ms.videoStream,
+                audioStreams: ms.audioStreams,
+                subtitleStreams: ms.subtitleStreams
             ))
         }
 

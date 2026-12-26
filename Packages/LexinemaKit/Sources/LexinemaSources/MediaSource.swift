@@ -42,6 +42,10 @@ public struct MediaVersion: Sendable, Equatable, Hashable, Identifiable {
     public var sizeBytes: Int?
     public var isRemote: Bool
     public var headers: [String: String]
+    public var filePath: String?
+    public var videoStream: MediaVideoStreamInfo?
+    public var audioStreams: [MediaAudioStreamInfo]
+    public var subtitleStreams: [MediaSubtitleStreamInfo]
 
     public init(
         id: String,
@@ -54,7 +58,11 @@ public struct MediaVersion: Sendable, Equatable, Hashable, Identifiable {
         bitrate: Int? = nil,
         sizeBytes: Int? = nil,
         isRemote: Bool = false,
-        headers: [String: String] = [:]
+        headers: [String: String] = [:],
+        filePath: String? = nil,
+        videoStream: MediaVideoStreamInfo? = nil,
+        audioStreams: [MediaAudioStreamInfo] = [],
+        subtitleStreams: [MediaSubtitleStreamInfo] = []
     ) {
         self.id = id
         self.name = name
@@ -67,6 +75,36 @@ public struct MediaVersion: Sendable, Equatable, Hashable, Identifiable {
         self.sizeBytes = sizeBytes
         self.isRemote = isRemote
         self.headers = headers
+        self.filePath = filePath
+        self.videoStream = videoStream
+        self.audioStreams = audioStreams
+        self.subtitleStreams = subtitleStreams
+    }
+
+    /// Converts this version's metadata and parsed streams into `MediaTechSpecs`.
+    public func toTechSpecs() -> MediaTechSpecs {
+        let fallbackVideo = MediaVideoStreamInfo(
+            codec: videoCodec,
+            width: width,
+            height: height
+        )
+        let mergedVideo: MediaVideoStreamInfo?
+        if let videoStream {
+            let combined = videoStream.merged(fallback: fallbackVideo)
+            mergedVideo = combined.isEmpty ? nil : combined
+        } else {
+            mergedVideo = fallbackVideo.isEmpty ? nil : fallbackVideo
+        }
+        return MediaTechSpecs(
+            container: container,
+            sizeBytes: sizeBytes.map(Int64.init),
+            bitrate: bitrate.map(Int64.init),
+            filePath: MediaTechSpecFormatter.sanitizeFilePath(filePath),
+            video: mergedVideo,
+            audioStreams: audioStreams,
+            subtitleStreams: subtitleStreams,
+            sourceLabel: name.isEmpty ? nil : name
+        )
     }
 
     /// Short spec summary such as `4K · HEVC · MKV`.

@@ -129,6 +129,49 @@ public struct PlexRole: Sendable, Equatable {
     public let thumb: String?
 }
 
+public struct PlexMediaVersion: Sendable, Equatable {
+    public let id: String
+    public let partKey: String?
+    public let container: String?
+    public let sizeBytes: Int64?
+    public let bitrate: Int64?
+    public let width: Int?
+    public let height: Int?
+    public let videoCodec: String?
+    public let filePath: String?
+    public let videoStream: MediaVideoStreamInfo?
+    public let audioStreams: [MediaAudioStreamInfo]
+    public let subtitleStreams: [MediaSubtitleStreamInfo]
+
+    public init(
+        id: String,
+        partKey: String? = nil,
+        container: String? = nil,
+        sizeBytes: Int64? = nil,
+        bitrate: Int64? = nil,
+        width: Int? = nil,
+        height: Int? = nil,
+        videoCodec: String? = nil,
+        filePath: String? = nil,
+        videoStream: MediaVideoStreamInfo? = nil,
+        audioStreams: [MediaAudioStreamInfo] = [],
+        subtitleStreams: [MediaSubtitleStreamInfo] = []
+    ) {
+        self.id = id
+        self.partKey = partKey
+        self.container = container
+        self.sizeBytes = sizeBytes
+        self.bitrate = bitrate
+        self.width = width
+        self.height = height
+        self.videoCodec = videoCodec
+        self.filePath = filePath
+        self.videoStream = videoStream
+        self.audioStreams = audioStreams
+        self.subtitleStreams = subtitleStreams
+    }
+}
+
 public struct PlexItem: Sendable, Equatable {
     public let ratingKey: String
     public let title: String
@@ -151,18 +194,65 @@ public struct PlexItem: Sendable, Equatable {
     public let genres: [String]
     public let roles: [PlexRole]
     public let markers: [PlexMarker]
+    public let mediaVersions: [PlexMediaVersion]
+
+    public init(
+        ratingKey: String,
+        title: String,
+        type: String? = nil,
+        year: Int? = nil,
+        summary: String? = nil,
+        thumb: String? = nil,
+        art: String? = nil,
+        rating: Double? = nil,
+        contentRating: String? = nil,
+        partKey: String? = nil,
+        durationMs: Int? = nil,
+        viewOffsetMs: Int? = nil,
+        viewCount: Int? = nil,
+        parentRatingKey: String? = nil,
+        grandparentRatingKey: String? = nil,
+        grandparentTitle: String? = nil,
+        parentIndex: Int? = nil,
+        index: Int? = nil,
+        genres: [String] = [],
+        roles: [PlexRole] = [],
+        markers: [PlexMarker] = [],
+        mediaVersions: [PlexMediaVersion] = []
+    ) {
+        self.ratingKey = ratingKey
+        self.title = title
+        self.type = type
+        self.year = year
+        self.summary = summary
+        self.thumb = thumb
+        self.art = art
+        self.rating = rating
+        self.contentRating = contentRating
+        self.partKey = partKey
+        self.durationMs = durationMs
+        self.viewOffsetMs = viewOffsetMs
+        self.viewCount = viewCount
+        self.parentRatingKey = parentRatingKey
+        self.grandparentRatingKey = grandparentRatingKey
+        self.grandparentTitle = grandparentTitle
+        self.parentIndex = parentIndex
+        self.index = index
+        self.genres = genres
+        self.roles = roles
+        self.markers = markers
+        self.mediaVersions = mediaVersions
+    }
 
     public var hasResume: Bool { (viewOffsetMs ?? 0) > 0 }
     public var isPlayed: Bool { (viewCount ?? 0) > 0 }
 
     public static func fromJson(_ j: [String: Any]) -> PlexItem {
-        var partKey: String?
-        if let media = j["Media"] as? [[String: Any]],
-           let parts = media.first?["Part"] as? [[String: Any]],
-           let key = parts.first?["key"] as? String,
-           !key.isEmpty {
-            partKey = key
-        }
+        let ratingKey = j["ratingKey"].map { "\($0)" } ?? ""
+        let mediaList = j["Media"] as? [[String: Any]] ?? []
+        let mediaVersions = parseMediaVersions(mediaList, fallbackIdPrefix: ratingKey)
+        let partKey = mediaVersions.first?.partKey
+
         let genres = (j["Genre"] as? [[String: Any]] ?? []).compactMap { $0["tag"] as? String }
         let roles = (j["Role"] as? [[String: Any]] ?? []).compactMap { r -> PlexRole? in
             guard let tag = r["tag"] as? String else { return nil }
@@ -177,7 +267,7 @@ public struct PlexItem: Sendable, Equatable {
             return PlexMarker(type: type, startMs: start, endMs: end)
         }
         return PlexItem(
-            ratingKey: j["ratingKey"].map { "\($0)" } ?? "",
+            ratingKey: ratingKey,
             title: (j["title"] as? String) ?? "",
             type: j["type"] as? String,
             year: parseInt(j["year"]),
@@ -197,13 +287,172 @@ public struct PlexItem: Sendable, Equatable {
             index: parseInt(j["index"]),
             genres: genres,
             roles: roles,
-            markers: markers
+            markers: markers,
+            mediaVersions: mediaVersions
         )
+    }
+
+    private static func parseMediaVersions(_ mediaList: [[String: Any]], fallbackIdPrefix: String) -> [PlexMediaVersion] {
+        var versions: [PlexMediaVersion] = []
+        versions.reserveCapacity(mediaList.count)
+        for (idx, media) in mediaList.enumerated() {
+            let parts = media["Part"] as? [[String: Any]] ?? []
+            let firstPart = parts.first
+            let rawPartKey = (firstPart?["key"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let container = parseString(media["container"]) ?? parseString(firstPart?["container"])
+            let sizeBytes = parseInt64(firstPart?["size"])
+            // Plex reports Media.bitrate and Stream.bitrate in kbps.
+            let mediaBitrateBps = parseInt64(media["bitrate"]).map { $0 * 1000 }
+            let mediaWidth = parseInt(media["width"])
+            let mediaHeight = parseInt(media["height"])
+            let mediaVideoCodec = parseString(media["videoCodec"])
+            let mediaVideoProfile = parseString(media["videoProfile"])
+            let mediaFrameRate = parseDouble(media["videoFrameRate"])
+            let filePath = MediaTechSpecFormatter.sanitizeFilePath(parseString(firstPart?["file"]))
+
+            var defaultVideo: MediaVideoStreamInfo?
+            var firstVideo: MediaVideoStreamInfo?
+            var audioStreams: [MediaAudioStreamInfo] = []
+            var subtitleStreams: [MediaSubtitleStreamInfo] = []
+
+            for part in parts {
+                guard let streams = part["Stream"] as? [[String: Any]] else { continue }
+                for s in streams {
+                    guard let streamType = parseInt(s["streamType"]) else { continue }
+                    switch streamType {
+                    case 1:
+                        let colorTrc = parseString(s["colorTrc"])
+                        let doviPresent = (s["DOVIPresent"] as? Bool) == true
+                            || parseInt(s["DOVIPresent"]) == 1
+                            || s["DOVIProfile"] != nil
+                        let trcLower = colorTrc?.lowercased()
+                        let videoRange: String?
+                        let videoRangeType: String?
+                        if doviPresent {
+                            videoRange = "HDR"
+                            if trcLower == "smpte2084" || trcLower == "pq" {
+                                videoRangeType = "DOVIWithHDR10"
+                            } else if trcLower == "arib-std-b67" || trcLower == "hlg" {
+                                videoRangeType = "DOVIWithHLG"
+                            } else {
+                                videoRangeType = "DOVI"
+                            }
+                        } else if trcLower == "smpte2084" || trcLower == "pq" {
+                            videoRange = "HDR"
+                            videoRangeType = "HDR10"
+                        } else if trcLower == "arib-std-b67" || trcLower == "hlg" {
+                            videoRange = "HDR"
+                            videoRangeType = "HLG"
+                        } else {
+                            videoRange = parseString(s["videoRange"])
+                            videoRangeType = nil
+                        }
+                        let info = MediaVideoStreamInfo(
+                            codec: parseString(s["codec"]),
+                            profile: parseString(s["profile"]),
+                            width: parseInt(s["width"]),
+                            height: parseInt(s["height"]),
+                            bitDepth: parseInt(s["bitDepth"]),
+                            frameRate: parseDouble(s["frameRate"]),
+                            bitrate: parseInt64(s["bitrate"]).map { $0 * 1000 },
+                            videoRange: videoRange,
+                            videoRangeType: videoRangeType,
+                            colorPrimaries: parseString(s["colorPrimaries"]),
+                            colorTransfer: colorTrc,
+                            colorSpace: parseString(s["colorSpace"]),
+                            displayTitle: parseString(s["extendedDisplayTitle"]) ?? parseString(s["displayTitle"])
+                        )
+                        if firstVideo == nil { firstVideo = info }
+                        if defaultVideo == nil && (isTruthyFlag(s["selected"]) || isTruthyFlag(s["default"])) {
+                            defaultVideo = info
+                        }
+                    case 2:
+                        audioStreams.append(MediaAudioStreamInfo(
+                            codec: parseString(s["codec"]),
+                            profile: parseString(s["profile"]),
+                            channels: parseInt(s["channels"]),
+                            channelLayout: parseString(s["audioChannelLayout"]),
+                            language: parseString(s["languageCode"]) ?? parseString(s["language"]),
+                            sampleRate: parseInt(s["samplingRate"]),
+                            bitrate: parseInt64(s["bitrate"]).map { $0 * 1000 },
+                            isDefault: isTruthyFlag(s["selected"]) || isTruthyFlag(s["default"]),
+                            title: parseString(s["title"]),
+                            displayTitle: parseString(s["extendedDisplayTitle"]) ?? parseString(s["displayTitle"])
+                        ))
+                    case 3:
+                        let externalKey = parseString(s["key"])
+                        subtitleStreams.append(MediaSubtitleStreamInfo(
+                            codec: parseString(s["codec"]),
+                            language: parseString(s["languageCode"]) ?? parseString(s["language"]),
+                            isExternal: (externalKey != nil) || isTruthyFlag(s["external"]),
+                            isDefault: isTruthyFlag(s["selected"]) || isTruthyFlag(s["default"]),
+                            isForced: isTruthyFlag(s["forced"]),
+                            title: parseString(s["title"]),
+                            displayTitle: parseString(s["extendedDisplayTitle"]) ?? parseString(s["displayTitle"])
+                        ))
+                    default:
+                        break
+                    }
+                }
+            }
+
+            let mediaLevelVideo = MediaVideoStreamInfo(
+                codec: mediaVideoCodec,
+                profile: mediaVideoProfile,
+                width: mediaWidth,
+                height: mediaHeight,
+                frameRate: mediaFrameRate
+            )
+            let chosenVideo = (defaultVideo ?? firstVideo).map { $0.merged(fallback: mediaLevelVideo) }
+                ?? (mediaLevelVideo.isEmpty ? nil : mediaLevelVideo)
+
+            let mediaId = parseString(media["id"])
+                ?? parseString(firstPart?["id"])
+                ?? "\(fallbackIdPrefix)-\(idx)"
+
+            versions.append(PlexMediaVersion(
+                id: mediaId,
+                partKey: rawPartKey,
+                container: container,
+                sizeBytes: sizeBytes,
+                bitrate: mediaBitrateBps,
+                width: chosenVideo?.width ?? mediaWidth,
+                height: chosenVideo?.height ?? mediaHeight,
+                videoCodec: chosenVideo?.codec ?? mediaVideoCodec,
+                filePath: filePath,
+                videoStream: chosenVideo,
+                audioStreams: audioStreams,
+                subtitleStreams: subtitleStreams
+            ))
+        }
+        return versions
+    }
+
+    private static func isTruthyFlag(_ raw: Any?) -> Bool {
+        if let b = raw as? Bool { return b }
+        if let n = raw as? NSNumber { return n.intValue != 0 }
+        if let s = raw as? String {
+            let lower = s.lowercased()
+            return lower == "1" || lower == "true"
+        }
+        return false
+    }
+
+    private static func parseString(_ raw: Any?) -> String? {
+        guard let raw, !(raw is NSNull) else { return nil }
+        let s = "\(raw)".trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? nil : s
     }
 
     private static func parseInt(_ raw: Any?) -> Int? {
         if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
         if let s = raw as? String { return Int(s) }
+        return nil
+    }
+
+    private static func parseInt64(_ raw: Any?) -> Int64? {
+        if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.int64Value }
+        if let s = raw as? String { return Int64(s) }
         return nil
     }
 

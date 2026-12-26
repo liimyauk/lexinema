@@ -39,6 +39,15 @@ public struct MediaDetailView: View {
     @State private var selectedLocalSeasonId: Int?
     @State private var refreshRemoteTask: Task<Void, Never>?
 
+    // Pre-computed technical specs (never formatted or read from cache inside `body`)
+    @State private var remoteMovieCachedSpecs: MediaTechSpecs?
+    @State private var activeRemoteMovieSpecs: MediaTechSpecs = MediaTechSpecs()
+    @State private var remoteEpisodeSpecsById: [String: MediaTechSpecs] = [:]
+    @State private var localMovieSpecs: MediaTechSpecs = MediaTechSpecs()
+    @State private var localEpisodeSpecsByEntryId: [Int: MediaTechSpecs] = [:]
+    @State private var inspectorPayload: MediaTechSpecsInspectorPayload?
+    @State private var techSpecsTask: Task<Void, Never>?
+
     public init(
         appState: AppState,
         sourceId: String,
@@ -51,6 +60,9 @@ public struct MediaDetailView: View {
         self.localEntryId = nil
         self.onNavigate = onNavigate
         self._item = State(initialValue: item)
+        self._activeRemoteMovieSpecs = State(
+            initialValue: item.mediaVersions.first?.toTechSpecs() ?? MediaTechSpecs()
+        )
     }
 
     public init(
@@ -128,9 +140,19 @@ public struct MediaDetailView: View {
                 loadLocal()
             }
         }
+        .onChange(of: selectedVersionIndex) { _, _ in
+            guard !isLocalMode, let current = item, !current.isFolder else { return }
+            updateActiveRemoteMovieSpecs(for: current, cached: remoteMovieCachedSpecs)
+            refreshRemoteMovieCachedSpecs(for: current)
+        }
         .onDisappear {
             refreshRemoteTask?.cancel()
             refreshRemoteTask = nil
+            techSpecsTask?.cancel()
+            techSpecsTask = nil
+        }
+        .sheet(item: $inspectorPayload) { payload in
+            MediaTechSpecsInspectorSheet(payload: payload)
         }
     }
 
@@ -148,6 +170,13 @@ public struct MediaDetailView: View {
                 ? primaryRemoteEpisode.flatMap { MediaDetailProgress.fromRemoteEpisode($0, isZh: isZh) }
                 : MediaDetailProgress.fromRemoteMovie(item, isZh: isZh)
 
+            let heroSpecs: MediaTechSpecs = item.isFolder
+                ? (primaryRemoteEpisode.flatMap { remoteEpisodeSpecsById[$0.id] } ?? MediaTechSpecs())
+                : activeRemoteMovieSpecs
+            let heroSpecsPrefix: String? = item.isFolder
+                ? primaryRemoteEpisode.flatMap { formatEpisodeCode(season: $0.seasonNumber, episode: $0.episodeNumber) }
+                : nil
+
             heroSection(
                 backdropURL: heroURL,
                 posterURL: item.posterUrl,
@@ -164,12 +193,20 @@ public struct MediaDetailView: View {
                 isPlayed: item.played,
                 hasResume: item.hasResume || (item.isFolder && primaryRemoteEpisode?.hasResume == true),
                 watchProgress: watchProgress,
+                heroSpecs: heroSpecs,
+                heroSpecsPrefix: heroSpecsPrefix,
                 localRevealPath: nil,
                 onPlayPrimary: { playRemotePrimary(resume: true) },
                 onPlayFromStart: { playRemotePrimary(resume: false) },
                 onToggleFavorite: { Task { await toggleRemoteFavorite() } },
                 onTogglePlayed: { Task { await toggleRemotePlayed() } }
             )
+
+            if !item.isFolder && !activeRemoteMovieSpecs.isEmpty {
+                MediaTechSpecsCard(specs: activeRemoteMovieSpecs)
+                    .equatable()
+                    .padding(.horizontal, LexSpace.gutter)
+            }
 
             if isLoading && episodes.isEmpty && (detail == nil) {
                 HStack(spacing: 10) {
@@ -197,6 +234,7 @@ public struct MediaDetailView: View {
             }
 
             if !similar.isEmpty, let sourceId {
+                let hasAnySimilarSubtitle = similar.contains { ($0.year ?? 0) > 0 || ($0.communityRating ?? 0) > 0 }
                 VStack(alignment: .leading, spacing: 12) {
                     SectionHeaderRow(title: isZh ? "更多类似" : "More Like This")
                     HorizontalShelfScroll(items: similar, itemWidth: 140) { sim in
@@ -216,7 +254,8 @@ public struct MediaDetailView: View {
                             },
                             onDetails: {
                                 onNavigate?(.mediaDetail(sourceId: sourceId, item: sim))
-                            }
+                            },
+                            reserveSubtitleSpace: hasAnySimilarSubtitle
                         )
                     }
                 }
@@ -242,6 +281,13 @@ public struct MediaDetailView: View {
                     isZh: isZh
                 )
 
+            let heroSpecs: MediaTechSpecs = entry.kind == "series"
+                ? (primaryLocalEpisode.flatMap { localEpisodeSpecsByEntryId[$0.entryId] } ?? MediaTechSpecs())
+                : localMovieSpecs
+            let heroSpecsPrefix: String? = entry.kind == "series"
+                ? primaryLocalEpisode?.indexNumber.map { String(format: "E%02d", $0) }
+                : nil
+
             heroSection(
                 backdropURL: entry.backdropRef ?? entry.posterRef,
                 posterURL: entry.posterRef,
@@ -258,6 +304,8 @@ public struct MediaDetailView: View {
                 isPlayed: isPlayed,
                 hasResume: hasResume,
                 watchProgress: watchProgress,
+                heroSpecs: heroSpecs,
+                heroSpecsPrefix: heroSpecsPrefix,
                 localRevealPath: localVersion?.remoteKey,
                 onPlayPrimary: {
                     if let id = entry.id {
@@ -272,6 +320,12 @@ public struct MediaDetailView: View {
                 onToggleFavorite: { toggleLocalFavorite() },
                 onTogglePlayed: { toggleLocalPlayed() }
             )
+
+            if entry.kind != "series" && !localMovieSpecs.isEmpty {
+                MediaTechSpecsCard(specs: localMovieSpecs)
+                    .equatable()
+                    .padding(.horizontal, LexSpace.gutter)
+            }
 
             if entry.kind == "series" && !localSeasons.isEmpty {
                 localEpisodesSection(seriesTitle: entry.title)
@@ -304,6 +358,8 @@ public struct MediaDetailView: View {
         isPlayed: Bool,
         hasResume: Bool,
         watchProgress: MediaDetailProgress?,
+        heroSpecs: MediaTechSpecs,
+        heroSpecsPrefix: String?,
         localRevealPath: String?,
         onPlayPrimary: @escaping () -> Void,
         onPlayFromStart: @escaping () -> Void,
@@ -403,6 +459,11 @@ public struct MediaDetailView: View {
                         Text(genres.prefix(4).joined(separator: " · "))
                             .font(LexType.footnote.weight(.medium))
                             .foregroundStyle(theme.palette.textSecondary)
+                    }
+
+                    if !heroSpecs.isEmpty || (heroSpecsPrefix?.isEmpty == false) {
+                        MediaTechBadgesRow(specs: heroSpecs, prefixBadge: heroSpecsPrefix)
+                            .equatable()
                     }
 
                     if let overview, !overview.isEmpty {
@@ -602,6 +663,14 @@ public struct MediaDetailView: View {
         return eps.first(where: \.hasResume) ?? eps.first(where: { !$0.played }) ?? eps.first
     }
 
+    private var primaryLocalEpisode: LibraryEntryRow? {
+        let activeSeasonId = selectedLocalSeasonId ?? localSeasons.first?.id ?? 0
+        let rows = localEpisodesBySeason[activeSeasonId] ?? []
+        return rows.first(where: { $0.positionMs > 0 && !$0.played })
+            ?? rows.first(where: { !$0.played })
+            ?? rows.first
+    }
+
     private var remoteEpisodesSection: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
@@ -633,16 +702,23 @@ public struct MediaDetailView: View {
 
             let eps = visibleRemoteEpisodes
             HorizontalShelfScroll(items: eps, itemWidth: 252) { ep in
+                let epTitle = ep.episodeNumber.map { "\(isZh ? "第\($0)集" : "E\($0)") · \(cleanCatalogEpisodeName(ep, isZh: isZh))" } ?? ep.title
+                let epCode = formatEpisodeCode(season: ep.seasonNumber, episode: ep.episodeNumber)
+                let epSpecs = remoteEpisodeSpecsById[ep.id]
+                let epSubtitle = MediaDetailTechSpecsHelper.episodeSubtitle(
+                    runtimeText: ServerItemPlaybackHelper.formatRuntimeTicks(ep.runTimeTicks),
+                    specs: epSpecs
+                )
                 CatalogCardView(
-                    title: ep.episodeNumber.map { "\(isZh ? "第\($0)集" : "E\($0)") · \(cleanCatalogEpisodeName(ep, isZh: isZh))" } ?? ep.title,
-                    subtitle: ServerItemPlaybackHelper.formatRuntimeTicks(ep.runTimeTicks),
+                    title: epTitle,
+                    subtitle: epSubtitle,
                     imageURL: ep.stillUrl ?? ep.backdropUrl ?? ep.posterUrl,
                     fallbackImageURL: ep.posterUrl,
                     headers: ep.headers,
                     style: .landscape,
                     progress: catalogProgressOf(ep),
                     isPlayed: ep.played,
-                    cornerBadge: formatEpisodeCode(season: ep.seasonNumber, episode: ep.episodeNumber),
+                    cornerBadge: epCode,
                     imageCache: appState.imageCache,
                     posterStore: appState.library.posterStore,
                     onPlay: {
@@ -655,7 +731,24 @@ public struct MediaDetailView: View {
                                 seasonEpisodes: eps
                             )
                         }
-                    }
+                    },
+                    onInfo: {
+                        let sheetTitle = [epCode, cleanCatalogEpisodeName(ep, isZh: isZh)]
+                            .compactMap { $0?.isEmpty == false ? $0 : nil }
+                            .joined(separator: " · ")
+                        var perVersion: [String: MediaTechSpecs] = [:]
+                        for version in ep.mediaVersions {
+                            perVersion[version.id] = version.toTechSpecs().merged(fallback: epSpecs)
+                        }
+                        inspectorPayload = MediaTechSpecsInspectorPayload(
+                            id: ep.id,
+                            title: sheetTitle.isEmpty ? epTitle : sheetTitle,
+                            versions: ep.mediaVersions,
+                            specsByVersionId: perVersion,
+                            fallbackSpecs: epSpecs ?? MediaTechSpecs()
+                        )
+                    },
+                    reserveSubtitleSpace: true
                 )
             }
         }
@@ -695,9 +788,15 @@ public struct MediaDetailView: View {
             let columns = [GridItem(.adaptive(minimum: 220, maximum: 280), spacing: 14, alignment: .top)]
             LazyVGrid(columns: columns, alignment: .leading, spacing: 14) {
                 ForEach(rows, id: \.entryId) { row in
+                    let epSpecs = localEpisodeSpecsByEntryId[row.entryId]
+                    let epSubtitle = MediaDetailTechSpecsHelper.localEpisodeSubtitle(
+                        episodeNumber: row.indexNumber,
+                        specs: epSpecs,
+                        isZh: isZh
+                    )
                     CatalogCardView(
                         title: row.title,
-                        subtitle: row.indexNumber.map { isZh ? "第 \($0) 集" : "Episode \($0)" },
+                        subtitle: epSubtitle,
                         imageURL: row.posterRef,
                         style: .landscape,
                         progress: MediaDetailProgress.localCardProgress(
@@ -720,7 +819,19 @@ public struct MediaDetailView: View {
                             )
                             appState.playbackQueue.play(items: queue.items, startIndex: queue.startIndex, openWindow: true)
                         },
-                        onRevealInFinder: { appState.library.revealInFinder(path: $0) }
+                        onRevealInFinder: { appState.library.revealInFinder(path: $0) },
+                        onInfo: {
+                            let epLabel = row.indexNumber.map { String(format: "E%02d", $0) }
+                            let sheetTitle = [epLabel, row.title]
+                                .compactMap { $0?.isEmpty == false ? $0 : nil }
+                                .joined(separator: " · ")
+                            inspectorPayload = MediaTechSpecsInspectorPayload(
+                                id: "local:\(row.entryId)",
+                                title: sheetTitle.isEmpty ? row.title : sheetTitle,
+                                fallbackSpecs: epSpecs ?? MediaTechSpecs()
+                            )
+                        },
+                        reserveSubtitleSpace: true
                     )
                 }
             }
@@ -806,6 +917,10 @@ public struct MediaDetailView: View {
             detail = fetchedDetail
             item = fetchedDetail.item
             selectedVersionIndex = 0
+            if !fetchedDetail.item.isFolder {
+                updateActiveRemoteMovieSpecs(for: fetchedDetail.item, cached: remoteMovieCachedSpecs)
+                refreshRemoteMovieCachedSpecs(for: fetchedDetail.item)
+            }
         }
         if let fetchedEpisodesResult {
             switch fetchedEpisodesResult {
@@ -816,6 +931,7 @@ public struct MediaDetailView: View {
                 remoteEpisodesBySeason = grouped.bySeason
                 allSortedRemoteEpisodes = grouped.allSorted
                 selectedSeason = grouped.seasons.first
+                seedAndEnrichRemoteEpisodeSpecs(eps)
             case .failure:
                 errorMessage = S.episodeLoadFailed
             }
@@ -854,6 +970,10 @@ public struct MediaDetailView: View {
             if selectedVersionIndex >= fetchedDetail.item.mediaVersions.count {
                 selectedVersionIndex = 0
             }
+            if !fetchedDetail.item.isFolder {
+                updateActiveRemoteMovieSpecs(for: fetchedDetail.item, cached: remoteMovieCachedSpecs)
+                refreshRemoteMovieCachedSpecs(for: fetchedDetail.item)
+            }
         }
         if case .success(let eps) = fetchedEpisodesResult {
             episodes = eps
@@ -866,6 +986,77 @@ public struct MediaDetailView: View {
             } else {
                 selectedSeason = grouped.seasons.first
             }
+            seedAndEnrichRemoteEpisodeSpecs(eps)
+        }
+    }
+
+    private func selectedRemoteVersion(for current: CatalogItem) -> MediaVersion? {
+        guard !current.mediaVersions.isEmpty else { return nil }
+        let clamped = min(max(selectedVersionIndex, 0), current.mediaVersions.count - 1)
+        return current.mediaVersions[clamped]
+    }
+
+    private func updateActiveRemoteMovieSpecs(for current: CatalogItem, cached: MediaTechSpecs?) {
+        let version = selectedRemoteVersion(for: current)
+        activeRemoteMovieSpecs = MediaDetailTechSpecsHelper.resolveVersionSpecs(
+            version: version,
+            cachedSpecs: cached
+        )
+    }
+
+    private func refreshRemoteMovieCachedSpecs(for current: CatalogItem) {
+        guard let sourceId else { return }
+        let version = selectedRemoteVersion(for: current)
+        let versionIndexSnapshot = selectedVersionIndex
+        let versionId = version?.id
+        let itemId = current.id
+        techSpecsTask?.cancel()
+        techSpecsTask = Task { @MainActor in
+            let cached = await MediaTechSpecsCacheKeys.remoteLookup(
+                in: MediaTechSpecsCache.shared,
+                sourceId: sourceId,
+                itemId: itemId,
+                versionId: versionId
+            )
+            guard !Task.isCancelled, item?.id == itemId, selectedVersionIndex == versionIndexSnapshot else { return }
+            remoteMovieCachedSpecs = cached
+            updateActiveRemoteMovieSpecs(for: item ?? current, cached: cached)
+        }
+    }
+
+    private func seedAndEnrichRemoteEpisodeSpecs(_ eps: [CatalogItem]) {
+        var seeded: [String: MediaTechSpecs] = [:]
+        seeded.reserveCapacity(eps.count)
+        for ep in eps {
+            if let first = ep.mediaVersions.first {
+                seeded[ep.id] = first.toTechSpecs()
+            }
+        }
+        remoteEpisodeSpecsById = seeded
+
+        guard let sourceId, !eps.isEmpty else { return }
+        let targets = eps.map { (id: $0.id, versionId: $0.mediaVersions.first?.id) }
+        techSpecsTask?.cancel()
+        techSpecsTask = Task { @MainActor in
+            var merged = seeded
+            var changed = false
+            for target in targets {
+                guard !Task.isCancelled else { return }
+                if let cached = await MediaTechSpecsCacheKeys.remoteLookup(
+                    in: MediaTechSpecsCache.shared,
+                    sourceId: sourceId,
+                    itemId: target.id,
+                    versionId: target.versionId
+                ) {
+                    let combined = (merged[target.id] ?? MediaTechSpecs()).merged(fallback: cached)
+                    if merged[target.id] != combined {
+                        merged[target.id] = combined
+                        changed = true
+                    }
+                }
+            }
+            guard !Task.isCancelled, changed else { return }
+            remoteEpisodeSpecsById = merged
         }
     }
 
@@ -908,8 +1099,70 @@ public struct MediaDetailView: View {
             } else {
                 selectedLocalSeasonId = localSeasons.first?.id
             }
+
+            let primaryVersions = media.episodePrimaryVersionsOf(entryId)
+            let sourceLabel = isZh ? "本地库" : "Local Library"
+            var seeded: [Int: MediaTechSpecs] = [:]
+            seeded.reserveCapacity(primaryVersions.count)
+            for (epId, ver) in primaryVersions {
+                seeded[epId] = ver.toTechSpecs(sourceLabel: sourceLabel)
+            }
+            localEpisodeSpecsByEntryId = seeded
+
+            let serverSourceIdsByRowId: [Int: String] = {
+                var map: [Int: String] = [:]
+                for cfg in appState.sources.sources where cfg.kind.isServer {
+                    if let rid = appState.sources.rowId(for: cfg.id) {
+                        map[rid] = cfg.id
+                    }
+                }
+                return map
+            }()
+
+            techSpecsTask?.cancel()
+            techSpecsTask = Task { @MainActor in
+                var merged = seeded
+                var changed = false
+                for (epId, ver) in primaryVersions {
+                    guard !Task.isCancelled else { return }
+                    let fallbackRemoteSid = serverSourceIdsByRowId[ver.sourceId]
+                    if let cached = await MediaTechSpecsCacheKeys.localLookup(
+                        in: MediaTechSpecsCache.shared,
+                        version: ver,
+                        fallbackRemoteSourceId: fallbackRemoteSid
+                    ) {
+                        let combined = (merged[epId] ?? MediaTechSpecs()).merged(fallback: cached)
+                        if merged[epId] != combined {
+                            merged[epId] = combined
+                            changed = true
+                        }
+                    }
+                }
+                guard !Task.isCancelled, changed else { return }
+                localEpisodeSpecsByEntryId = merged
+            }
         } else {
-            localVersion = media.versionForEntry(entryId)
+            let version = media.versionForEntry(entryId)
+            localVersion = version
+            let sourceLabel = isZh ? "本地库" : "Local Library"
+            let baseSpecs = version?.toTechSpecs(sourceLabel: sourceLabel) ?? MediaTechSpecs()
+            localMovieSpecs = baseSpecs
+
+            if let version {
+                let fallbackRemoteSid = appState.sources.sources.first(where: {
+                    $0.kind.isServer && appState.sources.rowId(for: $0.id) == version.sourceId
+                })?.id
+                techSpecsTask?.cancel()
+                techSpecsTask = Task { @MainActor in
+                    let cached = await MediaTechSpecsCacheKeys.localLookup(
+                        in: MediaTechSpecsCache.shared,
+                        version: version,
+                        fallbackRemoteSourceId: fallbackRemoteSid
+                    )
+                    guard !Task.isCancelled, let cached else { return }
+                    localMovieSpecs = baseSpecs.merged(fallback: cached)
+                }
+            }
         }
         isLoading = false
     }

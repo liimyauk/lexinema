@@ -313,6 +313,26 @@ public final class MediaRepository: Sendable {
         ).map { VersionRow.fromRow($0) }
     }
 
+    /// Primary version row for each episode under a series (or season), keyed by episode `entry_id`.
+    /// Uses a single joined query (no N+1) and picks the earliest `media_versions.id` per episode.
+    public func episodePrimaryVersionsOf(_ seriesEntryId: Int) -> [Int: VersionRow] {
+        let rows = db.query(
+            "SELECT v.* FROM media_versions v "
+                + "JOIN media_entries ep ON ep.id = v.entry_id "
+                + "WHERE ep.kind = 'episode' AND ("
+                + "  ep.parent_entry_id = ? "
+                + "  OR ep.parent_entry_id IN (SELECT id FROM media_entries WHERE parent_entry_id = ?)"
+                + ") ORDER BY ep.parent_entry_id ASC, ep.index_number ASC, ep.id ASC, v.id ASC",
+            [.int(Int64(seriesEntryId)), .int(Int64(seriesEntryId))]
+        ).map { VersionRow.fromRow($0) }
+        var map: [Int: VersionRow] = [:]
+        map.reserveCapacity(rows.count)
+        for row in rows where map[row.entryId] == nil {
+            map[row.entryId] = row
+        }
+        return map
+    }
+
     /// One joined query for the episode playback queue fields (avoids N+1).
     public func episodePlaybackRowsOf(_ seriesEntryId: Int) -> [LibraryEntryRow] {
         db.query(
@@ -548,6 +568,23 @@ public struct VersionRow: Sendable, Equatable {
             fileModifiedAt: row.string("file_modified_at"),
             fileEtag: row.string("file_etag"),
             updatedAt: row.string("updated_at")
+        )
+    }
+
+    /// Converts stored version columns into `MediaTechSpecs` with URL sanitization.
+    public func toTechSpecs(sourceLabel: String? = nil) -> MediaTechSpecs {
+        let video: MediaVideoStreamInfo?
+        if (width ?? 0) > 0 || (height ?? 0) > 0 {
+            video = MediaVideoStreamInfo(width: width, height: height)
+        } else {
+            video = nil
+        }
+        return MediaTechSpecs(
+            container: container,
+            sizeBytes: fileSize.map(Int64.init),
+            filePath: MediaTechSpecFormatter.sanitizeFilePath(remoteKey),
+            video: video,
+            sourceLabel: sourceLabel
         )
     }
 }
