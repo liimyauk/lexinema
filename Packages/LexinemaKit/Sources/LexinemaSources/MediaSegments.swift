@@ -63,12 +63,57 @@ public struct MediaSegmentLookupKeys: Sendable, Equatable, Hashable {
 public let mediaSegmentTypesAll =
     "Intro,Credits,Outro,Recap,Preview,Commercial,BehindTheScenes,Unknown"
 
+/// Per-server endpoint capability & combined item metadata cache shared by `MediaSegmentsProvider`.
+private actor ServerSegmentCapabilitiesCache {
+    struct ServerSupport: Sendable {
+        var officialSupported: Bool?
+        var pluginSupported: Bool?
+    }
+
+    struct ItemMetadata: Sendable {
+        var chapters: [(String, Int)]
+        var lookupKeys: MediaSegmentLookupKeys
+    }
+
+    private var servers: [String: ServerSupport] = [:]
+    private var metadata: [String: ItemMetadata] = [:]
+    private let maxCachedItems = 256
+
+    func support(for base: String) -> ServerSupport {
+        servers[base] ?? ServerSupport()
+    }
+
+    func setOfficialSupported(_ supported: Bool, for base: String) {
+        var entry = servers[base] ?? ServerSupport()
+        entry.officialSupported = supported
+        servers[base] = entry
+    }
+
+    func setPluginSupported(_ supported: Bool, for base: String) {
+        var entry = servers[base] ?? ServerSupport()
+        entry.pluginSupported = supported
+        servers[base] = entry
+    }
+
+    func cachedMetadata(key: String) -> ItemMetadata? {
+        metadata[key]
+    }
+
+    func storeMetadata(_ value: ItemMetadata, key: String) {
+        if metadata.count >= maxCachedItems {
+            metadata.removeAll(keepingCapacity: true)
+        }
+        metadata[key] = value
+    }
+}
+
 /// Resolves server-side media segments across three channels:
 /// 1. Jellyfin official `/MediaSegments/{itemId}`
 /// 2. IntroSkipper plugin `/Episode/{itemId}/Segments`
 /// 3. Emby chapter markers (`Intro`/`Intro End`/`Credits`/`Credits End`)
 public struct MediaSegmentsProvider: Sendable {
     private let gateway: JellyfinApiGateway
+    private let cache = ServerSegmentCapabilitiesCache()
 
     private static let markerNames: [String: String] = [
         "intro": "Intro",
@@ -85,54 +130,40 @@ public struct MediaSegmentsProvider: Sendable {
     }
 
     public func fetch(itemId: String) async -> [ServerMediaSegment] {
-        do {
-            let official = try await jellyfinOfficialSegments(itemId: itemId)
-            if !official.isEmpty { return official }
-        } catch {
-            gateway.log?.warn(gateway.subsystem, "\(gateway.prefix)Failed to load server media segments")
-        }
+        // Emby does not implement Jellyfin's /MediaSegments or IntroSkipper's /Episode/{id}/Segments.
+        if !gateway.isEmby {
+            let base = await gateway.urlContext().base
+            let support = await cache.support(for: base)
 
-        do {
-            let plugin = try await introSkipperSegments(itemId: itemId)
-            if !plugin.isEmpty { return plugin }
-        } catch {
-            gateway.log?.warn(gateway.subsystem, "\(gateway.prefix)Failed to load server media segments")
+            if support.officialSupported != false {
+                do {
+                    let official = try await jellyfinOfficialSegments(itemId: itemId, base: base)
+                    if !official.isEmpty { return official }
+                } catch {
+                    gateway.log?.warn(gateway.subsystem, "\(gateway.prefix)Failed to load server media segments")
+                }
+            }
+
+            if support.pluginSupported != false {
+                do {
+                    let plugin = try await introSkipperSegments(itemId: itemId, base: base)
+                    if !plugin.isEmpty { return plugin }
+                } catch {
+                    gateway.log?.warn(gateway.subsystem, "\(gateway.prefix)Failed to load server media segments")
+                }
+            }
         }
 
         return await embyMarkerSegments(itemId: itemId)
     }
 
     public func lookupKeys(itemId: String) async -> MediaSegmentLookupKeys? {
-        guard let session = await gateway.currentSession() else { return nil }
-        do {
-            var query: [String: String] = [
-                "Fields": "ProviderIds,RunTimeTicks",
-                "api_key": session.accessToken,
-            ]
-            let url = await gateway.uri("/Users/\(session.userId)/Items/\(itemId)", query: query)
-            let headers = await gateway.authHeaders()
-            let res = try await gateway.send(HTTPRequest(method: "GET", url: url, headers: headers))
-            guard res.statusCode == 200,
-                  let obj = try? JSONSerialization.jsonObject(with: res.body) as? [String: Any] else {
-                return nil
-            }
-            let providers = (obj["ProviderIds"] as? [String: Any]) ?? [:]
-            query.removeAll()
-            let ticks = (obj["RunTimeTicks"] as? NSNumber)?.int64Value
-            return MediaSegmentLookupKeys(
-                imdbId: providers["Imdb"].map { "\($0)" },
-                tmdbId: providers["Tmdb"].flatMap { Int("\($0)") },
-                tvdbId: providers["Tvdb"].flatMap { Int("\($0)") },
-                durationMs: ticks.map { Int($0 / 10_000) }
-            )
-        } catch {
-            return nil
-        }
+        await loadItemMetadata(itemId: itemId)?.lookupKeys
     }
 
     // MARK: - Channel 1: Jellyfin Official MediaSegments API
 
-    private func jellyfinOfficialSegments(itemId: String) async throws -> [ServerMediaSegment] {
+    private func jellyfinOfficialSegments(itemId: String, base: String) async throws -> [ServerMediaSegment] {
         let session = await gateway.currentSession()
         var query = ["includeSegmentTypes": mediaSegmentTypesAll]
         if let token = session?.accessToken {
@@ -141,9 +172,14 @@ public struct MediaSegmentsProvider: Sendable {
         let url = await gateway.uri("/MediaSegments/\(itemId)", query: query)
         let headers = await gateway.authHeaders()
         let res = try await gateway.send(HTTPRequest(method: "GET", url: url, headers: headers))
+        if res.statusCode == 404 || res.statusCode == 405 || res.statusCode == 501 {
+            await cache.setOfficialSupported(false, for: base)
+            return []
+        }
         guard res.statusCode == 200 else {
             throw JellyfinApiException(method: "GET", path: "/MediaSegments/\(itemId)", statusCode: res.statusCode, body: res.bodyString)
         }
+        await cache.setOfficialSupported(true, for: base)
         let decoded = try JSONSerialization.jsonObject(with: res.body)
         let rawItems: [[String: Any]]
         if let map = decoded as? [String: Any] {
@@ -170,7 +206,7 @@ public struct MediaSegmentsProvider: Sendable {
 
     // MARK: - Channel 2: IntroSkipper Plugin API
 
-    private func introSkipperSegments(itemId: String) async throws -> [ServerMediaSegment] {
+    private func introSkipperSegments(itemId: String, base: String) async throws -> [ServerMediaSegment] {
         let session = await gateway.currentSession()
         var query: [String: String] = [:]
         if let token = session?.accessToken {
@@ -179,9 +215,14 @@ public struct MediaSegmentsProvider: Sendable {
         let url = await gateway.uri("/Episode/\(itemId)/Segments", query: query)
         let headers = await gateway.authHeaders()
         let res = try await gateway.send(HTTPRequest(method: "GET", url: url, headers: headers))
+        if res.statusCode == 404 || res.statusCode == 405 || res.statusCode == 501 {
+            await cache.setPluginSupported(false, for: base)
+            return []
+        }
         guard res.statusCode == 200 else {
             throw JellyfinApiException(method: "GET", path: "/Episode/\(itemId)/Segments", statusCode: res.statusCode, body: res.bodyString)
         }
+        await cache.setPluginSupported(true, for: base)
         let decoded = try JSONSerialization.jsonObject(with: res.body)
         guard let list = decoded as? [[String: Any]] else { return [] }
         return list.compactMap { dto in
@@ -195,10 +236,10 @@ public struct MediaSegmentsProvider: Sendable {
         }
     }
 
-    // MARK: - Channel 3: Emby Chapter Markers
+    // MARK: - Channel 3: Emby Chapter Markers & Combined Metadata
 
     private func embyMarkerSegments(itemId: String) async -> [ServerMediaSegment] {
-        let chapters = await chaptersOf(itemId: itemId)
+        let chapters = await loadItemMetadata(itemId: itemId)?.chapters ?? []
         var segments: [ServerMediaSegment] = []
         for kind in ["Intro", "Credits"] {
             let lower = kind.lowercased()
@@ -214,20 +255,38 @@ public struct MediaSegmentsProvider: Sendable {
         return segments
     }
 
-    private func chaptersOf(itemId: String) async -> [(String, Int)] {
-        guard let session = await gateway.currentSession() else { return [] }
-        let url = await gateway.uri("/Users/\(session.userId)/Items/\(itemId)", query: [
-            "Fields": "Chapters",
+    /// Fetches `Chapters,ProviderIds,RunTimeTicks` in a single request and caches the result
+    /// so `fetch(itemId:)` and `lookupKeys(itemId:)` share one HTTP round-trip.
+    private func loadItemMetadata(itemId: String) async -> ServerSegmentCapabilitiesCache.ItemMetadata? {
+        guard let session = await gateway.currentSession() else { return nil }
+        let base = await gateway.urlContext().base
+        let cacheKey = "\(base):\(itemId)"
+        if let cached = await cache.cachedMetadata(key: cacheKey) {
+            return cached
+        }
+        let query: [String: String] = [
+            "Fields": "Chapters,ProviderIds,RunTimeTicks",
             "api_key": session.accessToken,
-        ])
+        ]
+        let url = await gateway.uri("/Users/\(session.userId)/Items/\(itemId)", query: query)
         let headers = await gateway.authHeaders()
         guard let res = try? await gateway.send(HTTPRequest(method: "GET", url: url, headers: headers)),
               res.statusCode == 200,
-              let body = try? JSONSerialization.jsonObject(with: res.body) as? [String: Any],
-              let list = body["Chapters"] as? [[String: Any]] else {
-            return []
+              let body = try? JSONSerialization.jsonObject(with: res.body) as? [String: Any] else {
+            return nil
         }
-        return list.compactMap { chapter in
+
+        let providers = (body["ProviderIds"] as? [String: Any]) ?? [:]
+        let ticks = (body["RunTimeTicks"] as? NSNumber)?.int64Value
+        let keys = MediaSegmentLookupKeys(
+            imdbId: providers["Imdb"].map { "\($0)" },
+            tmdbId: providers["Tmdb"].flatMap { Int("\($0)") },
+            tvdbId: providers["Tvdb"].flatMap { Int("\($0)") },
+            durationMs: ticks.map { Int($0 / 10_000) }
+        )
+
+        let rawChapters = (body["Chapters"] as? [[String: Any]]) ?? []
+        let chapters: [(String, Int)] = rawChapters.compactMap { chapter in
             let name = ((chapter["Name"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             guard !name.isEmpty,
                   Self.markerNames[name] != nil,
@@ -236,6 +295,10 @@ public struct MediaSegmentsProvider: Sendable {
             }
             return (name, ms)
         }
+
+        let entry = ServerSegmentCapabilitiesCache.ItemMetadata(chapters: chapters, lookupKeys: keys)
+        await cache.storeMetadata(entry, key: cacheKey)
+        return entry
     }
 
     private func ticksToMs(_ raw: Any?) -> Int? {

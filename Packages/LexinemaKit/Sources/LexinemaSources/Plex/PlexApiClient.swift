@@ -254,6 +254,7 @@ public actor PlexApiClient {
     public nonisolated let platform: String
     public nonisolated let device: String
     public nonisolated let subsystem: String
+    public nonisolated let userAgent: String
     public nonisolated let log: AppLog?
 
     private var transport: any HTTPTransport
@@ -268,9 +269,11 @@ public actor PlexApiClient {
         platform: String = "macOS",
         device: String = "Mac",
         baseUrl: String = plexTvBase,
-        subsystem: String = "lexinema.source.plex"
+        subsystem: String = "lexinema.source.plex",
+        userAgent: String = LexinemaHTTP.defaultUserAgent
     ) {
-        self.transport = transport ?? URLSessionHTTPTransport()
+        self.userAgent = userAgent
+        self.transport = transport ?? URLSessionHTTPTransport(userAgent: userAgent)
         self.log = log
         self.sourceId = sourceId
         self.clientIdentifier = clientIdentifier
@@ -295,6 +298,7 @@ public actor PlexApiClient {
     public nonisolated var headers: [String: String] {
         [
             "Accept": "application/json",
+            "User-Agent": userAgent,
             "X-Plex-Client-Identifier": clientIdentifier,
             "X-Plex-Product": product,
             "X-Plex-Version": version,

@@ -114,22 +114,25 @@ public struct PersonDetailView: View {
     private func heroHeader(count: Int) -> some View {
         ZStack(alignment: .bottomLeading) {
             if let imageUrl = person.imageUrl, !imageUrl.isEmpty {
-                CachedRemoteImage(
-                    url: imageUrl,
-                    contentMode: .fill,
-                    maxPixelSize: 480,
-                    imageCache: appState.imageCache,
-                    posterStore: appState.library.posterStore
-                )
-                .frame(height: 220)
-                .blur(radius: 28)
-                .clipped()
+                Color.clear
+                    .frame(height: 220)
+                    .overlay {
+                        CachedRemoteImage(
+                            url: imageUrl,
+                            contentMode: .fill,
+                            maxPixelSize: 320,
+                            imageCache: appState.imageCache,
+                            posterStore: appState.library.posterStore
+                        )
+                        .opacity(0.28)
+                    }
+                    .clipped()
             }
 
             LinearGradient(
                 stops: [
-                    .init(color: theme.palette.background.opacity(0.45), location: 0.0),
-                    .init(color: theme.palette.background.opacity(0.86), location: 0.65),
+                    .init(color: theme.palette.background.opacity(0.32), location: 0.0),
+                    .init(color: theme.palette.background.opacity(0.78), location: 0.58),
                     .init(color: theme.palette.background, location: 1.0),
                 ],
                 startPoint: .top,

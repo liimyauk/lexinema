@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
 import LexinemaCore
 import LexinemaDanmaku
 import LexinemaDatabase
@@ -68,6 +69,15 @@ public struct SubtitleWordPiece: Sendable, Equatable, Identifiable {
     public let id: Int
     public let text: String
     public let normalizedWord: String?
+    /// Precomputed lowercased normalized key for O(1) hover highlight comparisons.
+    public let lookupKey: String
+
+    public init(id: Int, text: String, normalizedWord: String?) {
+        self.id = id
+        self.text = text
+        self.normalizedWord = normalizedWord
+        self.lookupKey = normalizedWord?.lowercased() ?? ""
+    }
 
     public var isInteractiveWord: Bool {
         normalizedWord != nil
@@ -154,9 +164,23 @@ public final class PlayerViewModel {
 
     // MARK: - Observable playback state (low frequency)
 
-    public var isPlaying: Bool = false
-    public var isPaused: Bool = true
-    public var isBuffering: Bool = false
+    public var isPlaying: Bool = false {
+        didSet {
+            if oldValue != isPlaying { syncActivePlaybackFlag() }
+        }
+    }
+    public var isPaused: Bool = true {
+        didSet {
+            if oldValue != isPaused { syncActivePlaybackFlag() }
+        }
+    }
+    public var isBuffering: Bool = false {
+        didSet {
+            if oldValue != isBuffering {
+                syncBufferingSpeedTask()
+            }
+        }
+    }
     public var isEOF: Bool = false
     public var errorMessage: String?
 
@@ -180,17 +204,36 @@ public final class PlayerViewModel {
     public var audioParams: MPVAudioParams = MPVAudioParams()
     public var detailsSnapshot: PlaybackDetailsSnapshot = PlaybackDetailsSnapshot()
     public var throughCache: Bool = false
+    public private(set) var isRemoteStream: Bool = false
+    public private(set) var isHDRContent: Bool = false
+    public private(set) var isWindowVisible: Bool = true
 
     // MARK: - Learning subtitles & dictionary state
 
-    public var cues: [SubtitleCue] = []
-    public var currentCueIndex: Int = -1
+    public var cues: [SubtitleCue] = [] {
+        didSet { syncCurrentCuePieces() }
+    }
+    public var currentCueIndex: Int = -1 {
+        didSet {
+            if oldValue != currentCueIndex { syncCurrentCuePieces() }
+        }
+    }
+    public private(set) var currentCuePieces: [SubtitleWordPiece] = []
     public var translations: [Int: String] = [:]
     public var loopingCueIndex: Int?
     public var isLoadingSubtitles: Bool = false
     public var subtitleStatusMessage: String?
 
-    public var hoverWord: HoverWordState?
+    public var hoverWord: HoverWordState? {
+        didSet {
+            let nextKey = hoverWord?.normalizedWord.lowercased()
+            if activeHoverLookupKey != nextKey {
+                activeHoverLookupKey = nextKey
+            }
+        }
+    }
+    /// Discrete active hovered word key so dictionary network responses do not re-render subtitle word flow.
+    public private(set) var activeHoverLookupKey: String?
     public var pausedByWordHover: Bool = false
     public var selectedDictionaryEntry: DictionaryEntry?
     public var selectedDictionaryWord: String?
@@ -214,13 +257,35 @@ public final class PlayerViewModel {
 
     // MARK: - Chrome / Overlays / Preview
 
-    public var topBarVisible: Bool = true
+    public var topBarVisible: Bool = true {
+        didSet {
+            if !oldValue && topBarVisible && !throughCache {
+                updateNetworkSpeedSample(force: true)
+            }
+        }
+    }
     public var bottomBarVisible: Bool = true
-    public private(set) var pointerInTopZone: Bool = false
-    public private(set) var pointerInBottomZone: Bool = false
+    @ObservationIgnored public private(set) var pointerInTopZone: Bool = false
+    @ObservationIgnored public private(set) var pointerInBottomZone: Bool = false
     public var activeDrawer: PlayerDrawerKind?
     public var activePopover: PlayerPopoverKind?
-    public var showDetailsPanel: Bool = false
+    public var showDetailsPanel: Bool = false {
+        didSet {
+            guard oldValue != showDetailsPanel else { return }
+            engine?.setDiagnosticsObservationEnabled(showDetailsPanel)
+            if showDetailsPanel {
+                if !throughCache {
+                    updateNetworkSpeedSample(force: true)
+                }
+                if let snap = engine?.snapshot {
+                    refreshDetailsSnapshot(from: snap)
+                } else if detailsSnapshot.cacheSpeedBytesPerSec != timeline.networkSpeedBytesPerSec {
+                    detailsSnapshot.cacheSpeedBytesPerSec = timeline.networkSpeedBytesPerSec
+                }
+            }
+            syncBufferingSpeedTask()
+        }
+    }
     public var osdMessage: PlayerOSDMessage?
 
     public var isFullscreen: Bool = false
@@ -228,7 +293,7 @@ public final class PlayerViewModel {
     public var isPinned: Bool = false
 
     public var seekPreviewImage: CGImage?
-    public var seekPreviewPositionSec: Double?
+    @ObservationIgnored public var seekPreviewPositionSec: Double?
 
     // MARK: - Internal runtime bookkeeping
 
@@ -237,30 +302,61 @@ public final class PlayerViewModel {
     @ObservationIgnored private var flusherToken: Bool = false
     @ObservationIgnored private var observedPlayToken: Int = -1
     @ObservationIgnored private var activeItemKey: String?
+    @ObservationIgnored private var activeStreamTarget: StreamTarget?
+    @ObservationIgnored private var activeTargetThroughCache: Bool = false
+    @ObservationIgnored private var activeResolvedUrl: String?
+    @ObservationIgnored private var activeCustomUserAgent: String?
+    @ObservationIgnored private var activeExternalSubtitles: [JellyfinExternalSubtitleStream] = []
+    @ObservationIgnored private var activePlaySessionId: String?
+    @ObservationIgnored private var isRemoteDirectPreview: Bool = false
+    @ObservationIgnored private var streamRecoveryAttempts: Int = 0
+    @ObservationIgnored private var lastRecoveryPositionSec: Double = 0
     @ObservationIgnored private var autoFittedItemKey: String?
     @ObservationIgnored private var autoFullscreenApplied: Bool = false
     @ObservationIgnored private var restoredTracksForItemKey: String?
+    @ObservationIgnored private var audioDiagnosticsLoggedKey: String?
+    @ObservationIgnored private var audioUnavailableWarningLoggedKey: String?
+    @ObservationIgnored private var lastTracks: [MPVTrack] = []
     @ObservationIgnored private var preMuteVolume: Double = 100.0
     @ObservationIgnored private var activeReporter: PlaybackReporter?
     @ObservationIgnored private var networkSpeed = NetworkSpeed(windowSize: 5)
     @ObservationIgnored private var lastSpeedSampleTime: TimeInterval = 0
-    @ObservationIgnored private var lastSpeedSampleBytes: Int = 0
-    @ObservationIgnored private var speedSampleInFlight = false
+    @ObservationIgnored private var lastSpeedSampleBytes: Int64 = 0
+    @ObservationIgnored private var hasSpeedSampleBaseline: Bool = false
+    /// Internal hooks for deterministic network-speed regression tests.
+    @ObservationIgnored var cachedFetchedBytesProvider: (() -> Int64)?
+    @ObservationIgnored var bufferingSpeedSampleIntervalNs: UInt64 = 1_000_000_000
+    @ObservationIgnored var isBufferingSpeedSamplingActive: Bool { bufferingSpeedTask != nil }
     @ObservationIgnored private var isHoveringWord = false
     @ObservationIgnored private var isHoveringCard = false
     @ObservationIgnored private var lastDanmakuSettings: DanmakuSettings?
+    @ObservationIgnored private var danmakuBuildVersion: Int = 0
 
     @ObservationIgnored private var streamTasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var streamOpenTask: Task<Void, Never>?
+    @ObservationIgnored private var streamRecoveryTask: Task<Void, Never>?
     @ObservationIgnored private var mediaLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var danmakuRebuildTask: Task<Void, Never>?
     @ObservationIgnored private var hoverDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var hoverDismissTask: Task<Void, Never>?
     @ObservationIgnored private var topHideTask: Task<Void, Never>?
     @ObservationIgnored private var bottomHideTask: Task<Void, Never>?
+    @ObservationIgnored private var topHideDeadlineUptime: TimeInterval = 0
+    @ObservationIgnored private var bottomHideDeadlineUptime: TimeInterval = 0
+    @ObservationIgnored private var lastPointerActivityUptime: TimeInterval = 0
     @ObservationIgnored private var osdHideTask: Task<Void, Never>?
+    @ObservationIgnored private var bufferingSpeedTask: Task<Void, Never>?
     @ObservationIgnored private var progressTimerTask: Task<Void, Never>?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var lastPreviewRequestTime: TimeInterval = 0
     @ObservationIgnored private var lastNowPlayingPushTime: TimeInterval = 0
+    @ObservationIgnored private var lastNowPlayingTitle: String = ""
+    @ObservationIgnored private var lastNowPlayingPlaying: Bool = false
+    @ObservationIgnored private var lastNowPlayingRate: Double = 0
+    @ObservationIgnored private var lastNowPlayingDuration: Double = 0
+
+    @ObservationIgnored private let positionSaveQueue = DispatchQueue(label: "lexinema.player.position-save", qos: .utility)
+    @ObservationIgnored private let positionSaveGroup = DispatchGroup()
 
     // MARK: - Init
 
@@ -324,11 +420,77 @@ public final class PlayerViewModel {
     }
 
     public var shouldRenderLearningOverlay: Bool {
-        appState.settings.learningMode && !cues.isEmpty
+        appState.settings.learningMode && !cues.isEmpty && !isSelectedSubtitleTrackBitmap
+    }
+
+    /// Subtitle codecs that carry bitmaps (PGS / VobSub / DVB / XSUB). libmpv renders these
+    /// natively and they can never be converted to text cues for the learning overlay.
+    static let bitmapSubtitleCodecs: Set<String> = [
+        "hdmv_pgs_subtitle", "pgs", "dvd_subtitle", "dvdsub", "vobsub",
+        "dvb_subtitle", "xsub", "dvb_teletext",
+    ]
+
+    static func isBitmapSubtitleCodec(_ codec: String?) -> Bool {
+        guard let codec else { return false }
+        let normalized = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return false }
+        if bitmapSubtitleCodecs.contains(normalized) { return true }
+        return normalized.contains("pgs") || normalized.contains("dvd_sub") || normalized.contains("vobsub")
+    }
+
+    /// True when the selected libmpv subtitle track is bitmap-based, in which case libmpv must
+    /// render it natively (`sub-visibility=yes`) instead of the SwiftUI learning overlay.
+    private var isSelectedSubtitleTrackBitmap: Bool {
+        guard let id = selectedSubtitleTrackId,
+              let track = subtitleTracks.first(where: { $0.id == id && $0.kind == .subtitle }) else {
+            return false
+        }
+        return Self.isBitmapSubtitleCodec(track.codec)
     }
 
     public var isLoopingCurrentSentence: Bool {
         loopingCueIndex != nil
+    }
+
+    public func setWindowVisible(_ visible: Bool) {
+        if isWindowVisible != visible {
+            isWindowVisible = visible
+            syncBufferingSpeedTask()
+        }
+    }
+
+    private func syncActivePlaybackFlag() {
+        let active = !isTornDown && isPlaying && !isPaused
+        if appState.playbackQueue.isActivelyPlaying != active {
+            appState.playbackQueue.isActivelyPlaying = active
+        }
+    }
+
+    private func syncCurrentCuePieces() {
+        guard cues.indices.contains(currentCueIndex) else {
+            if !currentCuePieces.isEmpty { currentCuePieces = [] }
+            return
+        }
+        currentCuePieces = SubtitleWordTokenizer.tokenize(cues[currentCueIndex].plainText)
+    }
+
+    private nonisolated static func isHDRVideoParams(_ params: MPVVideoParams) -> Bool {
+        let gamma = params.gamma.lowercased()
+        let primaries = params.primaries.lowercased()
+        if gamma == "pq" || gamma == "hlg" || gamma == "smpte2084" || gamma == "arib-std-b67" {
+            return true
+        }
+        if params.sigPeak > 1.05 {
+            return true
+        }
+        if primaries.contains("2020"), !gamma.isEmpty, gamma != "bt.1886", gamma != "srgb" {
+            return true
+        }
+        return false
+    }
+
+    private func mpvDiskCacheDirectoryPath() -> String {
+        appState.supportDirectory.appendingPathComponent("mpvDiskCache", isDirectory: true).path
     }
 
     /// Returns the active chapter title at `seconds`, or `nil` when before the first chapter,
@@ -422,7 +584,8 @@ public final class PlayerViewModel {
 
     private func createEngineIfNeeded() {
         guard engine == nil else { return }
-        let cacheDir = appState.supportDirectory.appendingPathComponent(PlaybackCache.directoryName).path
+        let cacheDir = mpvDiskCacheDirectoryPath()
+        try? FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
         let config = MpvConfiguration(
             bufferBytes: MpvConfiguration.defaultBufferBytes,
             cacheDirectory: cacheDir,
@@ -437,6 +600,7 @@ public final class PlayerViewModel {
                 created = try MPVPlayerEngine(configuration: config, log: appState.log)
             }
             engine = created
+            created.setDiagnosticsObservationEnabled(showDetailsPanel)
             applyCachePolicyToEngine()
             syncSubtitleRenderingMode()
             subscribeToEngine(created)
@@ -453,7 +617,16 @@ public final class PlayerViewModel {
         guard !isTornDown else { return }
         isTornDown = true
 
+        if let prevTarget = activeStreamTarget, activeTargetThroughCache {
+            appState.playbackCache.cancelFills(for: prevTarget)
+        }
+        activeStreamTarget = nil
+        activeTargetThroughCache = false
+        isRemoteStream = false
+        appState.playbackQueue.isActivelyPlaying = false
+
         cancelRuntimeActivities()
+        resetNetworkSpeedSampleWindow()
         keyboardMonitor.stop()
         nowPlaying.detach()
         appState.windowHost.setPlayerFullscreenListener(nil)
@@ -462,7 +635,9 @@ public final class PlayerViewModel {
             flusherToken = false
         }
 
+        await appState.translationPrefetch.cancelAll()
         await flushProgress(isStopping: true)
+        await drainPendingPositionWrites()
         if let onTeardownFlush {
             await onTeardownFlush(timeline.positionSec)
         }
@@ -492,13 +667,27 @@ public final class PlayerViewModel {
         let reporter = activeReporter
         activeReporter = nil
 
+        if let prevTarget = activeStreamTarget, activeTargetThroughCache {
+            appState.playbackCache.cancelFills(for: prevTarget)
+        }
+        activeStreamTarget = nil
+        activeTargetThroughCache = false
+        isRemoteStream = false
+        appState.playbackQueue.isActivelyPlaying = false
+
         cancelRuntimeActivities()
+        resetNetworkSpeedSampleWindow()
         keyboardMonitor.stop()
         nowPlaying.detach()
         appState.windowHost.setPlayerFullscreenListener(nil)
         if flusherToken {
             appState.playbackQueue.activePlaybackFlusher = nil
             flusherToken = false
+        }
+
+        let prefetch = appState.translationPrefetch
+        Task.detached(priority: .utility) {
+            await prefetch.cancelAll()
         }
 
         saveLocalPosition(item: itemToSave, positionSec: finalPosition)
@@ -536,8 +725,14 @@ public final class PlayerViewModel {
     }
 
     private func cancelRuntimeActivities() {
+        streamOpenTask?.cancel()
+        streamOpenTask = nil
+        streamRecoveryTask?.cancel()
+        streamRecoveryTask = nil
         mediaLoadTask?.cancel()
         mediaLoadTask = nil
+        danmakuRebuildTask?.cancel()
+        danmakuRebuildTask = nil
         hoverDebounceTask?.cancel()
         hoverDebounceTask = nil
         hoverDismissTask?.cancel()
@@ -548,6 +743,8 @@ public final class PlayerViewModel {
         bottomHideTask = nil
         osdHideTask?.cancel()
         osdHideTask = nil
+        bufferingSpeedTask?.cancel()
+        bufferingSpeedTask = nil
         progressTimerTask?.cancel()
         progressTimerTask = nil
         previewTask?.cancel()
@@ -563,6 +760,22 @@ public final class PlayerViewModel {
     private func startObservationLoops() {
         observePlayTokenChanges()
         observeDanmakuSettingsChanges()
+        observeLearningModeChanges()
+    }
+
+    /// Keeps libmpv subtitle rendering in step when learning mode is toggled outside the
+    /// player popover (e.g. the Settings window).
+    private func observeLearningModeChanges() {
+        guard !isTornDown else { return }
+        withObservationTracking {
+            _ = appState.settings.learningMode
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, !self.isTornDown else { return }
+                self.syncSubtitleRenderingMode()
+                self.observeLearningModeChanges()
+            }
+        }
     }
 
     private func observePlayTokenChanges() {
@@ -592,9 +805,31 @@ public final class PlayerViewModel {
             Task { @MainActor [weak self] in
                 guard let self, !self.isTornDown else { return }
                 let updated = self.appState.settings.danmakuSettings
-                if updated != self.lastDanmakuSettings {
+                if let previous = self.lastDanmakuSettings {
+                    if updated != previous {
+                        self.lastDanmakuSettings = updated
+                        let filterChanged = previous.showScroll != updated.showScroll
+                            || previous.showTop != updated.showTop
+                            || previous.showBottom != updated.showBottom
+                            || previous.showFixed != updated.showFixed
+                            || previous.showColored != updated.showColored
+                            || previous.conversion != updated.conversion
+                            || previous.blockRules != updated.blockRules
+                        let offsetChanged = previous.offsetMs != updated.offsetMs
+                        if filterChanged {
+                            self.rebuildDanmakuSessionAsync(settings: updated)
+                        } else if offsetChanged {
+                            self.danmakuOffsetMs = updated.offsetMs
+                            self.rebuildDanmakuSession()
+                        } else {
+                            // Appearance-only slider change (fontSize/opacity/area/speed): zero session rebuild.
+                            var effective = updated
+                            effective.offsetMs = self.danmakuOffsetMs
+                            self.danmakuController.updateAppearance(settings: effective)
+                        }
+                    }
+                } else {
                     self.lastDanmakuSettings = updated
-                    self.rebuildDanmakuSession()
                 }
                 self.observeDanmakuSettingsChanges()
             }
@@ -628,6 +863,24 @@ public final class PlayerViewModel {
     public func loadItem(_ item: QueueItem) {
         guard !isTornDown else { return }
 
+        // Cancel pending stream opening / recovery and any previous episode's cache fills immediately.
+        streamOpenTask?.cancel()
+        streamOpenTask = nil
+        streamRecoveryTask?.cancel()
+        streamRecoveryTask = nil
+        mediaLoadTask?.cancel()
+        mediaLoadTask = nil
+        danmakuRebuildTask?.cancel()
+        danmakuRebuildTask = nil
+        bufferingSpeedTask?.cancel()
+        bufferingSpeedTask = nil
+        streamRecoveryAttempts = 0
+        lastRecoveryPositionSec = 0
+
+        if let prevTarget = activeStreamTarget, activeTargetThroughCache {
+            appState.playbackCache.cancelFills(for: prevTarget)
+        }
+
         // Flush previous item progress before switching.
         let prevItem = activeItemKey != nil && activeItemKey != item.key ? currentItem : nil
         if let prevReporter = activeReporter {
@@ -641,10 +894,24 @@ public final class PlayerViewModel {
             saveLocalPosition(item: prevItem, positionSec: timeline.positionSec)
         }
 
-        mediaLoadTask?.cancel()
         activeItemKey = item.key
+        activeStreamTarget = nil
+        throughCache = false
+        activeTargetThroughCache = false
+        activeResolvedUrl = nil
+        activeCustomUserAgent = nil
+        activeExternalSubtitles = []
+        activePlaySessionId = nil
+        isRemoteDirectPreview = false
         autoFittedItemKey = nil
         restoredTracksForItemKey = nil
+        audioDiagnosticsLoggedKey = nil
+        audioUnavailableWarningLoggedKey = nil
+        lastTracks = []
+        selectedAudioTrackId = nil
+        selectedSubtitleTrackId = nil
+        audioTracks = []
+        subtitleTracks = []
 
         timeline.reset()
         segmentSkip.reset()
@@ -668,53 +935,92 @@ public final class PlayerViewModel {
         danmakuController.reset()
         seekPreviewImage = nil
         seekPreviewPositionSec = nil
-        networkSpeed.clear()
-        lastSpeedSampleTime = 0
-        lastSpeedSampleBytes = 0
+        isHDRContent = false
+        resetNetworkSpeedSampleWindow()
         errorMessage = nil
         isEOF = false
+        // Previous item's subtitle selection is gone; hide mpv subtitles until the new
+        // file reports its tracks (otherwise the last item's track keeps rendering).
+        syncSubtitleRenderingMode()
+
+        let prefetch = appState.translationPrefetch
+        Task.detached(priority: .utility) {
+            await prefetch.reset()
+        }
+
+        let sourceTypeLower = item.sourceType?.lowercased()
+        let isEmbyOrJellyfin = (sourceTypeLower == "emby" || sourceTypeLower == "jellyfin")
+        let isRemoteLikeSource = isEmbyOrJellyfin || sourceTypeLower == "plex"
+        isRemoteStream = item.target.url != nil || (item.target.localPath == nil && isRemoteLikeSource)
 
         detailsSnapshot = PlaybackDetailsSnapshot(
             protocolName: PlaybackDetailsSnapshot.protocolOf(item),
             fileExtension: PlaybackDetailsSnapshot.extensionOf(item.target),
             throughCache: false,
-            isRemote: item.target.url != nil,
+            isRemote: isRemoteStream,
             fileSizeBytes: PlaybackDetailsSnapshot.localFileSize(item.target)
         )
 
-        let policy = MpvCachePolicy(mode: appState.settings.cacheMode, learningMode: appState.settings.learningMode)
-        appState.playbackCache.policy = policy
+        if isEmbyOrJellyfin,
+           let sourceId = item.sourceId,
+           let remoteId = item.remoteItemId,
+           appState.sources.sources.contains(where: { $0.id == sourceId }) {
+            let requestedMediaSourceId = Self.extractMediaSourceId(from: item.target.url)
+            // Lazy on-demand PlaybackInfo resolution so stale 302 links / playSessionIds are refreshed.
+            streamOpenTask = Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled, !self.isTornDown, self.activeItemKey == item.key else { return }
+                let source = await self.resolveJellyfinEmbySource(sourceId: sourceId)
+                guard !Task.isCancelled, !self.isTornDown, self.activeItemKey == item.key else { return }
+                let resolvedPlayback = await source?.resolvePlaybackTarget(
+                    itemId: remoteId,
+                    mediaSourceId: requestedMediaSourceId
+                )
+                guard !Task.isCancelled, !self.isTornDown, self.activeItemKey == item.key else { return }
 
-        let resolvedTarget: (url: String, throughCache: Bool) = {
-            if item.target.url != nil, appState.settings.cacheMode != .off {
-                return appState.playbackCache.openMpv(item.target)
+                let effectiveTarget = resolvedPlayback?.target ?? item.target
+                let customUA = source?.customUserAgent
+                self.activeCustomUserAgent = customUA
+                self.activeExternalSubtitles = resolvedPlayback?.externalSubtitles ?? []
+                self.activePlaySessionId = resolvedPlayback?.playSessionId
+
+                self.openResolvedTarget(
+                    item: item,
+                    target: effectiveTarget,
+                    startSeconds: item.startPosition,
+                    userAgent: customUA
+                )
+
+                if let source {
+                    let sessionId = resolvedPlayback?.playSessionId ?? PlaybackReporter.makePlaySessionId()
+                    let reporter = PlaybackReporter(gateway: source, itemId: remoteId, playSessionId: sessionId)
+                    self.activeReporter = reporter
+                    let resume = item.startPosition
+                    Task.detached(priority: .utility) {
+                        await reporter.start(resumeAt: resume)
+                    }
+                } else {
+                    self.activeReporter = nil
+                }
+
+                self.pushNowPlaying(force: true)
+                self.startConcurrentMediaLoads(
+                    for: item,
+                    serverSubtitles: self.activeExternalSubtitles,
+                    resolvedSource: source
+                )
             }
-            return (url: item.target.url ?? item.target.localPath ?? "", throughCache: false)
-        }()
-        throughCache = resolvedTarget.throughCache
-        detailsSnapshot.throughCache = throughCache
-
-        if !resolvedTarget.url.isEmpty {
-            applyCachePolicyToEngine()
-            engine?.setVolume(effectiveVolume)
-            engine?.setSpeed(speed)
-            engine?.open(
-                url: resolvedTarget.url,
-                headers: throughCache ? [:] : item.target.headers,
-                startSeconds: item.startPosition,
-                autoPlay: true
-            )
-            isPlaying = true
-            isPaused = false
+            return
         }
 
-        // Start remote reporter when applicable.
+        openResolvedTarget(item: item, target: item.target, startSeconds: item.startPosition, userAgent: nil)
+
+        // Start remote reporter when applicable (non-configured source fallback / mock tests).
         if let sourceId = item.sourceId,
            let remoteId = item.remoteItemId {
             let resume = item.startPosition
             Task { @MainActor [weak self] in
                 guard let self,
-                      let server = await self.appState.mediaServers.source(for: sourceId) as? JellyfinEmbySource,
+                      let server = await self.resolveJellyfinEmbySource(sourceId: sourceId),
                       self.activeItemKey == item.key else { return }
                 let reporter = PlaybackReporter(gateway: server, itemId: remoteId)
                 self.activeReporter = reporter
@@ -725,43 +1031,180 @@ public final class PlayerViewModel {
         }
 
         pushNowPlaying(force: true)
+        startConcurrentMediaLoads(for: item, serverSubtitles: [], resolvedSource: nil)
+    }
 
+    private nonisolated static func extractMediaSourceId(from urlString: String?) -> String? {
+        guard let urlString, !urlString.isEmpty,
+              let components = URLComponents(string: urlString),
+              let items = components.queryItems else {
+            return nil
+        }
+        guard let value = items.first(where: {
+            $0.name.caseInsensitiveCompare("mediasourceid") == .orderedSame
+        })?.value?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !value.isEmpty else {
+            return nil
+        }
+        return value
+    }
+
+    private func resolveJellyfinEmbySource(sourceId: String) async -> JellyfinEmbySource? {
+        if let existing = await appState.mediaServers.source(for: sourceId) as? JellyfinEmbySource {
+            return existing
+        }
+        if let live = appState.sources.liveSource(for: sourceId) as? JellyfinEmbySource {
+            return live
+        }
+        if let config = appState.sources.sources.first(where: { $0.id == sourceId }) {
+            return await appState.sources.ensureLiveSource(for: config) as? JellyfinEmbySource
+        }
+        return nil
+    }
+
+    func openResolvedTarget(
+        item: QueueItem,
+        target: StreamTarget,
+        startSeconds: TimeInterval?,
+        userAgent: String?
+    ) {
+        let policy = MpvCachePolicy(mode: appState.settings.cacheMode, learningMode: appState.settings.learningMode)
+        appState.playbackCache.policy = policy
+
+        let startOffset: Int64 = {
+            guard let known = target.knownLength, known > 0,
+                  let start = startSeconds, start > 0,
+                  timeline.durationSec > 0 else { return 0 }
+            let fraction = min(max(start / timeline.durationSec, 0), 0.99)
+            return Int64(Double(known) * fraction)
+        }()
+
+        let resolvedTarget: (url: String, throughCache: Bool) = {
+            if target.url != nil, appState.settings.cacheMode != .off {
+                return appState.playbackCache.openMpv(target, startOffset: startOffset)
+            }
+            return (url: target.url ?? target.localPath ?? "", throughCache: false)
+        }()
+        throughCache = resolvedTarget.throughCache
+        let sourceTypeLower = item.sourceType?.lowercased()
+        let isRemoteLikeSource = (sourceTypeLower == "emby" || sourceTypeLower == "jellyfin" || sourceTypeLower == "plex")
+        isRemoteStream = target.url != nil || (target.localPath == nil && isRemoteLikeSource)
+        activeStreamTarget = target
+        activeTargetThroughCache = resolvedTarget.throughCache
+        activeResolvedUrl = resolvedTarget.url
+        if detailsSnapshot.throughCache != throughCache {
+            detailsSnapshot.throughCache = throughCache
+        }
+        if detailsSnapshot.isRemote != isRemoteStream {
+            detailsSnapshot.isRemote = isRemoteStream
+        }
+        let resolvedExtension = PlaybackDetailsSnapshot.extensionOf(target)
+        if !resolvedExtension.isEmpty && detailsSnapshot.fileExtension != resolvedExtension {
+            detailsSnapshot.fileExtension = resolvedExtension
+        }
+        if throughCache {
+            anchorCacheSpeedBaseline()
+        }
+        syncBufferingSpeedTask()
+
+        if !resolvedTarget.url.isEmpty {
+            applyCachePolicyToEngine()
+            engine?.setVolume(effectiveVolume)
+            engine?.setSpeed(speed)
+            engine?.open(
+                url: resolvedTarget.url,
+                headers: throughCache ? [:] : target.headers,
+                startSeconds: startSeconds,
+                autoPlay: true,
+                userAgent: userAgent
+            )
+            isPlaying = true
+            isPaused = false
+        }
+    }
+
+    private func startConcurrentMediaLoads(
+        for item: QueueItem,
+        serverSubtitles: [JellyfinExternalSubtitleStream],
+        resolvedSource: JellyfinEmbySource?
+    ) {
+        let resolvedUrl = activeResolvedUrl
+        let usingCache = throughCache
+        let previewHeaders = usingCache ? [:] : (activeStreamTarget?.headers ?? item.target.headers)
+
+        mediaLoadTask?.cancel()
         mediaLoadTask = Task { @MainActor [weak self] in
-            guard let self, !self.isTornDown else { return }
-            await self.setupPreviewSource(for: item)
-            guard !Task.isCancelled else { return }
-            await self.loadSubtitlesForCurrentItem(item)
-            guard !Task.isCancelled else { return }
-            await self.loadSegmentsForCurrentItem(item)
-            guard !Task.isCancelled else { return }
-            await self.loadDanmakuForCurrentItem(item)
+            guard let self, !self.isTornDown, self.activeItemKey == item.key else { return }
+            async let preview: Void = self.setupPreviewSource(
+                for: item,
+                resolvedUrl: resolvedUrl,
+                throughCache: usingCache,
+                headers: previewHeaders
+            )
+            async let subtitles: Void = self.loadSubtitlesForCurrentItem(
+                item,
+                serverSubtitles: serverSubtitles,
+                resolvedSource: resolvedSource
+            )
+            async let segments: Void = self.loadSegmentsForCurrentItem(item, resolvedSource: resolvedSource)
+            async let danmaku: Void = self.loadDanmakuForCurrentItem(item)
+            _ = await (preview, subtitles, segments, danmaku)
         }
     }
 
     private func applyCachePolicyToEngine() {
         let policy = MpvCachePolicy(mode: appState.settings.cacheMode, learningMode: appState.settings.learningMode)
         appState.playbackCache.policy = policy
-        let isRemote = currentItem?.target.url != nil
-        if let engine {
+        guard let engine else { return }
+        if throughCache {
+            // Let BlockStore own persistent disk caching to eliminate 2x SSD write amplification.
+            _ = engine.setProperty("cache-on-disk", "no")
+            _ = engine.setProperty("demuxer-max-bytes", String(48 * 1024 * 1024))
+            _ = engine.setProperty("demuxer-max-back-bytes", String(24 * 1024 * 1024))
+            _ = engine.setProperty("cache-secs", "60")
+        } else {
+            let isRemote = isRemoteStream
             let shouldCache = policy.shouldCache(isRemote: isRemote)
+            let dir = mpvDiskCacheDirectoryPath()
+            if shouldCache {
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            }
+            _ = engine.setProperty("cache-dir", dir)
             _ = engine.setProperty("cache-on-disk", shouldCache ? "yes" : "no")
+            _ = engine.setProperty("demuxer-max-bytes", String(MpvConfiguration.defaultBufferBytes))
+            _ = engine.setProperty("demuxer-max-back-bytes", String(MpvConfiguration.defaultBufferBytes))
         }
     }
 
     // MARK: - High-frequency tick & Snapshot handling
 
     private func handlePositionUpdate(position: TimeInterval, buffered: TimeInterval) {
-        timeline.positionSec = position
-        timeline.bufferedSec = max(buffered, position)
+        if timeline.positionSec != position {
+            timeline.positionSec = position
+        }
+        let nextBuffered = max(buffered, position)
+        if timeline.bufferedSec != nextBuffered {
+            timeline.bufferedSec = nextBuffered
+        }
+
+        if streamRecoveryAttempts > 0 && position > lastRecoveryPositionSec + 2.0 {
+            streamRecoveryAttempts = 0
+        }
 
         let posMs = Int((max(0, position) * 1000.0).rounded())
 
-        // Danmaku incremental advancement (zero layout overhead).
+        // Danmaku incremental advancement + monotonic interpolation clock sync.
         if appState.settings.danmakuEnabled {
+            danmakuController.syncClock(
+                positionMs: posMs,
+                speed: speed,
+                isFrozen: isPaused || isBuffering,
+                uptime: nowProvider()
+            )
             danmakuController.advance(to: posMs)
         }
 
-        // Network speed estimation for remote streams.
+        // O(1) network speed estimation (keeps cache-proxy baseline warm; mpv query stays gated).
         updateNetworkSpeedSample()
 
         // Single-sentence repeat loop.
@@ -801,72 +1244,74 @@ public final class PlayerViewModel {
             }
         }
 
-        // Remote reporter tick (internally throttled to 10s).
-        if let reporter = activeReporter {
-            let dur = timeline.durationSec > 0 ? timeline.durationSec : nil
-            let paused = isPaused
-            Task {
-                await reporter.tick(position: position, duration: dur, paused: paused)
-            }
-        }
-
         pushNowPlaying(force: false)
     }
 
-    private func handleSnapshot(_ snap: MPVPlaybackSnapshot) {
+    /// Applies one engine snapshot to view-model state. Internal (not private) so regression
+    /// tests can feed track/snapshot updates without driving a real demuxer.
+    func handleSnapshot(_ snap: MPVPlaybackSnapshot) {
         let pauseChanged = snap.isPaused != isPaused
-        isPlaying = snap.isPlaying
-        isPaused = snap.isPaused
-        isBuffering = snap.isBuffering
-        isEOF = snap.isEOF
-        if snap.duration > 0 {
+        if isPlaying != snap.isPlaying { isPlaying = snap.isPlaying }
+        if isPaused != snap.isPaused { isPaused = snap.isPaused }
+        if isBuffering != snap.isBuffering { isBuffering = snap.isBuffering }
+        if isEOF != snap.isEOF { isEOF = snap.isEOF }
+        if snap.duration > 0 && timeline.durationSec != snap.duration {
             timeline.durationSec = snap.duration
         }
-        speed = snap.speed > 0 ? snap.speed : speed
+        let nextSpeed = snap.speed > 0 ? snap.speed : speed
+        let speedChanged = abs(speed - nextSpeed) > 0.0001
+        if speedChanged { speed = nextSpeed }
         if let recovered = VolumeModel.baseVolumeFromMpv(
             mpvVolume: snap.volume,
             boostPercent: volumeBoostPercent,
             muted: isMuted
-        ) {
+        ), abs(baseVolume - recovered) > 0.01 {
             baseVolume = recovered
         }
-        if let err = snap.errorMessage, !err.isEmpty {
+        if let err = snap.errorMessage, !err.isEmpty, errorMessage != err {
             errorMessage = err
         }
 
-        audioTracks = SubtitlePreference.realAudioTracks(from: snap.tracks)
-        subtitleTracks = SubtitlePreference.realSubtitleTracks(from: snap.tracks)
-        selectedAudioTrackId = snap.audioTrackId
-        selectedSubtitleTrackId = snap.subtitleTrackId
-        chapters = snap.chapters
-        videoParams = snap.videoParams
-        audioParams = snap.audioParams
-
-        // Refresh inspector details snapshot.
-        detailsSnapshot.durationSec = snap.duration
-        detailsSnapshot.width = snap.videoParams.width
-        detailsSnapshot.height = snap.videoParams.height
-        detailsSnapshot.fps = snap.estimatedFps
-        detailsSnapshot.videoBitrate = snap.videoBitrate
-        detailsSnapshot.audioBitrate = snap.audioBitrate
-        detailsSnapshot.pixelFormat = snap.videoParams.pixelFormat
-        detailsSnapshot.hwPixelFormat = snap.videoParams.hwPixelFormat
-        detailsSnapshot.hwdecCurrent = snap.hwdecCurrent
-        detailsSnapshot.gamma = snap.videoParams.gamma
-        detailsSnapshot.primaries = snap.videoParams.primaries
-        detailsSnapshot.colormatrix = snap.videoParams.colormatrix
-        detailsSnapshot.sigPeak = snap.videoParams.sigPeak
-        detailsSnapshot.colorLevels = snap.videoParams.colorlevels
-        detailsSnapshot.audioChannels = snap.audioParams.hrChannels
-        detailsSnapshot.audioChannelCount = snap.audioParams.channelCount
-        detailsSnapshot.audioSampleRate = snap.audioParams.sampleRate
-        detailsSnapshot.cacheDurationSec = max(0, timeline.bufferedSec - timeline.positionSec)
-        detailsSnapshot.cacheSpeedBytesPerSec = timeline.networkSpeedBytesPerSec
-        if let activeAudio = audioTracks.first(where: { $0.id == snap.audioTrackId }) {
-            detailsSnapshot.audioCodec = activeAudio.codec ?? ""
+        var subtitleTracksChanged = false
+        if snap.tracks != lastTracks {
+            lastTracks = snap.tracks
+            let nextAudio = SubtitlePreference.realAudioTracks(from: snap.tracks)
+            let nextSubs = SubtitlePreference.realSubtitleTracks(from: snap.tracks)
+            if audioTracks != nextAudio { audioTracks = nextAudio }
+            if subtitleTracks != nextSubs {
+                subtitleTracks = nextSubs
+                subtitleTracksChanged = true
+            }
         }
-        if let activeVideo = snap.videoTracks.first {
-            detailsSnapshot.videoCodec = activeVideo.codec ?? ""
+        if selectedAudioTrackId != snap.audioTrackId { selectedAudioTrackId = snap.audioTrackId }
+
+        // `sid` may stay unresolved (`auto`) right after file load; fall back to the track-list
+        // selection flag so libmpv's own auto-selected subtitle track still flips rendering on.
+        let snapshotSubtitleId = snap.subtitleTrackId
+            ?? snap.tracks.first(where: { $0.kind == .subtitle && $0.isSelected })?.id
+        if selectedSubtitleTrackId != snapshotSubtitleId {
+            selectedSubtitleTrackId = snapshotSubtitleId
+            syncSubtitleRenderingMode()
+        } else if subtitleTracksChanged {
+            // Same selected id but the track metadata (codec → bitmap vs. text) just arrived.
+            syncSubtitleRenderingMode()
+        }
+        if chapters != snap.chapters { chapters = snap.chapters }
+        if videoParams != snap.videoParams {
+            videoParams = snap.videoParams
+            let nextHDR = Self.isHDRVideoParams(snap.videoParams)
+            if isHDRContent != nextHDR { isHDRContent = nextHDR }
+        }
+        if audioParams != snap.audioParams { audioParams = snap.audioParams }
+        logAudioDiagnosticsIfNeeded(for: snap)
+
+        if snap.isPaused && !snap.isBuffering,
+           pauseChanged || (timeline.networkSpeedBytesPerSec > 0 && hasSpeedSampleBaseline && nowProvider() - lastSpeedSampleTime > 3.0) {
+            resetNetworkSpeedSampleWindow()
+        }
+
+        if showDetailsPanel {
+            refreshDetailsSnapshot(from: snap)
         }
 
         if let item = currentItem {
@@ -884,22 +1329,132 @@ public final class PlayerViewModel {
             if let reporter = activeReporter {
                 let pos = timeline.positionSec
                 let dur = timeline.durationSec > 0 ? timeline.durationSec : nil
+                let paused = snap.isPaused
                 Task {
-                    await reporter.tick(position: pos, duration: dur, paused: snap.isPaused)
+                    await reporter.tick(position: pos, duration: dur, paused: paused)
                 }
             }
+            danmakuController.syncClock(
+                positionMs: timeline.positionMs,
+                speed: speed,
+                isFrozen: snap.isPaused || isBuffering,
+                uptime: nowProvider()
+            )
+            pushNowPlaying(force: true)
+        } else if speedChanged {
+            danmakuController.syncClock(
+                positionMs: timeline.positionMs,
+                speed: speed,
+                isFrozen: isPaused || isBuffering,
+                uptime: nowProvider()
+            )
             pushNowPlaying(force: true)
         }
     }
 
+    /// Logs the audio output driver libmpv actually opened, once per loaded item, so field
+    /// logs show whether `--ao` fell through to the system driver (e.g. `coreaudio`).
+    ///
+    /// The driver name arrives through `snap.currentAudioOutput` (observed `current-ao`) rather
+    /// than a synchronous `mpv_get_property_string`: a fast start reports `aid` tens of
+    /// milliseconds before the CoreAudio driver finishes opening, and querying once up front
+    /// locked the item into a bogus `ao=unavailable` line.
+    private func logAudioDiagnosticsIfNeeded(for snap: MPVPlaybackSnapshot) {
+        guard let key = activeItemKey, audioDiagnosticsLoggedKey != key else { return }
+        guard snap.audioTrackId != nil || snap.audioParams.sampleRate > 0 else { return }
+
+        let aid = snap.audioTrackId.map(String.init) ?? "none"
+        let codec = snap.audioTracks.first(where: { $0.id == snap.audioTrackId })?.codec ?? "unknown"
+
+        if let ao = validAudioOutput(snap.currentAudioOutput) {
+            audioDiagnosticsLoggedKey = key
+            appState.log.info(
+                "lexinema.playback",
+                "Audio output ready: ao=\(ao) aid=\(aid) codec=\(codec) volume=\(Int(snap.volume.rounded()))"
+            )
+            return
+        }
+
+        // Driver not open yet. Warn at most once if playback is genuinely advancing without it,
+        // but never lock the item: a late `current-ao` still gets its `ready` line.
+        guard snap.audioTrackId != nil,
+              !snap.isPaused,
+              !snap.isBuffering,
+              timeline.positionMs >= 1500,
+              audioUnavailableWarningLoggedKey != key else { return }
+        audioUnavailableWarningLoggedKey = key
+        appState.log.warn(
+            "lexinema.playback",
+            "Audio output still unavailable after playback started: aid=\(aid) codec=\(codec)"
+        )
+    }
+
+    /// `current-ao` trimmed; blank values and the old `"unavailable"` placeholder count as absent.
+    private func validAudioOutput(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty,
+              trimmed != "unavailable" else { return nil }
+        return trimmed
+    }
+
+    private func refreshDetailsSnapshot(from snap: MPVPlaybackSnapshot) {
+        var next = detailsSnapshot
+        next.durationSec = snap.duration
+        next.width = snap.videoParams.width
+        next.height = snap.videoParams.height
+        next.fps = snap.estimatedFps
+        next.videoBitrate = snap.videoBitrate
+        next.audioBitrate = snap.audioBitrate
+        next.pixelFormat = snap.videoParams.pixelFormat
+        next.hwPixelFormat = snap.videoParams.hwPixelFormat
+        next.hwdecCurrent = snap.hwdecCurrent
+        next.gamma = snap.videoParams.gamma
+        next.primaries = snap.videoParams.primaries
+        next.colormatrix = snap.videoParams.colormatrix
+        next.sigPeak = snap.videoParams.sigPeak
+        next.colorLevels = snap.videoParams.colorlevels
+        next.audioChannels = snap.audioParams.hrChannels
+        next.audioChannelCount = snap.audioParams.channelCount
+        next.audioSampleRate = snap.audioParams.sampleRate
+        next.cacheDurationSec = max(0, timeline.bufferedSec - timeline.positionSec)
+        next.cacheSpeedBytesPerSec = timeline.networkSpeedBytesPerSec
+        if let activeAudio = audioTracks.first(where: { $0.id == snap.audioTrackId }) {
+            next.audioCodec = activeAudio.codec ?? ""
+        }
+        if let activeVideo = snap.videoTracks.first {
+            next.videoCodec = activeVideo.codec ?? ""
+        }
+        if detailsSnapshot != next {
+            detailsSnapshot = next
+        }
+    }
+
     private func handleEndFile(_ event: MPVEndFileEvent) {
+        let current = currentItem
+        let isRemote = (activeStreamTarget?.localPath ?? current?.target.localPath) == nil && isRemoteStream
+        let isPrematureEOF = isRemote
+            && event.reason == .eof
+            && timeline.durationSec > 30
+            && timeline.positionSec > 1
+            && timeline.positionSec < timeline.durationSec - 10
+
+        if isRemote && (event.reason == .error || isPrematureEOF),
+           let item = current,
+           streamRecoveryAttempts < 2 {
+            attemptRemoteStreamRecovery(for: item, reason: event)
+            return
+        }
+
         if event.reason == .error {
             errorMessage = event.errorMessage ?? "Playback error"
+            isPlaying = false
+            isPaused = true
             return
         }
         guard event.reason == .eof else { return }
 
-        if let item = currentItem {
+        streamRecoveryAttempts = 0
+        if let item = current {
             markLocalPlayedIfPossible(item: item)
         }
 
@@ -921,6 +1476,60 @@ public final class PlayerViewModel {
             play()
         } else {
             jumpToQueueIndex(next)
+        }
+    }
+
+    private func attemptRemoteStreamRecovery(for item: QueueItem, reason: MPVEndFileEvent) {
+        streamRecoveryTask?.cancel()
+        streamRecoveryAttempts += 1
+        let attempt = streamRecoveryAttempts
+        let resumePos = max(0, timeline.positionSec)
+        lastRecoveryPositionSec = resumePos
+        let delayNs: UInt64 = attempt == 1 ? 800_000_000 : 2_000_000_000
+        let targetToInvalidate = activeStreamTarget ?? item.target
+        let itemKey = item.key
+
+        appState.log.warn(
+            "lexinema.playback",
+            "Remote stream ended unexpectedly (\(reason.reason)), retrying \(attempt)/2 at \(Int(resumePos))s"
+        )
+        showOSD(systemImage: "arrow.clockwise", text: "Reconnecting (\(attempt)/2)...")
+
+        streamRecoveryTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, !self.isTornDown, self.activeItemKey == itemKey else { return }
+
+            self.appState.playbackCache.invalidateRedirect(for: targetToInvalidate)
+
+            var freshTarget = targetToInvalidate
+            var userAgent = self.activeCustomUserAgent
+            let sourceTypeLower = item.sourceType?.lowercased()
+            if (sourceTypeLower == "emby" || sourceTypeLower == "jellyfin"),
+               let sourceId = item.sourceId,
+               let remoteId = item.remoteItemId,
+               let source = await self.resolveJellyfinEmbySource(sourceId: sourceId) {
+                guard !Task.isCancelled, !self.isTornDown, self.activeItemKey == itemKey else { return }
+                let requestedMediaSourceId = Self.extractMediaSourceId(from: item.target.url)
+                    ?? Self.extractMediaSourceId(from: targetToInvalidate.url)
+                if let resolved = await source.resolvePlaybackTarget(
+                    itemId: remoteId,
+                    mediaSourceId: requestedMediaSourceId
+                ) {
+                    freshTarget = resolved.target
+                    userAgent = source.customUserAgent
+                    self.activeCustomUserAgent = userAgent
+                    self.activePlaySessionId = resolved.playSessionId
+                }
+            }
+
+            guard !Task.isCancelled, !self.isTornDown, self.activeItemKey == itemKey else { return }
+            self.openResolvedTarget(
+                item: item,
+                target: freshTarget,
+                startSeconds: resumePos,
+                userAgent: userAgent
+            )
         }
     }
 
@@ -1020,13 +1629,33 @@ public final class PlayerViewModel {
     }
 
     public func seek(to seconds: TimeInterval, exact: Bool = false) {
+        let prevPos = timeline.positionSec
         let clamped = max(0, timeline.durationSec > 0 ? min(seconds, timeline.durationSec) : seconds)
         timeline.positionSec = clamped
         timeline.scrubbingPositionSec = nil
         engine?.seek(to: clamped, exact: exact)
-        danmakuController.rebuildWindow(at: Int((clamped * 1000.0).rounded()))
+        let posMs = Int((clamped * 1000.0).rounded())
+        danmakuController.rebuildWindow(at: posMs)
+        danmakuController.syncClock(
+            positionMs: posMs,
+            speed: speed,
+            isFrozen: isPaused || isBuffering,
+            uptime: nowProvider()
+        )
         if !cues.isEmpty {
-            currentCueIndex = SentenceNavigation.sentenceIndex(at: clamped, in: cues)
+            let nextIdx = SentenceNavigation.sentenceIndex(at: clamped, in: cues)
+            currentCueIndex = nextIdx
+            if abs(clamped - prevPos) > 5.0,
+               appState.settings.learningMode,
+               appState.settings.showSubtitleTranslation,
+               nextIdx >= 0 {
+                let targetLang = appState.settings.translationTargetLanguage
+                let upcoming = Array(cues.dropFirst(nextIdx + 1).prefix(5).map(\.plainText))
+                let prefetch = appState.translationPrefetch
+                Task.detached(priority: .utility) {
+                    await prefetch.replaceWindow(upcoming, to: targetLang)
+                }
+            }
         }
         if let reporter = activeReporter {
             let dur = timeline.durationSec > 0 ? timeline.durationSec : nil
@@ -1218,17 +1847,18 @@ public final class PlayerViewModel {
     public func onPointerActivity(inTopZone: Bool = false, inBottomZone: Bool = false) {
         pointerInTopZone = inTopZone
         pointerInBottomZone = inBottomZone
+        lastPointerActivityUptime = nowProvider()
 
         if appState.settings.autoHideControls {
-            if inTopZone {
+            if inTopZone && !topBarVisible {
                 topBarVisible = true
             }
-            if inBottomZone {
+            if inBottomZone && !bottomBarVisible {
                 bottomBarVisible = true
             }
         } else {
-            topBarVisible = true
-            bottomBarVisible = true
+            if !topBarVisible { topBarVisible = true }
+            if !bottomBarVisible { bottomBarVisible = true }
         }
         scheduleControlsAutoHide()
     }
@@ -1236,21 +1866,18 @@ public final class PlayerViewModel {
     public func onPointerExitedWindow() {
         pointerInTopZone = false
         pointerInBottomZone = false
+        lastPointerActivityUptime = nowProvider()
         scheduleControlsAutoHide()
     }
 
     public func revealBothBars() {
-        topBarVisible = true
-        bottomBarVisible = true
+        if !topBarVisible { topBarVisible = true }
+        if !bottomBarVisible { bottomBarVisible = true }
+        lastPointerActivityUptime = nowProvider()
         scheduleControlsAutoHide()
     }
 
     private func scheduleControlsAutoHide() {
-        topHideTask?.cancel()
-        topHideTask = nil
-        bottomHideTask?.cancel()
-        bottomHideTask = nil
-
         let mustStayVisible = isPaused
             || activeDrawer != nil
             || activePopover != nil
@@ -1258,39 +1885,77 @@ public final class PlayerViewModel {
             || hoverWord != nil
             || dictionarySheetPresented
         guard !mustStayVisible else {
-            topBarVisible = true
-            bottomBarVisible = true
+            topHideTask?.cancel()
+            topHideTask = nil
+            bottomHideTask?.cancel()
+            bottomHideTask = nil
+            if !topBarVisible { topBarVisible = true }
+            if !bottomBarVisible { bottomBarVisible = true }
             return
         }
 
-        let delay = controlsHideNs
+        let now = nowProvider()
+        let delaySec = Double(controlsHideNs) / 1_000_000_000.0
+        let deadline = now + delaySec
+
         if topBarVisible && !pointerInTopZone {
-            topHideTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: delay)
-                guard let self, !Task.isCancelled,
-                      !self.pointerInTopZone,
-                      !self.isPaused,
-                      self.activeDrawer == nil,
-                      self.activePopover == nil,
-                      !self.showDetailsPanel,
-                      self.hoverWord == nil,
-                      !self.dictionarySheetPresented else { return }
-                self.topBarVisible = false
+            topHideDeadlineUptime = deadline
+            if topHideTask == nil {
+                topHideTask = Task { @MainActor [weak self] in
+                    while let self, !Task.isCancelled {
+                        let remaining = self.topHideDeadlineUptime - self.nowProvider()
+                        if remaining > 0.005 {
+                            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000.0))
+                            continue
+                        }
+                        break
+                    }
+                    guard let self else { return }
+                    self.topHideTask = nil
+                    guard !Task.isCancelled,
+                          !self.pointerInTopZone,
+                          !self.isPaused,
+                          self.activeDrawer == nil,
+                          self.activePopover == nil,
+                          !self.showDetailsPanel,
+                          self.hoverWord == nil,
+                          !self.dictionarySheetPresented else { return }
+                    if self.topBarVisible { self.topBarVisible = false }
+                }
             }
+        } else {
+            topHideTask?.cancel()
+            topHideTask = nil
         }
+
         if bottomBarVisible && !pointerInBottomZone {
-            bottomHideTask = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: delay)
-                guard let self, !Task.isCancelled,
-                      !self.pointerInBottomZone,
-                      !self.isPaused,
-                      self.activeDrawer == nil,
-                      self.activePopover == nil,
-                      !self.showDetailsPanel,
-                      self.hoverWord == nil,
-                      !self.dictionarySheetPresented else { return }
-                self.bottomBarVisible = false
+            bottomHideDeadlineUptime = deadline
+            if bottomHideTask == nil {
+                bottomHideTask = Task { @MainActor [weak self] in
+                    while let self, !Task.isCancelled {
+                        let remaining = self.bottomHideDeadlineUptime - self.nowProvider()
+                        if remaining > 0.005 {
+                            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000.0))
+                            continue
+                        }
+                        break
+                    }
+                    guard let self else { return }
+                    self.bottomHideTask = nil
+                    guard !Task.isCancelled,
+                          !self.pointerInBottomZone,
+                          !self.isPaused,
+                          self.activeDrawer == nil,
+                          self.activePopover == nil,
+                          !self.showDetailsPanel,
+                          self.hoverWord == nil,
+                          !self.dictionarySheetPresented else { return }
+                    if self.bottomBarVisible { self.bottomBarVisible = false }
+                }
             }
+        } else {
+            bottomHideTask?.cancel()
+            bottomHideTask = nil
         }
     }
 
@@ -1584,9 +2249,16 @@ public final class PlayerViewModel {
         engine?.setSubtitleDelay(subtitleDelaySec)
     }
 
+    /// Reconciles libmpv subtitle rendering with the app's subtitle UI state.
+    ///
+    /// libmpv starts with `sub-visibility=no` (learning-overlay default), so every path that
+    /// changes which track is rendered — libmpv auto-selection, restored track memory,
+    /// preferred-language auto-pick, manual switching, learning-mode toggling — must call this
+    /// to keep the two renderers from fighting (nothing shown vs. doubled subtitles).
     public func syncSubtitleRenderingMode() {
         guard let engine else { return }
         if shouldRenderLearningOverlay {
+            // The SwiftUI learning overlay draws the text cues; hide libmpv's own subtitles.
             _ = engine.setProperty("sub-visibility", "no")
             _ = engine.setProperty("sub-ass", "no")
         } else {
@@ -1602,8 +2274,10 @@ public final class PlayerViewModel {
         _ = engine.setProperty("sub-pos", String(format: "%.0f", max(0, 100.0 - style.positionPercent)))
         _ = engine.setProperty("sub-color", Self.mpvHexColor(argb: style.fontColor, alphaOverride: 1.0))
         _ = engine.setProperty("sub-back-color", Self.mpvHexColor(argb: style.backgroundColor, alphaOverride: style.backgroundOpacity))
+        // Native rendering always keeps libass enabled so ASS/SSA subtitles keep their layout.
+        // `sub-ass-override` then decides whether the user's player style or the ASS stylesheet wins.
+        _ = engine.setProperty("sub-ass", "yes")
         _ = engine.setProperty("sub-ass-override", rawAssOverride ? "no" : "force")
-        _ = engine.setProperty("sub-ass", rawAssOverride ? "yes" : "no")
     }
 
     private static func mpvHexColor(argb: UInt32, alphaOverride: Double) -> String {
@@ -1621,43 +2295,56 @@ public final class PlayerViewModel {
         let realAudio = SubtitlePreference.realAudioTracks(from: tracks)
         let realSubs = SubtitlePreference.realSubtitleTracks(from: tracks)
 
+        var restoredSubtitleSelection = false
         if let (srcId, remoteKey) = trackMemoryKey(for: item) {
             let saved = appState.trackSelections.get(srcId, remoteKey)
             if let audioOrd = saved.audioOrdinal, realAudio.indices.contains(audioOrd) {
+                selectedAudioTrackId = realAudio[audioOrd].id
                 engine?.selectAudioTrack(id: realAudio[audioOrd].id)
             }
             if saved.subtitleRemembered {
+                restoredSubtitleSelection = true
                 if let extPath = saved.subtitlePath, !extPath.isEmpty {
                     engine?.addExternalSubtitle(path: extPath, select: true)
-                    return
-                }
-                if let subOrd = saved.subtitleOrdinal, realSubs.indices.contains(subOrd) {
-                    engine?.selectSubtitleTrack(id: realSubs[subOrd].id)
-                    return
+                } else if let subOrd = saved.subtitleOrdinal, realSubs.indices.contains(subOrd) {
+                    let trackId = realSubs[subOrd].id
+                    selectedSubtitleTrackId = trackId
+                    engine?.selectSubtitleTrack(id: trackId)
                 } else {
+                    selectedSubtitleTrackId = nil
                     engine?.selectSubtitleTrack(id: nil)
-                    return
                 }
             }
         }
 
-        if appState.settings.autoSelectTrack {
+        if !restoredSubtitleSelection, appState.settings.autoSelectTrack {
             let preferred = SubtitleLanguage.fromWire(appState.settings.preferredSubtitleLanguages)
             if let choice = SubtitlePreference.pickSubtitleTrack(tracks: realSubs, preferred: preferred) {
+                selectedSubtitleTrackId = choice.track.id
                 engine?.selectSubtitleTrack(id: choice.track.id)
             }
         }
+
+        // Track selection happened outside `selectSubtitleTrack(id:)`; without this the
+        // engine keeps `sub-visibility=no` and non-learning playback shows no subtitles.
+        syncSubtitleRenderingMode()
     }
 
     private func trackMemoryKey(for item: QueueItem) -> (Int, String)? {
-        guard let srcStr = item.sourceId, let srcId = Int(srcStr) else { return nil }
+        guard let srcStr = item.sourceId else { return nil }
+        guard let srcId = Int(srcStr) ?? appState.sources.rowId(for: srcStr) else { return nil }
         let remoteKey = item.remoteItemId ?? item.target.localPath ?? item.target.url ?? item.key
         return (srcId, remoteKey)
     }
 
     // MARK: - Learning Subtitle Loading & Translation
 
-    private func loadSubtitlesForCurrentItem(_ item: QueueItem) async {
+    /// Internal (not private) so regression tests can drive remote subtitle loading offline.
+    func loadSubtitlesForCurrentItem(
+        _ item: QueueItem,
+        serverSubtitles: [JellyfinExternalSubtitleStream] = [],
+        resolvedSource: JellyfinEmbySource? = nil
+    ) async {
         isLoadingSubtitles = true
         defer { isLoadingSubtitles = false }
 
@@ -1672,6 +2359,32 @@ public final class PlayerViewModel {
                 await loadSubtitleFile(at: firstExt.path, registerInDb: false)
                 return
             }
+        }
+
+        // Emby / Jellyfin remote external text subtitles (NEVER invoke EmbeddedSubtitleReader on remote streams).
+        // Remote items may carry a placeholder target (no url/localPath) until
+        // `resolvePlaybackTarget` fills it in, so the source type — not `target.url` — decides.
+        if item.target.localPath == nil {
+            let sourceTypeLower = item.sourceType?.lowercased()
+            guard sourceTypeLower == "emby" || sourceTypeLower == "jellyfin",
+                  let sourceId = item.sourceId,
+                  let remoteId = item.remoteItemId else { return }
+
+            var candidates = serverSubtitles
+            if candidates.isEmpty {
+                let source: JellyfinEmbySource?
+                if let resolvedSource {
+                    source = resolvedSource
+                } else {
+                    source = await resolveJellyfinEmbySource(sourceId: sourceId)
+                }
+                if let source {
+                    candidates = (try? await source.gateway.externalSubtitleStreams(itemId: remoteId)) ?? []
+                }
+            }
+            guard !Task.isCancelled, activeItemKey == item.key, !candidates.isEmpty else { return }
+            await loadPreferredRemoteExternalSubtitle(candidates, for: item, resolvedSource: resolvedSource)
+            return
         }
 
         // Local container extraction via EmbeddedSubtitleReader.
@@ -1699,7 +2412,7 @@ public final class PlayerViewModel {
                         return detected.byTrackNumber
                     }
                 )
-                guard activeItemKey == item.key else { return }
+                guard !Task.isCancelled, activeItemKey == item.key else { return }
                 cues = loaded.cues
                 currentCueIndex = SentenceNavigation.sentenceIndex(at: timeline.positionSec, in: cues)
                 syncSubtitleRenderingMode()
@@ -1709,6 +2422,86 @@ public final class PlayerViewModel {
             } catch {
                 // No embedded text subtitle available — silently leave cues empty.
             }
+        }
+    }
+
+    private func loadPreferredRemoteExternalSubtitle(
+        _ streams: [JellyfinExternalSubtitleStream],
+        for item: QueueItem,
+        resolvedSource: JellyfinEmbySource?
+    ) async {
+        let supportedCodecs: Set<String> = ["srt", "subrip", "vtt", "webvtt", "ass", "ssa"]
+        let textStreams = streams.filter { stream in
+            if let codec = stream.codec?.lowercased(), !codec.isEmpty {
+                return supportedCodecs.contains(codec)
+            }
+            let lower = stream.deliveryUrl.lowercased()
+            return lower.contains(".srt") || lower.contains(".vtt") || lower.contains(".ass") || lower.contains(".ssa")
+        }
+        guard !textStreams.isEmpty else { return }
+
+        let prefRaw = appState.settings.preferredSubtitleLanguages.lowercased()
+        let picked = textStreams.first(where: {
+            !prefRaw.isEmpty && prefRaw != "auto" && prefRaw.contains($0.language.lowercased())
+        }) ?? textStreams.first!
+
+        var deliveryUrl = picked.deliveryUrl
+        if !deliveryUrl.hasPrefix("http://") && !deliveryUrl.hasPrefix("https://"),
+           let sourceId = item.sourceId {
+            let source: JellyfinEmbySource?
+            if let resolvedSource {
+                source = resolvedSource
+            } else {
+                source = await resolveJellyfinEmbySource(sourceId: sourceId)
+            }
+            if let source {
+                deliveryUrl = await source.gateway.deliveryUrl(for: picked)
+            }
+        }
+        guard !deliveryUrl.isEmpty, let url = URL(string: deliveryUrl) else { return }
+
+        let headers = activeStreamTarget?.headers ?? item.target.headers
+        var data: Data? = await appState.playbackCache.fetchThroughCache(deliveryUrl, headers: headers)
+        if data?.isEmpty ?? true {
+            // Cache miss (or empty proxy response): fetch directly with the same auth headers
+            // as the media request (`X-Emby-Token` / `User-Agent`); servers reject a bare request.
+            data = try? await appState.httpTransport.get(url, headers: headers).body
+        }
+        guard let data, !data.isEmpty, !Task.isCancelled, activeItemKey == item.key else { return }
+
+        let ext: String = {
+            let codec = picked.codec?.lowercased() ?? ""
+            if codec == "subrip" { return "srt" }
+            if codec == "webvtt" { return "vtt" }
+            if supportedCodecs.contains(codec) { return codec }
+            let urlExt = url.pathExtension.lowercased()
+            return supportedCodecs.contains(urlExt) ? urlExt : "srt"
+        }()
+
+        let parseResult = await Task.detached(priority: .userInitiated) { () -> [SubtitleCue] in
+            let text = TextEncodingService.decodeText(data)
+            return SubtitleParsers.parseSubtitle(path: "remote.\(ext)", content: text)
+        }.value
+        guard !Task.isCancelled, activeItemKey == item.key else { return }
+
+        let dir = appState.supportDirectory.appendingPathComponent("subtitles", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let safeKey = item.remoteItemId ?? UUID().uuidString
+        let dest = dir.appendingPathComponent("remote_\(safeKey)_\(picked.index ?? 0).\(ext)")
+        try? data.write(to: dest, options: .atomic)
+
+        // Hand the file to libmpv even when our own parser produced no cues (ASS/VTT variants):
+        // non-learning playback renders through mpv, not through the learning overlay.
+        engine?.addExternalSubtitle(path: dest.path, select: true)
+
+        cues = parseResult
+        translations = [:]
+        currentCueIndex = SentenceNavigation.sentenceIndex(at: timeline.positionSec, in: parseResult)
+        syncSubtitleRenderingMode()
+        subtitleStatusMessage = parseResult.isEmpty ? nil : "Loaded \(parseResult.count) lines"
+
+        if appState.settings.showSubtitleTranslation && appState.settings.learningMode && !parseResult.isEmpty {
+            translateCurrentAndPrefetch(startingAt: max(0, currentCueIndex))
         }
     }
 
@@ -1737,12 +2530,20 @@ public final class PlayerViewModel {
             let content = try TextEncodingService.readTextFile(at: path)
             let parsed = SubtitleParsers.parseSubtitle(path: path, content: content)
             guard !parsed.isEmpty else {
+                // Our parser could not turn the file into cues, but libmpv may still decode it
+                // (e.g. ASS features the cue parser skips). Hand it to mpv so subtitles show.
+                engine?.addExternalSubtitle(path: path, select: true)
+                syncSubtitleRenderingMode()
                 subtitleStatusMessage = "No subtitle cues found"
                 return
             }
             cues = parsed
             translations = [:]
             currentCueIndex = SentenceNavigation.sentenceIndex(at: timeline.positionSec, in: parsed)
+            let prefetch = appState.translationPrefetch
+            Task.detached(priority: .utility) {
+                await prefetch.reset()
+            }
             engine?.addExternalSubtitle(path: path, select: true)
             syncSubtitleRenderingMode()
             subtitleStatusMessage = "Loaded \(parsed.count) lines"
@@ -1884,21 +2685,52 @@ public final class PlayerViewModel {
 
     // MARK: - Preview Thumbnails
 
-    private func setupPreviewSource(for item: QueueItem) async {
+    private func setupPreviewSource(
+        for item: QueueItem,
+        resolvedUrl: String?,
+        throughCache: Bool,
+        headers: [String: String]
+    ) async {
         guard appState.settings.seekPreviewEnabled else {
+            isRemoteDirectPreview = false
             await playbackPreview.attach(bif: nil, grabberFactory: nil)
             return
         }
-        let targetPath = item.target.localPath ?? item.target.url
-        guard let targetPath, !targetPath.isEmpty else {
+
+        // 1. Local file: probe sibling Trickplay BIF off the main thread first.
+        if let localPath = item.target.localPath, !localPath.isEmpty {
+            isRemoteDirectPreview = false
+            let log = appState.log
+            let trickplay = await Task.detached(priority: .utility) {
+                TrickplayPreview.find(mediaPath: localPath, log: log)
+            }.value
+            guard !Task.isCancelled, activeItemKey == item.key else { return }
+            if let trickplay {
+                await playbackPreview.attach(bif: trickplay.bif, grabberFactory: nil)
+                return
+            }
+            await playbackPreview.attach(
+                bif: nil,
+                grabberFactory: {
+                    try await FfmpegPreviewFrameGrabber.open(path: localPath, headers: [:])
+                }
+            )
+            return
+        }
+
+        // 2. Remote stream: always route through local cache proxy when active to share 302/UA/blocks.
+        let effectivePath = throughCache ? (resolvedUrl ?? "") : (resolvedUrl ?? item.target.url ?? "")
+        guard !effectivePath.isEmpty else {
+            isRemoteDirectPreview = false
             await playbackPreview.attach(bif: nil, grabberFactory: nil)
             return
         }
-        let headers = item.target.headers
+        isRemoteDirectPreview = !throughCache
+        let grabHeaders = throughCache ? [:] : headers
         await playbackPreview.attach(
             bif: nil,
             grabberFactory: {
-                try await FfmpegPreviewFrameGrabber.open(path: targetPath, headers: headers)
+                try await FfmpegPreviewFrameGrabber.open(path: effectivePath, headers: grabHeaders)
             }
         )
     }
@@ -1911,7 +2743,9 @@ public final class PlayerViewModel {
             return
         }
         let now = nowProvider()
-        guard now - lastPreviewRequestTime >= 0.08 else { return }
+        // Protect uncached remote cloud drives from high-frequency Range request bursts.
+        let minInterval = isRemoteDirectPreview ? 0.30 : 0.08
+        guard now - lastPreviewRequestTime >= minInterval else { return }
         lastPreviewRequestTime = now
         seekPreviewPositionSec = seconds
 
@@ -1926,10 +2760,13 @@ public final class PlayerViewModel {
             case .image(_, let cgImage):
                 self.seekPreviewImage = cgImage
             case .jpeg(_, let data):
-                if let nsImage = NSImage(data: data),
-                   let cg = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                    self.seekPreviewImage = cg
-                }
+                // Decode BIF JPEG off the main actor.
+                let decoded = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                    guard let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                    return CGImageSourceCreateImageAtIndex(src, 0, nil)
+                }.value
+                guard !Task.isCancelled, let decoded else { return }
+                self.seekPreviewImage = decoded
             case .loading:
                 break
             }
@@ -1938,13 +2775,34 @@ public final class PlayerViewModel {
 
     // MARK: - Segments
 
-    private func loadSegmentsForCurrentItem(_ item: QueueItem) async {
+    private func loadSegmentsForCurrentItem(_ item: QueueItem, resolvedSource: JellyfinEmbySource? = nil) async {
         let introMode = appState.settings.introSkipMode
         let outroMode = appState.settings.outroSkipMode
         guard introMode != .never || outroMode != .never else { return }
 
         guard let sourceId = item.sourceId, let remoteId = item.remoteItemId else { return }
         let allowExternal = segmentModeWantsExternalLookup(introMode) || segmentModeWantsExternalLookup(outroMode)
+
+        // Direct Emby/Jellyfin mediaSegments path (skips 404 & caches capability in Wave 1).
+        let sourceTypeLower = item.sourceType?.lowercased()
+        if sourceTypeLower == "emby" || sourceTypeLower == "jellyfin" {
+            let source: JellyfinEmbySource?
+            if let resolvedSource {
+                source = resolvedSource
+            } else {
+                source = await resolveJellyfinEmbySource(sourceId: sourceId)
+            }
+            if let source,
+               let serverSegs = try? await source.mediaSegments(itemId: remoteId),
+               !serverSegs.isEmpty {
+                guard !Task.isCancelled, activeItemKey == item.key else { return }
+                let mapped = serverSegs.map(MediaSegment.init(serverSegment:))
+                segmentResult = SegmentQueryResult(segments: mapped, externalLookedUp: false)
+                return
+            }
+        }
+
+        guard allowExternal || !(sourceTypeLower == "emby" || sourceTypeLower == "jellyfin") else { return }
         let isMovie = (item.entryKind?.lowercased() == "movie") || (item.seriesId == nil && item.seasonNumber == nil)
         let signature = "\(sourceId):\(remoteId)"
         let res = await appState.segmentLookup.lookup(
@@ -1956,7 +2814,7 @@ public final class PlayerViewModel {
             episode: item.episodeNumber,
             allowExternal: allowExternal
         )
-        guard activeItemKey == item.key else { return }
+        guard !Task.isCancelled, activeItemKey == item.key else { return }
         segmentResult = res
     }
 
@@ -2076,8 +2934,12 @@ public final class PlayerViewModel {
 
     public func loadDanmakuXML(at path: String, persist: Bool) async {
         do {
-            let xml = try TextEncodingService.readTextFile(at: path)
-            let parsed = try DanmakuFileParser().parse(xml)
+            // Stream raw UTF-8 bytes directly into XMLParser off the main actor (no Data->String->Data copy).
+            let parsed = try await Task.detached(priority: .userInitiated) { () throws -> [DanmakuComment] in
+                let data = try Data(contentsOf: URL(fileURLWithPath: path))
+                return try DanmakuFileParser.parseThrowing(data: data)
+            }.value
+            guard !Task.isCancelled, !isTornDown else { return }
             danmakuComments = parsed
             rebuildDanmakuSession()
             danmakuStatusMessage = "Imported \(parsed.count) comments"
@@ -2111,10 +2973,33 @@ public final class PlayerViewModel {
     }
 
     public func rebuildDanmakuSession() {
+        danmakuRebuildTask?.cancel()
+        danmakuBuildVersion &+= 1
         var settings = appState.settings.danmakuSettings
         settings.offsetMs = danmakuOffsetMs
         let session = DanmakuSession(settings: settings, comments: danmakuComments)
         danmakuController.replaceSession(session, currentPositionMs: timeline.positionMs)
+    }
+
+    private func rebuildDanmakuSessionAsync(settings baseSettings: DanmakuSettings) {
+        danmakuRebuildTask?.cancel()
+        danmakuBuildVersion &+= 1
+        let version = danmakuBuildVersion
+        var settings = baseSettings
+        settings.offsetMs = danmakuOffsetMs
+        let comments = danmakuComments
+        let posMs = timeline.positionMs
+
+        danmakuRebuildTask = Task { @MainActor [weak self] in
+            let session = await Task.detached(priority: .userInitiated) {
+                DanmakuSession(settings: settings, comments: comments)
+            }.value
+            guard let self,
+                  !Task.isCancelled,
+                  !self.isTornDown,
+                  self.danmakuBuildVersion == version else { return }
+            self.danmakuController.replaceSession(session, currentPositionMs: posMs)
+        }
     }
 
     // MARK: - Now Playing
@@ -2143,17 +3028,29 @@ public final class PlayerViewModel {
     }
 
     private func pushNowPlaying(force: Bool) {
-        let now = nowProvider()
-        if !force && now - lastNowPlayingPushTime < 1.0 { return }
-        lastNowPlayingPushTime = now
         guard let item = currentItem else { return }
+        let isNowPlaying = isPlaying && !isPaused
+        let stateChanged = item.title != lastNowPlayingTitle
+            || isNowPlaying != lastNowPlayingPlaying
+            || abs(speed - lastNowPlayingRate) > 0.001
+            || abs(timeline.durationSec - lastNowPlayingDuration) > 0.5
+        let now = nowProvider()
+        // State-transition driven with 30s drift calibration (no 1Hz XPC churn).
+        guard force || stateChanged || (now - lastNowPlayingPushTime >= 30.0) else { return }
+
+        lastNowPlayingPushTime = now
+        lastNowPlayingTitle = item.title
+        lastNowPlayingPlaying = isNowPlaying
+        lastNowPlayingRate = speed
+        lastNowPlayingDuration = timeline.durationSec
+
         nowPlaying.update(NowPlayingMetadata(
             title: item.title,
             subtitle: displaySubtitleMeta,
             duration: timeline.durationSec,
             position: timeline.positionSec,
             rate: speed,
-            isPlaying: isPlaying && !isPaused
+            isPlaying: isNowPlaying
         ))
     }
 
@@ -2183,18 +3080,59 @@ public final class PlayerViewModel {
                 await reporter.tick(position: pos, duration: dur, paused: isPaused)
             }
         }
+        if isStopping {
+            await drainPendingPositionWrites()
+        }
+    }
+
+    private nonisolated static func enqueuePositionWrite(
+        on queue: DispatchQueue,
+        group: DispatchGroup,
+        _ work: @escaping @Sendable () -> Void
+    ) {
+        group.enter()
+        queue.async {
+            defer { group.leave() }
+            work()
+        }
+    }
+
+    private nonisolated static func notifyPositionWritesDrained(
+        on queue: DispatchQueue,
+        group: DispatchGroup,
+        completion: @escaping @Sendable () -> Void
+    ) {
+        group.notify(queue: queue) {
+            completion()
+        }
     }
 
     private func saveLocalPosition(item: QueueItem?, positionSec: Double) {
         guard let item, positionSec >= 1 else { return }
         let posMs = Int((positionSec * 1000.0).rounded())
         guard let entryId = localEntryId(for: item) else { return }
-        appState.library.media.recordPosition(entryId, posMs)
+        let mediaRepo = appState.library.media
+        Self.enqueuePositionWrite(on: positionSaveQueue, group: positionSaveGroup) {
+            mediaRepo.recordPosition(entryId, posMs)
+        }
+    }
+
+    private func drainPendingPositionWrites() async {
+        let queue = positionSaveQueue
+        let group = positionSaveGroup
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Self.notifyPositionWritesDrained(on: queue, group: group) {
+                continuation.resume()
+            }
+        }
     }
 
     private func markLocalPlayedIfPossible(item: QueueItem) {
         guard let entryId = localEntryId(for: item) else { return }
-        appState.library.media.recordPlayed(entryId)
+        let mediaRepo = appState.library.media
+        Self.enqueuePositionWrite(on: positionSaveQueue, group: positionSaveGroup) {
+            mediaRepo.recordPlayed(entryId)
+        }
     }
 
     private func localEntryId(for item: QueueItem) -> Int? {
@@ -2209,27 +3147,127 @@ public final class PlayerViewModel {
         return nil
     }
 
-    private func updateNetworkSpeedSample() {
-        guard currentItem?.target.url != nil,
-              appState.settings.showNetworkSpeed,
-              !speedSampleInFlight else { return }
-        let now = nowProvider()
-        guard now - lastSpeedSampleTime >= 1.0 else { return }
-        let elapsed = max(0.001, now - lastSpeedSampleTime)
-        lastSpeedSampleTime = now
+    private func currentCachedFetchedBytes() -> Int64 {
+        cachedFetchedBytesProvider?() ?? appState.playbackCache.fetchedBytes
+    }
 
-        guard let store = appState.playbackCache.store else { return }
-        speedSampleInFlight = true
-        Task { @MainActor [weak self] in
-            let currentBytes = await store.totalBytes()
-            guard let self, !self.isTornDown else { return }
-            self.speedSampleInFlight = false
-            if self.lastSpeedSampleBytes > 0 && currentBytes >= self.lastSpeedSampleBytes {
-                let delta = Double(currentBytes - self.lastSpeedSampleBytes)
-                self.networkSpeed.add(delta / elapsed)
-                self.timeline.networkSpeedBytesPerSec = self.networkSpeed.bytesPerSecond
-            }
-            self.lastSpeedSampleBytes = currentBytes
+    private func anchorCacheSpeedBaseline() {
+        lastSpeedSampleTime = nowProvider()
+        lastSpeedSampleBytes = currentCachedFetchedBytes()
+        hasSpeedSampleBaseline = true
+    }
+
+    private func setNetworkSpeedBytesPerSec(_ nextSpeed: Double) {
+        if timeline.networkSpeedBytesPerSec != nextSpeed {
+            timeline.networkSpeedBytesPerSec = nextSpeed
         }
+        if showDetailsPanel && detailsSnapshot.cacheSpeedBytesPerSec != nextSpeed {
+            detailsSnapshot.cacheSpeedBytesPerSec = nextSpeed
+        }
+    }
+
+    private func syncBufferingSpeedTask() {
+        let shouldRun = isBuffering
+            && !isTornDown
+            && isWindowVisible
+            && isRemoteStream
+            && (appState.settings.showNetworkSpeed || showDetailsPanel)
+        guard shouldRun else {
+            bufferingSpeedTask?.cancel()
+            bufferingSpeedTask = nil
+            return
+        }
+        guard bufferingSpeedTask == nil else { return }
+        let intervalNs = bufferingSpeedSampleIntervalNs
+        bufferingSpeedTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await Task.sleep(nanoseconds: intervalNs)
+                } catch {
+                    break
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      !self.isTornDown,
+                      self.isBuffering,
+                      self.isWindowVisible,
+                      self.isRemoteStream,
+                      (self.appState.settings.showNetworkSpeed || self.showDetailsPanel) else {
+                    break
+                }
+                self.updateNetworkSpeedSample()
+            }
+            if let self, !Task.isCancelled {
+                self.bufferingSpeedTask = nil
+            }
+        }
+    }
+
+    func resetNetworkSpeedSampleWindow() {
+        networkSpeed.clear()
+        if !isTornDown && throughCache {
+            anchorCacheSpeedBaseline()
+        } else {
+            lastSpeedSampleTime = 0
+            lastSpeedSampleBytes = 0
+            hasSpeedSampleBaseline = false
+        }
+        setNetworkSpeedBytesPerSec(0)
+    }
+
+    func updateNetworkSpeedSample(force: Bool = false) {
+        guard isRemoteStream,
+              appState.settings.showNetworkSpeed || showDetailsPanel else { return }
+        let now = nowProvider()
+        let isStaleWindow = hasSpeedSampleBaseline && now - lastSpeedSampleTime > 3.0
+
+        if throughCache {
+            guard !hasSpeedSampleBaseline || now - lastSpeedSampleTime >= 1.0 else { return }
+            // O(1) atomic counter read — never recursively scans BlockStore directory.
+            let currentBytes = currentCachedFetchedBytes()
+            if isStaleWindow {
+                networkSpeed.clear()
+                lastSpeedSampleTime = now
+                lastSpeedSampleBytes = currentBytes
+                hasSpeedSampleBaseline = true
+                setNetworkSpeedBytesPerSec(0)
+                return
+            }
+            let elapsed = hasSpeedSampleBaseline ? max(0.001, now - lastSpeedSampleTime) : 1.0
+            let hadBaseline = hasSpeedSampleBaseline
+            lastSpeedSampleTime = now
+            if hadBaseline && currentBytes >= lastSpeedSampleBytes {
+                let delta = Double(currentBytes - lastSpeedSampleBytes)
+                networkSpeed.add(delta / elapsed)
+                setNetworkSpeedBytesPerSec(networkSpeed.bytesPerSecond)
+            }
+            lastSpeedSampleBytes = currentBytes
+            hasSpeedSampleBaseline = true
+            return
+        }
+
+        // Direct libmpv stream: avoid cross-C-lock property queries while chrome is hidden.
+        guard topBarVisible || showDetailsPanel || isBuffering else { return }
+        guard force || !hasSpeedSampleBaseline || now - lastSpeedSampleTime >= 1.0 else { return }
+
+        guard let raw = engine?.getPropertyString("cache-speed"),
+              let bytesPerSec = Double(raw),
+              bytesPerSec.isFinite, bytesPerSec >= 0 else {
+            if !force && isStaleWindow {
+                networkSpeed.clear()
+                lastSpeedSampleTime = now
+                lastSpeedSampleBytes = 0
+                hasSpeedSampleBaseline = true
+                setNetworkSpeedBytesPerSec(0)
+            }
+            return
+        }
+        if isStaleWindow {
+            networkSpeed.clear()
+        }
+        lastSpeedSampleTime = now
+        hasSpeedSampleBaseline = true
+        networkSpeed.add(bytesPerSec)
+        setNetworkSpeedBytesPerSec(networkSpeed.bytesPerSecond)
     }
 }

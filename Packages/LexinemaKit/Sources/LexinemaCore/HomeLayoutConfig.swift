@@ -133,6 +133,7 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
     public var groupLatestByLibrary: Bool
     public var sectionOrder: [HomeSectionId]
     public var hiddenSections: Set<HomeSectionId>
+    public var showScopeBar: Bool
 
     public init(
         heroSource: HomeHeroSource = .featured,
@@ -141,7 +142,8 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
         mergeUpNext: Bool = true,
         groupLatestByLibrary: Bool = true,
         sectionOrder: [HomeSectionId] = HomeSectionId.allCases,
-        hiddenSections: Set<HomeSectionId> = []
+        hiddenSections: Set<HomeSectionId> = [],
+        showScopeBar: Bool = false
     ) {
         self.heroSource = heroSource
         self.libraryStyle = libraryStyle
@@ -150,6 +152,7 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
         self.groupLatestByLibrary = groupLatestByLibrary
         self.sectionOrder = sectionOrder
         self.hiddenSections = hiddenSections
+        self.showScopeBar = showScopeBar
     }
 
     public static let defaults = HomeLayoutConfig()
@@ -183,6 +186,7 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
             "mergeUpNext": mergeUpNext,
             "groupLatestByLibrary": groupLatestByLibrary,
             "sectionOrder": normalizedOrder.map(\.wire),
+            "showScopeBar": showScopeBar,
             "hiddenSections": HomeSectionId.allCases.filter { hiddenSections.contains($0) }.map(\.wire),
         ]
     }
@@ -199,6 +203,7 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
         out += "\"mergeUpNext\":\(mergeUpNext),"
         out += "\"groupLatestByLibrary\":\(groupLatestByLibrary),"
         out += "\"sectionOrder\":[\(order)],"
+        out += "\"showScopeBar\":\(showScopeBar),"
         out += "\"hiddenSections\":[\(hidden)]"
         out += "}"
         return out
@@ -242,7 +247,8 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
             mergeUpNext: strictBool(map["mergeUpNext"]) ?? true,
             groupLatestByLibrary: strictBool(map["groupLatestByLibrary"]) ?? true,
             sectionOrder: order,
-            hiddenSections: hidden
+            hiddenSections: hidden,
+            showScopeBar: strictBool(map["showScopeBar"]) ?? false
         )
     }
 
@@ -253,7 +259,8 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
         mergeUpNext: Bool? = nil,
         groupLatestByLibrary: Bool? = nil,
         sectionOrder: [HomeSectionId]? = nil,
-        hiddenSections: Set<HomeSectionId>? = nil
+        hiddenSections: Set<HomeSectionId>? = nil,
+        showScopeBar: Bool? = nil
     ) -> HomeLayoutConfig {
         HomeLayoutConfig(
             heroSource: heroSource ?? self.heroSource,
@@ -262,7 +269,8 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
             mergeUpNext: mergeUpNext ?? self.mergeUpNext,
             groupLatestByLibrary: groupLatestByLibrary ?? self.groupLatestByLibrary,
             sectionOrder: sectionOrder ?? self.sectionOrder,
-            hiddenSections: hiddenSections ?? self.hiddenSections
+            hiddenSections: hiddenSections ?? self.hiddenSections,
+            showScopeBar: showScopeBar ?? self.showScopeBar
         )
     }
 
@@ -276,6 +284,7 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
             && lhs.groupLatestByLibrary == rhs.groupLatestByLibrary
             && lhs.normalizedOrder == rhs.normalizedOrder
             && lhs.hiddenSections == rhs.hiddenSections
+            && lhs.showScopeBar == rhs.showScopeBar
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -286,6 +295,7 @@ public struct HomeLayoutConfig: Sendable, Equatable, Hashable {
         hasher.combine(groupLatestByLibrary)
         hasher.combine(normalizedOrder)
         hasher.combine(hiddenSections)
+        hasher.combine(showScopeBar)
     }
 }
 

@@ -29,6 +29,7 @@ public actor NfsFileReader: RemoteFileReader {
     public func read(offset: Int64, length: Int) async throws -> Data {
         guard length > 0, offset >= 0 else { return Data() }
         var out = Data()
+        out.reserveCapacity(length)
         var position = UInt64(offset)
         var remaining = length
         while remaining > 0 {

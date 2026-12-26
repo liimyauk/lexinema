@@ -11,6 +11,12 @@ public struct FrameDecodeError: Error, Sendable, CustomStringConvertible {
 /// Decodes tightly packed RGBA8888 pixel bytes into a `CGImage`
 /// (port of `lib/playback/raw_frame_decoder.dart`).
 public enum RawFrameDecoder {
+    private static let sRGBColorSpace: CGColorSpace =
+        CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+    private static let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
+        .union(.byteOrder32Big)
+
     public static func decodeRGBA(_ rgba: Data, width: Int, height: Int) throws -> CGImage {
         guard width > 0, height > 0 else {
             throw FrameDecodeError("Failed to decode trickplay image: invalid size \(width)x\(height)")
@@ -25,17 +31,13 @@ public enum RawFrameDecoder {
             throw FrameDecodeError("Failed to decode trickplay image: could not create CGDataProvider")
         }
 
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue)
-            .union(.byteOrder32Big)
-
         guard let image = CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: width * 4,
-            space: colorSpace,
+            space: sRGBColorSpace,
             bitmapInfo: bitmapInfo,
             provider: provider,
             decode: nil,

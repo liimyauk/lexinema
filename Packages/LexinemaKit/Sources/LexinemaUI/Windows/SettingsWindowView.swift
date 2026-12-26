@@ -411,31 +411,35 @@ private struct SettingsGeneralSection: View {
             // ── 元数据与在线字幕凭证 ─────────────────────────────
             SettingsSectionTitle(isZh ? "元数据与在线字幕凭证" : "Metadata & Online Subtitles")
             SettingsCard {
-                SettingsFieldRow(
+                SettingsDebouncedFieldRow(
                     title: "TMDB API Key",
                     subtitle: isZh ? "写入后立即热重建刮削管线" : "Hot-reloads the scraper pipeline on save",
                     placeholder: isZh ? "TMDB v3 API Key" : "TMDB v3 API Key",
-                    text: $settings.tmdbApiKey,
-                    isSecure: true
+                    value: settings.tmdbApiKey,
+                    isSecure: true,
+                    onCommit: { settings.tmdbApiKey = $0 }
                 )
-                SettingsFieldRow(
+                SettingsDebouncedFieldRow(
                     title: "OpenSubtitles API Key",
                     subtitle: isZh ? "保存在系统钥匙串（Keychain）" : "Stored in the system Keychain",
                     placeholder: "API Key",
-                    text: $settings.openSubtitlesApiKey,
-                    isSecure: true
+                    value: settings.openSubtitlesApiKey,
+                    isSecure: true,
+                    onCommit: { settings.openSubtitlesApiKey = $0 }
                 )
-                SettingsFieldRow(
+                SettingsDebouncedFieldRow(
                     title: isZh ? "OpenSubtitles 用户名" : "OpenSubtitles Username",
                     placeholder: isZh ? "用户名" : "Username",
-                    text: $settings.openSubtitlesUsername,
-                    isSecure: false
+                    value: settings.openSubtitlesUsername,
+                    isSecure: false,
+                    onCommit: { settings.openSubtitlesUsername = $0 }
                 )
-                SettingsFieldRow(
+                SettingsDebouncedFieldRow(
                     title: isZh ? "OpenSubtitles 密码" : "OpenSubtitles Password",
                     placeholder: isZh ? "密码" : "Password",
-                    text: $settings.openSubtitlesPassword,
-                    isSecure: true
+                    value: settings.openSubtitlesPassword,
+                    isSecure: true,
+                    onCommit: { settings.openSubtitlesPassword = $0 }
                 )
             }
 
@@ -479,11 +483,23 @@ private struct SettingsGeneralSection: View {
 }
 
 private struct CustomProxyEditor: View {
+    private enum ProxyField: Hashable {
+        case host, port, username, password
+    }
+
     let settings: SettingsModel
     @Binding var proxyPassword: String
     let onToast: (String) -> Void
 
     @Environment(\.lexTheme) private var theme
+    @State private var hostDraft = ""
+    @State private var portDraft = ""
+    @State private var usernameDraft = ""
+    @State private var passwordDraft = ""
+    @State private var commitTask: Task<Void, Never>?
+    @State private var passwordCommitTask: Task<Void, Never>?
+    @FocusState private var focusedField: ProxyField?
+
     private var isZh: Bool { S.currentLanguage == .simplifiedChinese }
 
     var body: some View {
@@ -491,38 +507,107 @@ private struct CustomProxyEditor: View {
             HStack(spacing: 8) {
                 SettingsTextField(
                     placeholder: isZh ? "主机（如 127.0.0.1）" : "Host (e.g. 127.0.0.1)",
-                    text: Binding(get: { settings.proxyHost }, set: { settings.proxyHost = $0.trimmingCharacters(in: .whitespaces) })
+                    text: $hostDraft
                 )
+                .focused($focusedField, equals: .host)
+                .onSubmit { commitConnectionFields() }
+                .onChange(of: hostDraft) { _, _ in scheduleConnectionCommit() }
+
                 SettingsTextField(
                     placeholder: isZh ? "端口" : "Port",
-                    text: Binding(
-                        get: { settings.proxyPort > 0 ? "\(settings.proxyPort)" : "" },
-                        set: { settings.proxyPort = Int($0.trimmingCharacters(in: .whitespaces)) ?? 0 }
-                    )
+                    text: $portDraft
                 )
                 .frame(width: 90)
+                .focused($focusedField, equals: .port)
+                .onSubmit { commitConnectionFields() }
+                .onChange(of: portDraft) { _, _ in scheduleConnectionCommit() }
             }
             HStack(spacing: 8) {
                 SettingsTextField(
                     placeholder: isZh ? "用户名（可选）" : "Username (optional)",
-                    text: Binding(get: { settings.proxyUsername }, set: { settings.proxyUsername = $0.trimmingCharacters(in: .whitespaces) })
+                    text: $usernameDraft
                 )
+                .focused($focusedField, equals: .username)
+                .onSubmit { commitConnectionFields() }
+                .onChange(of: usernameDraft) { _, _ in scheduleConnectionCommit() }
+
                 SettingsSecureField(
                     placeholder: isZh ? "密码（可选）" : "Password (optional)",
-                    text: $proxyPassword
+                    text: $passwordDraft
                 )
+                .focused($focusedField, equals: .password)
+                .onSubmit { commitPassword() }
+                .onChange(of: passwordDraft) { _, _ in schedulePasswordCommit() }
             }
         }
-        .task {
-            proxyPassword = await settings.proxyPassword()
+        .onAppear {
+            hostDraft = settings.proxyHost
+            portDraft = settings.proxyPort > 0 ? "\(settings.proxyPort)" : ""
+            usernameDraft = settings.proxyUsername
+            passwordDraft = proxyPassword
         }
-        .onChange(of: proxyPassword) { _, next in
-            Task { @MainActor in
-                do {
-                    try await settings.setProxyPassword(next)
-                } catch {
-                    onToast(S.openFailed(error: "\(error)"))
+        .task {
+            let loaded = await settings.proxyPassword()
+            proxyPassword = loaded
+            if focusedField != .password {
+                passwordDraft = loaded
+            }
+        }
+        .onChange(of: focusedField) { oldValue, newValue in
+            if oldValue != nil && oldValue != newValue {
+                if oldValue == .password {
+                    commitPassword()
+                } else {
+                    commitConnectionFields()
                 }
+            }
+        }
+        .onDisappear {
+            commitConnectionFields()
+            commitPassword()
+        }
+    }
+
+    private func scheduleConnectionCommit() {
+        commitTask?.cancel()
+        commitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            commitConnectionFields()
+        }
+    }
+
+    private func commitConnectionFields() {
+        commitTask?.cancel()
+        commitTask = nil
+        let host = hostDraft.trimmingCharacters(in: .whitespaces)
+        let port = Int(portDraft.trimmingCharacters(in: .whitespaces)) ?? 0
+        let user = usernameDraft.trimmingCharacters(in: .whitespaces)
+        if settings.proxyHost != host { settings.proxyHost = host }
+        if settings.proxyPort != port { settings.proxyPort = port }
+        if settings.proxyUsername != user { settings.proxyUsername = user }
+    }
+
+    private func schedulePasswordCommit() {
+        passwordCommitTask?.cancel()
+        passwordCommitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            commitPassword()
+        }
+    }
+
+    private func commitPassword() {
+        passwordCommitTask?.cancel()
+        passwordCommitTask = nil
+        let next = passwordDraft
+        guard next != proxyPassword else { return }
+        proxyPassword = next
+        Task { @MainActor in
+            do {
+                try await settings.setProxyPassword(next)
+            } catch {
+                onToast(S.openFailed(error: "\(error)"))
             }
         }
     }
@@ -743,9 +828,10 @@ private struct SettingsDanmakuSection: View {
                     Text(isZh ? "每行一个地址，留空则使用默认 https://api.dandanplay.net" : "One endpoint per line; empty uses https://api.dandanplay.net")
                         .font(LexType.caption)
                         .foregroundStyle(theme.palette.settingsRowHint)
-                    SettingsTextEditor(
-                        text: $settings.danmakuApis,
-                        placeholder: "https://api.dandanplay.net"
+                    SettingsDebouncedTextEditor(
+                        value: settings.danmakuApis,
+                        placeholder: "https://api.dandanplay.net",
+                        onCommit: { settings.danmakuApis = $0 }
                     )
                 }
                 .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
@@ -757,9 +843,10 @@ private struct SettingsDanmakuSection: View {
                     Text(S.danmakuBlockRulesHint)
                         .font(LexType.caption)
                         .foregroundStyle(theme.palette.settingsRowHint)
-                    SettingsTextEditor(
-                        text: $settings.danmakuBlockRules,
-                        placeholder: isZh ? "每行一条规则，支持正则表达式与字面量" : "One rule per line; supports regex and literal matches"
+                    SettingsDebouncedTextEditor(
+                        value: settings.danmakuBlockRules,
+                        placeholder: isZh ? "每行一条规则，支持正则表达式与字面量" : "One rule per line; supports regex and literal matches",
+                        onCommit: { settings.danmakuBlockRules = $0 }
                     )
                 }
                 .padding(EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16))
@@ -997,30 +1084,28 @@ private struct SubtitleStylePreviewCanvas: View {
     }
 
     var body: some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .bottom) {
-                LinearGradient(
-                    colors: [Color(argb: 0xFF0D0D10), Color(argb: 0xFF1C1C22), Color(argb: 0xFF0A0A0D)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+        ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: [Color(argb: 0xFF0D0D10), Color(argb: 0xFF1C1C22), Color(argb: 0xFF0A0A0D)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            VStack(spacing: 3) {
+                subtitleLine(
+                    S.subtitlePreviewOriginal,
+                    color: style.originalColor,
+                    size: originalFontSize,
+                    weight: fontWeight(style.originalWeight)
                 )
-                VStack(spacing: 3) {
-                    subtitleLine(
-                        S.subtitlePreviewOriginal,
-                        color: style.originalColor,
-                        size: originalFontSize,
-                        weight: fontWeight(style.originalWeight)
-                    )
-                    subtitleLine(
-                        S.subtitlePreview,
-                        color: style.translationColor,
-                        size: translationFontSize,
-                        weight: fontWeight(style.translationWeight)
-                    )
-                }
-                .padding(.horizontal, 12)
-                .padding(.bottom, max(8, proxy.size.height * 0.08))
+                subtitleLine(
+                    S.subtitlePreview,
+                    color: style.translationColor,
+                    size: translationFontSize,
+                    weight: fontWeight(style.translationWeight)
+                )
             }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 18)
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
         .frame(maxWidth: .infinity)
@@ -1309,11 +1394,16 @@ private struct SettingsAboutSection: View {
         }
     }
 
-    static func formatDateTime(_ date: Date) -> String {
+    @MainActor
+    static let cachedDateTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    static func formatDateTime(_ date: Date) -> String {
+        cachedDateTimeFormatter.string(from: date)
     }
 }
 
@@ -1420,12 +1510,7 @@ private struct SettingsCard<Content: View>: View {
                 shape.fill(theme.palette.settingsCard)
             } else {
                 ZStack {
-                    VisualEffectBackground(
-                        material: theme.isFrostedGlass ? .menu : .hudWindow,
-                        blendingMode: .behindWindow
-                    )
-                    .environment(\.colorScheme, theme.colorScheme)
-                    theme.styledSettingsCard
+                    shape.fill(theme.styledSettingsCard)
                     if let specular = theme.liquidSpecularGradient {
                         specular
                     }
@@ -1732,27 +1817,35 @@ private struct SettingsSecureField: View {
     }
 }
 
-/// Labelled full-width text field row used for TMDB / OpenSubtitles credentials.
-private struct SettingsFieldRow: View {
+/// Debounced credential / text field row committing only on submit, blur,
+/// 400ms idle debounce, or disappear to avoid per-keystroke Keychain IPC or scraper rebuilds.
+private struct SettingsDebouncedFieldRow: View {
     let title: String
     let subtitle: String?
     let placeholder: String
-    @Binding var text: String
+    let value: String
     let isSecure: Bool
+    let onCommit: (String) -> Void
+
     @Environment(\.lexTheme) private var theme
+    @State private var draft = ""
+    @State private var commitTask: Task<Void, Never>?
+    @FocusState private var isFocused: Bool
 
     init(
         title: String,
         subtitle: String? = nil,
         placeholder: String,
-        text: Binding<String>,
-        isSecure: Bool
+        value: String,
+        isSecure: Bool,
+        onCommit: @escaping (String) -> Void
     ) {
         self.title = title
         self.subtitle = subtitle
         self.placeholder = placeholder
-        self._text = text
+        self.value = value
         self.isSecure = isSecure
+        self.onCommit = onCommit
     }
 
     var body: some View {
@@ -1766,24 +1859,66 @@ private struct SettingsFieldRow: View {
                     .foregroundStyle(theme.palette.settingsRowHint)
             }
             if isSecure {
-                SettingsSecureField(placeholder: placeholder, text: $text)
+                SettingsSecureField(placeholder: placeholder, text: $draft)
+                    .focused($isFocused)
+                    .onSubmit { commitNow() }
             } else {
-                SettingsTextField(placeholder: placeholder, text: $text)
+                SettingsTextField(placeholder: placeholder, text: $draft)
+                    .focused($isFocused)
+                    .onSubmit { commitNow() }
             }
         }
         .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+        .onAppear {
+            draft = value
+        }
+        .onChange(of: value) { _, next in
+            if !isFocused && next != draft {
+                draft = next
+            }
+        }
+        .onChange(of: draft) { _, _ in
+            guard isFocused else { return }
+            commitTask?.cancel()
+            commitTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled else { return }
+                commitNow()
+            }
+        }
+        .onChange(of: isFocused) { wasFocused, nowFocused in
+            if wasFocused && !nowFocused {
+                commitNow()
+            }
+        }
+        .onDisappear {
+            commitNow()
+        }
+    }
+
+    private func commitNow() {
+        commitTask?.cancel()
+        commitTask = nil
+        if draft != value {
+            onCommit(draft)
+        }
     }
 }
 
-/// Multi-line editor used for danmaku APIs and block rules.
-private struct SettingsTextEditor: View {
-    @Binding var text: String
+/// Debounced multi-line editor committing only on blur, 400ms idle debounce, or disappear.
+private struct SettingsDebouncedTextEditor: View {
+    let value: String
     let placeholder: String
+    let onCommit: (String) -> Void
+
     @Environment(\.lexTheme) private var theme
+    @State private var draft = ""
+    @State private var commitTask: Task<Void, Never>?
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if text.isEmpty {
+            if draft.isEmpty {
                 Text(placeholder)
                     .font(.system(size: 12.5))
                     .foregroundStyle(theme.palette.textTertiary)
@@ -1791,12 +1926,13 @@ private struct SettingsTextEditor: View {
                     .padding(.vertical, 6)
                     .allowsHitTesting(false)
             }
-            TextEditor(text: $text)
+            TextEditor(text: $draft)
                 .font(.system(size: 12.5))
                 .foregroundStyle(theme.palette.settingsRowTitle)
                 .scrollContentBackground(.hidden)
                 .padding(4)
                 .background(Color.clear)
+                .focused($isFocused)
         }
         .frame(minHeight: 64, maxHeight: 110)
         .background(
@@ -1807,6 +1943,39 @@ private struct SettingsTextEditor: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(theme.glassBorder, lineWidth: 0.75)
         )
+        .onAppear {
+            draft = value
+        }
+        .onChange(of: value) { _, next in
+            if !isFocused && next != draft {
+                draft = next
+            }
+        }
+        .onChange(of: draft) { _, _ in
+            guard isFocused else { return }
+            commitTask?.cancel()
+            commitTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled else { return }
+                commitNow()
+            }
+        }
+        .onChange(of: isFocused) { wasFocused, nowFocused in
+            if wasFocused && !nowFocused {
+                commitNow()
+            }
+        }
+        .onDisappear {
+            commitNow()
+        }
+    }
+
+    private func commitNow() {
+        commitTask?.cancel()
+        commitTask = nil
+        if draft != value {
+            onCommit(draft)
+        }
     }
 }
 
@@ -1905,11 +2074,9 @@ private struct SettingsToast: View {
 // MARK: - Store conveniences used by bindings
 
 private extension SettingsStore {
+    @MainActor
     var updatesLastCheckText: String {
         guard let last = updatesLastCheck else { return "" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return "\(S.lastCheck): \(formatter.string(from: last))"
+        return "\(S.lastCheck): \(SettingsAboutSection.formatDateTime(last))"
     }
 }

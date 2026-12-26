@@ -20,6 +20,7 @@ public struct BifFormatError: Error, Sendable, CustomStringConvertible {
 }
 
 /// Netflix-style BIF trickplay thumbnail index parser (port of `lib/playback/bif_file.dart`).
+/// Parses directly over `data.withUnsafeBytes` and returns zero-copy `Data` slices.
 public struct BifFile: Sendable, Equatable {
     public let version: Int
     public let timescale: Int
@@ -34,47 +35,58 @@ public struct BifFile: Sendable, Equatable {
     }
 
     public static func parse(_ data: Data) throws -> BifFile {
-        let bytes = [UInt8](data)
-        guard bytes.count >= 64 else {
-            throw BifFormatError("BIF file too short (\(bytes.count) bytes)")
-        }
-        guard bytes[0] == 0x42, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0xFF else {
-            throw BifFormatError("Invalid BIF magic header")
+        let totalCount = data.count
+        guard totalCount >= 64 else {
+            throw BifFormatError("BIF file too short (\(totalCount) bytes)")
         }
 
-        let version = Int(readUInt32LE(bytes, at: 4))
-        let timescale = Int(readUInt32LE(bytes, at: 12))
-        let interval = Int(readUInt32LE(bytes, at: 16))
+        let parsed: (version: Int, timescale: Int, interval: Int, tableEnd: Int, index: [(ts: UInt32, off: Int)]) =
+            try data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    throw BifFormatError("BIF buffer unavailable")
+                }
+                guard base[0] == 0x42, base[1] == 0x49, base[2] == 0x46, base[3] == 0xFF else {
+                    throw BifFormatError("Invalid BIF magic header")
+                }
 
-        var p = 64
-        var index: [(ts: UInt32, off: Int)] = []
-        while p + 12 <= bytes.count {
-            let ts = readUInt32LE(bytes, at: p)
-            let offU64 = readUInt64LE(bytes, at: p + 4)
-            p += 12
-            if ts == 0xFFFF_FFFF { break }
-            if offU64 > UInt64(Int.max) { continue }
-            index.append((ts: ts, off: Int(offU64)))
-        }
+                let version = Int(readUInt32LE(base, at: 4))
+                let timescale = Int(readUInt32LE(base, at: 12))
+                let interval = Int(readUInt32LE(base, at: 16))
+
+                var p = 64
+                var index: [(ts: UInt32, off: Int)] = []
+                while p + 12 <= totalCount {
+                    let ts = readUInt32LE(base, at: p)
+                    let offU64 = readUInt64LE(base, at: p + 4)
+                    p += 12
+                    if ts == 0xFFFF_FFFF { break }
+                    if offU64 > UInt64(Int.max) { continue }
+                    index.append((ts: ts, off: Int(offU64)))
+                }
+                return (version, timescale, interval, p, index)
+            }
 
         var entries: [BifEntry] = []
-        entries.reserveCapacity(index.count)
-        for i in 0..<index.count {
-            let item = index[i]
-            guard item.off >= p, item.off < bytes.count else { continue }
-            let nextOff = (i + 1 < index.count) ? index[i + 1].off : bytes.count
-            let clampedEnd = min(max(item.off + 1, nextOff), bytes.count)
-            let tsMs = timescale > 0
-                ? Int((UInt64(item.ts) * 1000) / UInt64(timescale))
+        entries.reserveCapacity(parsed.index.count)
+        let baseIndex = data.startIndex
+        for i in 0..<parsed.index.count {
+            let item = parsed.index[i]
+            guard item.off >= parsed.tableEnd, item.off < totalCount else { continue }
+            let nextOff = (i + 1 < parsed.index.count) ? parsed.index[i + 1].off : totalCount
+            let clampedEnd = min(max(item.off + 1, nextOff), totalCount)
+            let tsMs = parsed.timescale > 0
+                ? Int((UInt64(item.ts) * 1000) / UInt64(parsed.timescale))
                 : Int(item.ts)
-            let jpeg = Data(bytes[item.off..<clampedEnd])
+            let sliceStart = baseIndex.advanced(by: item.off)
+            let sliceEnd = baseIndex.advanced(by: clampedEnd)
+            let jpeg = data[sliceStart..<sliceEnd]
             entries.append(BifEntry(timestampMs: tsMs, offset: item.off, jpeg: jpeg))
         }
 
         return BifFile(
-            version: version,
-            timescale: timescale,
-            intervalMs: interval,
+            version: parsed.version,
+            timescale: parsed.timescale,
+            intervalMs: parsed.interval,
             entries: entries
         )
     }
@@ -98,16 +110,16 @@ public struct BifFile: Sendable, Equatable {
         return ans < 0 ? entries[0] : entries[ans]
     }
 
-    private static func readUInt32LE(_ bytes: [UInt8], at offset: Int) -> UInt32 {
-        UInt32(bytes[offset])
-            | (UInt32(bytes[offset + 1]) << 8)
-            | (UInt32(bytes[offset + 2]) << 16)
-            | (UInt32(bytes[offset + 3]) << 24)
+    private static func readUInt32LE(_ base: UnsafePointer<UInt8>, at offset: Int) -> UInt32 {
+        UInt32(base[offset])
+            | (UInt32(base[offset + 1]) << 8)
+            | (UInt32(base[offset + 2]) << 16)
+            | (UInt32(base[offset + 3]) << 24)
     }
 
-    private static func readUInt64LE(_ bytes: [UInt8], at offset: Int) -> UInt64 {
-        let lo = UInt64(readUInt32LE(bytes, at: offset))
-        let hi = UInt64(readUInt32LE(bytes, at: offset + 4))
+    private static func readUInt64LE(_ base: UnsafePointer<UInt8>, at offset: Int) -> UInt64 {
+        let lo = UInt64(readUInt32LE(base, at: offset))
+        let hi = UInt64(readUInt32LE(base, at: offset + 4))
         return lo | (hi << 32)
     }
 }

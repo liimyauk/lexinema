@@ -52,6 +52,22 @@ public final class ScrapeQueueRepository: Sendable {
         )
     }
 
+    /// Enqueue multiple items in a single transaction to minimize fsync amplification.
+    public func enqueueBatch(_ items: [ScrapeEnqueueItem]) {
+        guard !items.isEmpty else { return }
+        try? db.transaction {
+            for item in items {
+                enqueue(
+                    sourceId: item.sourceId,
+                    remoteKey: item.remoteKey,
+                    fileSize: item.fileSize,
+                    fileModifiedAt: item.fileModifiedAt,
+                    fileEtag: item.fileEtag
+                )
+            }
+        }
+    }
+
     /// Reset `running` tasks left behind by a crash back to `pending`.
     public func resetStaleRunning() {
         db.execute(
@@ -113,6 +129,29 @@ public final class ScrapeQueueRepository: Sendable {
     }
 
     public static func pendingStatus() -> String { pending }
+}
+
+/// One enqueue payload for ``ScrapeQueueRepository/enqueueBatch(_:)``.
+public struct ScrapeEnqueueItem: Sendable, Equatable {
+    public var sourceId: Int
+    public var remoteKey: String
+    public var fileSize: Int?
+    public var fileModifiedAt: String?
+    public var fileEtag: String?
+
+    public init(
+        sourceId: Int,
+        remoteKey: String,
+        fileSize: Int? = nil,
+        fileModifiedAt: String? = nil,
+        fileEtag: String? = nil
+    ) {
+        self.sourceId = sourceId
+        self.remoteKey = remoteKey
+        self.fileSize = fileSize
+        self.fileModifiedAt = fileModifiedAt
+        self.fileEtag = fileEtag
+    }
 }
 
 /// One `scrape_queue` row.

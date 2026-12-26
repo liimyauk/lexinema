@@ -51,6 +51,18 @@ public struct DanmakuComment: Sendable, Equatable, Hashable {
     }
 }
 
+extension Array where Element == DanmakuComment {
+    /// True when `timeMs` is non-decreasing, letting callers skip an `O(n log n)` sort
+    /// on already-ordered input (dandanplay payloads and most XML exports are ordered).
+    var isSortedByTimeMs: Bool {
+        guard count > 1 else { return true }
+        for i in 1..<count where self[i - 1].timeMs > self[i].timeMs {
+            return false
+        }
+        return true
+    }
+}
+
 /// Episode match returned by dandanplay `/api/v2/match`.
 public struct DanmakuMatch: Sendable, Equatable, Hashable {
     public let episodeId: Int

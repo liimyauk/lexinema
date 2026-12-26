@@ -294,18 +294,19 @@ public struct SwiftUIGlassSurface<Content: View>: View {
 }
 
 /// Static shadow caster decoupled from foreground child subtrees.
-/// Cuts out the interior rounded rect with an even-odd fill so shadows never
-/// double-tint translucent glass or interfere with vibrancy blending.
+/// Uses a single primary shadow with a tight even-odd cutout so translucent
+/// glass keeps crisp depth without inflating WindowServer offscreen FBO memory.
 private struct StaticGlassShadowLayer: View {
     let cornerRadius: CGFloat
     let shadows: [LexShadow]
 
     var body: some View {
-        if !shadows.isEmpty {
-            let maxExtent = shadows.map { $0.radius * 2.5 + max(abs($0.x), abs($0.y)) }.max() ?? 32
-            let pad = max(48, maxExtent)
+        if let primary = shadows.first {
+            let maxExtent = primary.radius * 1.6 + max(abs(primary.x), abs(primary.y))
+            let pad = min(36, max(16, maxExtent))
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            shadowCaster(shape: shape)
+            shape.fill(Color.black)
+                .shadow(color: primary.color, radius: primary.radius, x: primary.x, y: primary.y)
                 .padding(pad)
                 .clipShape(
                     ShadowCutoutShape(cornerRadius: cornerRadius, inset: pad),
@@ -314,21 +315,6 @@ private struct StaticGlassShadowLayer: View {
                 .padding(-pad)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
-        }
-    }
-
-    @ViewBuilder
-    private func shadowCaster(shape: RoundedRectangle) -> some View {
-        if shadows.count == 1 {
-            let s = shadows[0]
-            shape.fill(Color.black)
-                .shadow(color: s.color, radius: s.radius, x: s.x, y: s.y)
-        } else {
-            let first = shadows[0]
-            let second = shadows[1]
-            shape.fill(Color.black)
-                .shadow(color: first.color, radius: first.radius, x: first.x, y: first.y)
-                .shadow(color: second.color, radius: second.radius, x: second.x, y: second.y)
         }
     }
 }

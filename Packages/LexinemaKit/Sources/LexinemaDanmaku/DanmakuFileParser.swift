@@ -29,8 +29,26 @@ public final class DanmakuFileParser: Sendable {
             AppLog.w(Self.subsystem, Self.parseErrorMessage)
             throw DanmakuFileParseError()
         }
+        return try Self.parseThrowing(data: data)
+    }
 
-        let delegate = DanmakuXMLDelegate(maxComments: Self.maxComments)
+    /// Parses UTF-8 XML danmaku bytes straight into `XMLParser(data:)`, skipping the
+    /// `Data -> String -> Data` round trip that doubled peak memory on 30 MB exports.
+    ///
+    /// Invalid or comment-less input logs the contract warning and returns `[]`;
+    /// use `parseThrowing(data:)` when the caller needs to distinguish failure.
+    public static func parse(data: Data) -> [DanmakuComment] {
+        (try? parseThrowing(data: data)) ?? []
+    }
+
+    /// Throwing variant of `parse(data:)`, identical to `parse(_:)` in error behaviour.
+    public static func parseThrowing(data: Data) throws -> [DanmakuComment] {
+        guard !data.isEmpty else {
+            AppLog.w(subsystem, parseErrorMessage)
+            throw DanmakuFileParseError()
+        }
+
+        let delegate = DanmakuXMLDelegate(maxComments: maxComments)
         let parser = XMLParser(data: data)
         parser.delegate = delegate
         parser.shouldResolveExternalEntities = false
@@ -38,21 +56,23 @@ public final class DanmakuFileParser: Sendable {
 
         let out = delegate.comments
         guard !out.isEmpty else {
-            AppLog.w(Self.subsystem, Self.parseErrorMessage)
+            AppLog.w(subsystem, parseErrorMessage)
             throw DanmakuFileParseError()
         }
-        return out.sorted { $0.timeMs < $1.timeMs }
+        // Ordered files (the common case) keep the delegate's output order untouched.
+        return out.isSortedByTimeMs ? out : out.sorted { $0.timeMs < $1.timeMs }
     }
 }
 
 private final class DanmakuXMLDelegate: NSObject, XMLParserDelegate {
     private let maxComments: Int
     private var currentP: String?
-    private var currentText = ""
+    private var currentTextParts: [String] = []
     var comments: [DanmakuComment] = []
 
     init(maxComments: Int) {
         self.maxComments = maxComments
+        self.comments.reserveCapacity(min(maxComments, 4096))
     }
 
     func parser(
@@ -64,19 +84,19 @@ private final class DanmakuXMLDelegate: NSObject, XMLParserDelegate {
     ) {
         if elementName == "d" || qName == "d" {
             currentP = attributeDict["p"]
-            currentText = ""
+            currentTextParts.removeAll(keepingCapacity: true)
         }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         if currentP != nil {
-            currentText += string
+            currentTextParts.append(string)
         }
     }
 
     func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
         if currentP != nil, let text = String(data: CDATABlock, encoding: .utf8) {
-            currentText += text
+            currentTextParts.append(text)
         }
     }
 
@@ -89,10 +109,11 @@ private final class DanmakuXMLDelegate: NSObject, XMLParserDelegate {
         guard elementName == "d" || qName == "d" else { return }
         defer {
             currentP = nil
-            currentText = ""
+            currentTextParts.removeAll(keepingCapacity: true)
         }
         guard comments.count < maxComments, let p = currentP else { return }
-        let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawText = currentTextParts.count == 1 ? currentTextParts[0] : currentTextParts.joined()
+        let text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
         let parts = p.split(separator: ",", omittingEmptySubsequences: false)
@@ -107,5 +128,10 @@ private final class DanmakuXMLDelegate: NSObject, XMLParserDelegate {
             color: color,
             text: text
         ))
+        // A full dump can hold hundreds of thousands of entries; stop scanning the rest
+        // of the file instead of walking the remaining megabytes of XML.
+        if comments.count >= maxComments {
+            parser.abortParsing()
+        }
     }
 }

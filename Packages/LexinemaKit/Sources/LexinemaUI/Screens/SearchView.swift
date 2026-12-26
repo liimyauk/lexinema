@@ -18,6 +18,8 @@ public struct SearchView: View {
     @State private var searchSeq = 0
     @State private var searchingRemote = false
     @State private var debounceTask: Task<Void, Never>?
+    @State private var localFilterTask: Task<Void, Never>?
+    @State private var cachedLocalMatches: [LibraryEntryRow] = []
     @State private var remoteResults: [String: (name: String, items: [CatalogItem])] = [:]
     @FocusState private var fieldFocused: Bool
 
@@ -38,23 +40,14 @@ public struct SearchView: View {
     private var isZh: Bool { S.currentLanguage == .simplifiedChinese }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var localMatches: [(entry: EntryRow, version: VersionRow?)] {
-        let q = trimmedQuery.lowercased()
+    private func computeLocalMatches(for raw: String) -> [LibraryEntryRow] {
+        let q = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return [] }
-        let media = appState.library.media
-        let rows = media.libraryRows(topLevelOnly: true, limit: 1000)
-        return rows.compactMap { row in
-            guard row.title.lowercased().contains(q),
-                  let entry = media.entryById(row.entryId) else {
-                return nil
-            }
-            let version = row.versionId.flatMap { media.versionById($0) }
-            return (entry, version)
-        }
+        return appState.library.localAllRows.filter { $0.title.lowercased().contains(q) }
     }
 
     public var body: some View {
-        let locals = localMatches
+        let locals = cachedLocalMatches
         let hasAny = !locals.isEmpty || !remoteResults.isEmpty
 
         VStack(spacing: 0) {
@@ -90,6 +83,8 @@ public struct SearchView: View {
                     Button {
                         query = ""
                         debounceTask?.cancel()
+                        localFilterTask?.cancel()
+                        cachedLocalMatches = []
                         remoteResults.removeAll()
                         searchingRemote = false
                     } label: {
@@ -126,15 +121,15 @@ public struct SearchView: View {
                         if !locals.isEmpty {
                             sectionTitle(isZh ? "本地资料库 (\(locals.count))" : "Local Library (\(locals.count))")
                             LazyVGrid(columns: columns, alignment: .leading, spacing: 16) {
-                                ForEach(locals, id: \.entry.id) { item in
-                                    let entryId = item.entry.id ?? 0
+                                ForEach(locals, id: \.entryId) { row in
+                                    let entryId = row.entryId
                                     CatalogCardView(
-                                        title: item.entry.title,
-                                        subtitle: item.entry.year.map(String.init),
-                                        rating: item.entry.communityRating,
-                                        imageURL: item.entry.posterRef,
+                                        title: row.title,
+                                        subtitle: row.year.map(String.init),
+                                        rating: row.rating,
+                                        imageURL: row.posterRef,
                                         style: .poster,
-                                        localPathForReveal: item.version?.remoteKey,
+                                        localPathForReveal: row.remoteKey,
                                         imageCache: appState.imageCache,
                                         posterStore: appState.library.posterStore,
                                         onPlay: {
@@ -188,9 +183,17 @@ public struct SearchView: View {
         .toolbar(.hidden, for: .automatic)
         .onAppear {
             fieldFocused = true
+            cachedLocalMatches = computeLocalMatches(for: query)
+        }
+        .onDisappear {
+            debounceTask?.cancel()
+            localFilterTask?.cancel()
         }
         .onChange(of: focusTrigger) { _, _ in
             fieldFocused = true
+        }
+        .onChange(of: appState.library.librarySnapshotVersion) { _, _ in
+            cachedLocalMatches = computeLocalMatches(for: query)
         }
     }
 
@@ -261,12 +264,19 @@ public struct SearchView: View {
 
     private func scheduleSearch(_ raw: String) {
         debounceTask?.cancel()
+        localFilterTask?.cancel()
         let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else {
             searchSeq += 1
+            cachedLocalMatches = []
             remoteResults.removeAll()
             searchingRemote = false
             return
+        }
+        localFilterTask = Task {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard !Task.isCancelled else { return }
+            cachedLocalMatches = computeLocalMatches(for: q)
         }
         debounceTask = Task {
             try? await Task.sleep(nanoseconds: 280_000_000)
@@ -277,8 +287,13 @@ public struct SearchView: View {
 
     private func submitSearch(_ raw: String) {
         debounceTask?.cancel()
+        localFilterTask?.cancel()
         let q = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return }
+        guard !q.isEmpty else {
+            cachedLocalMatches = []
+            return
+        }
+        cachedLocalMatches = computeLocalMatches(for: q)
         Task {
             await appState.settings.addSearchHistory(q)
             await searchRemoteSources(q)
@@ -295,39 +310,26 @@ public struct SearchView: View {
         }
         searchingRemote = true
 
-        enum SearchTarget: Sendable {
-            case jellyfin(id: String, name: String, source: JellyfinEmbySource)
-            case plex(id: String, name: String, source: PlexSource)
-        }
-
-        var targets: [SearchTarget] = []
-        for cfg in servers {
-            if cfg.kind == .plex {
-                if let plex = await ServerItemPlaybackHelper.plexSource(appState: appState, sourceId: cfg.id) {
-                    targets.append(.plex(id: cfg.id, name: cfg.name, source: plex))
-                }
-            } else if let src = try? await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id) {
-                targets.append(.jellyfin(id: cfg.id, name: cfg.name, source: src))
-            }
-        }
-        guard seq == searchSeq else { return }
-
+        let appState = self.appState
         let catalog = appState.catalogService
         var collected: [String: (name: String, items: [CatalogItem])] = [:]
         await withTaskGroup(of: (String, String, [CatalogItem])?.self) { group in
-            for target in targets {
+            for cfg in servers {
                 group.addTask {
-                    switch target {
-                    case .jellyfin(let id, let name, let src):
-                        guard let hits = try? await catalog.search(for: src, term: term), !hits.isEmpty else {
+                    if cfg.kind == .plex {
+                        guard let plex = await ServerItemPlaybackHelper.plexSource(appState: appState, sourceId: cfg.id),
+                              let hits = try? await plex.catalogSearch(term: term),
+                              !hits.isEmpty else {
                             return nil
                         }
-                        return (id, name, hits)
-                    case .plex(let id, let name, let plex):
-                        guard let hits = try? await plex.catalogSearch(term: term), !hits.isEmpty else {
+                        return (cfg.id, cfg.name, hits)
+                    } else {
+                        guard let src = try? await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id),
+                              let hits = try? await catalog.search(for: src, term: term),
+                              !hits.isEmpty else {
                             return nil
                         }
-                        return (id, name, hits)
+                        return (cfg.id, cfg.name, hits)
                     }
                 }
             }

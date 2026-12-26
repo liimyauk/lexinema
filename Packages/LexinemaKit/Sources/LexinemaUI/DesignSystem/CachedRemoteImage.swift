@@ -6,10 +6,72 @@ import LexinemaDatabase
 import LexinemaScraper
 import SwiftUI
 
+// MARK: - Concurrency Primitives
+
+private final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
+    }
+}
+
+private actor DecodeLimiter {
+    let maxConcurrent: Int
+    private var running = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    init(maxConcurrent: Int) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    func acquire() async -> Bool {
+        if Task.isCancelled { return false }
+        if running < maxConcurrent {
+            running += 1
+            return true
+        }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if Task.isCancelled {
+                    cont.resume(returning: false)
+                    return
+                }
+                waiters.append((id: id, continuation: cont))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: id) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        if let idx = waiters.firstIndex(where: { $0.id == id }) {
+            let waiter = waiters.remove(at: idx)
+            waiter.continuation.resume(returning: false)
+        }
+    }
+
+    func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume(returning: true)
+            return
+        }
+        running = max(0, running - 1)
+    }
+}
+
 // MARK: - ImageLoaderCache
 
 /// Shared memory cache, disk cache bridge (`ImageCacheService` + `PosterStore`),
-/// in-flight request deduplicator, and ImageIO thumbnail downsampler.
+/// split download/decode deduplicator with waiter-counted cancellation,
+/// bounded concurrent ImageIO decoding, and async disk write-back.
 @MainActor
 public final class ImageLoaderCache {
     public static let shared = ImageLoaderCache()
@@ -18,8 +80,21 @@ public final class ImageLoaderCache {
     public static let defaultTotalCostLimit = 220 * 1024 * 1024
     public static let defaultMaxPixelSize: CGFloat = 1200
 
+    private static let maxConcurrentDecodes = min(
+        4,
+        max(2, ProcessInfo.processInfo.activeProcessorCount / 2)
+    )
+
+    private struct InFlightEntry<Value: Sendable> {
+        let id: UUID
+        let task: Task<Value, Never>
+        var waiters: Int
+    }
+
     private let memoryCache = NSCache<NSString, NSImage>()
-    private var inFlight: [String: Task<CGImage?, Never>] = [:]
+    private var inFlightDownloads: [String: InFlightEntry<Data?>] = [:]
+    private var inFlightDecodes: [String: InFlightEntry<CGImage?>] = [:]
+    private let decodeLimiter = DecodeLimiter(maxConcurrent: ImageLoaderCache.maxConcurrentDecodes)
     private let session: URLSession
 
     public init(
@@ -64,33 +139,25 @@ public final class ImageLoaderCache {
             return hit
         }
 
-        if let existing = inFlight[key] {
-            guard let cg = await existing.value else { return nil }
-            return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        }
-
-        let session = self.session
-        let task = Task<CGImage?, Never> { @MainActor [weak self] in
-            // Execute all disk I/O, network download, and ImageIO downsampling off the main actor.
-            let cg = await Task.detached(priority: .userInitiated) {
-                await Self.fetchAndDownsampleCG(
+        let limiter = self.decodeLimiter
+        let cgResult = await awaitSharedDecode(key: key) { [weak self] in
+            Task<CGImage?, Never> { [weak self] in
+                guard let self else { return nil }
+                let cg = await self.resolveAndDecodeCG(
                     url: trimmed,
                     headers: headers,
                     maxPixelSize: maxPixelSize,
                     imageCache: imageCache,
                     posterStore: posterStore,
-                    session: session
+                    limiter: limiter
                 )
-            }.value
-            guard let self, let cg else { return nil }
-            let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            let cost = Self.estimatedCost(image)
-            self.memoryCache.setObject(image, forKey: key as NSString, cost: cost)
-            return cg
+                guard !Task.isCancelled, let cg else { return nil }
+                let image = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                self.memoryCache.setObject(image, forKey: key as NSString, cost: Self.estimatedCost(cg))
+                return cg
+            }
         }
-        inFlight[key] = task
-        let cgResult = await task.value
-        inFlight.removeValue(forKey: key)
+
         if let hit = memoryCache.object(forKey: key as NSString) {
             return hit
         }
@@ -98,30 +165,129 @@ public final class ImageLoaderCache {
         return NSImage(cgImage: cgResult, size: NSSize(width: cgResult.width, height: cgResult.height))
     }
 
-    private nonisolated static func fetchAndDownsampleCG(
+    private func awaitSharedDecode(
+        key: String,
+        start: () -> Task<CGImage?, Never>
+    ) async -> CGImage? {
+        let entryId: UUID
+        let entryTask: Task<CGImage?, Never>
+        if var existing = inFlightDecodes[key] {
+            existing.waiters += 1
+            inFlightDecodes[key] = existing
+            entryId = existing.id
+            entryTask = existing.task
+        } else {
+            let id = UUID()
+            let created = start()
+            inFlightDecodes[key] = InFlightEntry(id: id, task: created, waiters: 1)
+            entryId = id
+            entryTask = created
+        }
+
+        let released = OnceFlag()
+        let releaseWaiter: @MainActor (Bool) -> Void = { [weak self] cancelled in
+            guard released.claim(), let self else { return }
+            guard var entry = self.inFlightDecodes[key], entry.id == entryId else { return }
+            entry.waiters -= 1
+            if entry.waiters <= 0 {
+                self.inFlightDecodes.removeValue(forKey: key)
+                if cancelled {
+                    entry.task.cancel()
+                }
+            } else {
+                self.inFlightDecodes[key] = entry
+            }
+        }
+
+        return await withTaskCancellationHandler {
+            let value = await entryTask.value
+            releaseWaiter(Task.isCancelled)
+            return value
+        } onCancel: {
+            Task { @MainActor in
+                releaseWaiter(true)
+            }
+        }
+    }
+
+    private func awaitSharedDownload(
+        urlString: String,
+        remoteURL: URL,
+        headers: [String: String]
+    ) async -> Data? {
+        let entryId: UUID
+        let entryTask: Task<Data?, Never>
+        if var existing = inFlightDownloads[urlString] {
+            existing.waiters += 1
+            inFlightDownloads[urlString] = existing
+            entryId = existing.id
+            entryTask = existing.task
+        } else {
+            let id = UUID()
+            let session = self.session
+            let created = Task.detached(priority: .userInitiated) {
+                await Self.downloadWithRetry(url: remoteURL, headers: headers, session: session)
+            }
+            inFlightDownloads[urlString] = InFlightEntry(id: id, task: created, waiters: 1)
+            entryId = id
+            entryTask = created
+        }
+
+        let released = OnceFlag()
+        let releaseWaiter: @MainActor (Bool) -> Void = { [weak self] cancelled in
+            guard released.claim(), let self else { return }
+            guard var entry = self.inFlightDownloads[urlString], entry.id == entryId else { return }
+            entry.waiters -= 1
+            if entry.waiters <= 0 {
+                self.inFlightDownloads.removeValue(forKey: urlString)
+                if cancelled {
+                    entry.task.cancel()
+                }
+            } else {
+                self.inFlightDownloads[urlString] = entry
+            }
+        }
+
+        return await withTaskCancellationHandler {
+            let value = await entryTask.value
+            releaseWaiter(Task.isCancelled)
+            return value
+        } onCancel: {
+            Task { @MainActor in
+                releaseWaiter(true)
+            }
+        }
+    }
+
+    private func resolveAndDecodeCG(
         url: String,
         headers: [String: String],
         maxPixelSize: CGFloat,
         imageCache: ImageCacheService?,
         posterStore: PosterStore?,
-        session: URLSession
+        limiter: DecodeLimiter
     ) async -> CGImage? {
+        if Task.isCancelled { return nil }
+
         // 1. Local file path or file:// URL
         if url.hasPrefix("file://"), let fileURL = URL(string: url) {
-            return Self.downsampleCG(url: fileURL, maxPixelSize: maxPixelSize)
+            return await Self.decodeURL(fileURL, maxPixelSize: maxPixelSize, limiter: limiter)
         }
         if url.hasPrefix("/") {
-            let fileURL = URL(fileURLWithPath: url)
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                return Self.downsampleCG(url: fileURL, maxPixelSize: maxPixelSize)
-            }
-            return nil
+            return await Task.detached(priority: .userInitiated) {
+                let fileURL = URL(fileURLWithPath: url)
+                guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+                return await Self.decodeURL(fileURL, maxPixelSize: maxPixelSize, limiter: limiter)
+            }.value
         }
 
         // 2. Relative PosterStore reference
-        if !url.hasPrefix("http://"), !url.hasPrefix("https://"),
-           let posterStore, let resolved = posterStore.resolve(url) {
-            return Self.downsampleCG(url: resolved, maxPixelSize: maxPixelSize)
+        if !url.hasPrefix("http://"), !url.hasPrefix("https://") {
+            guard let posterStore else { return nil }
+            return await Task.detached(priority: .userInitiated) {
+                guard let resolved = posterStore.resolve(url) else { return nil }
+                return await Self.decodeURL(resolved, maxPixelSize: maxPixelSize, limiter: limiter)
+            }.value
         }
 
         guard let remoteURL = URL(string: url),
@@ -131,20 +297,56 @@ public final class ImageLoaderCache {
         }
 
         // 3. Disk cache hit via ImageCacheService
-        if let imageCache, let cachedURL = try? imageCache.get(url) {
-            if let decoded = Self.downsampleCG(url: cachedURL, maxPixelSize: maxPixelSize) {
-                return decoded
+        if let imageCache {
+            let cachedDecoded = await Task.detached(priority: .userInitiated) {
+                guard let cachedURL = try? imageCache.get(url) else { return Optional<CGImage>.none }
+                return await Self.decodeURL(cachedURL, maxPixelSize: maxPixelSize, limiter: limiter)
+            }.value
+            if let cachedDecoded {
+                return cachedDecoded
             }
         }
 
-        // 4. Network download (with single retry on 429 / 5xx)
-        let data = await Self.downloadWithRetry(url: remoteURL, headers: headers, session: session)
-        guard let data, !data.isEmpty else { return nil }
+        if Task.isCancelled { return nil }
 
+        // 4. Deduplicated network download (shared across all maxPixelSize variants)
+        let data = await awaitSharedDownload(urlString: url, remoteURL: remoteURL, headers: headers)
+        guard !Task.isCancelled, let data, !data.isEmpty else { return nil }
+
+        // 5. Decode first for immediate rendering, then persist to disk asynchronously.
+        let decoded = await Self.decodeData(data, maxPixelSize: maxPixelSize, limiter: limiter)
         if let imageCache {
-            _ = try? imageCache.put(data, key: url, url: url)
+            Task.detached(priority: .utility) {
+                _ = try? imageCache.put(data, key: url, url: url)
+            }
         }
-        return Self.downsampleCG(data: data, maxPixelSize: maxPixelSize)
+        return decoded
+    }
+
+    private nonisolated static func decodeURL(
+        _ fileURL: URL,
+        maxPixelSize: CGFloat,
+        limiter: DecodeLimiter
+    ) async -> CGImage? {
+        guard await limiter.acquire() else { return nil }
+        let cg = Task.isCancelled ? nil : await Task.detached(priority: .userInitiated) {
+            Self.downsampleCG(url: fileURL, maxPixelSize: maxPixelSize)
+        }.value
+        await limiter.release()
+        return cg
+    }
+
+    private nonisolated static func decodeData(
+        _ data: Data,
+        maxPixelSize: CGFloat,
+        limiter: DecodeLimiter
+    ) async -> CGImage? {
+        guard await limiter.acquire() else { return nil }
+        let cg = Task.isCancelled ? nil : await Task.detached(priority: .userInitiated) {
+            Self.downsampleCG(data: data, maxPixelSize: maxPixelSize)
+        }.value
+        await limiter.release()
+        return cg
     }
 
     private nonisolated static func downloadWithRetry(
@@ -223,10 +425,8 @@ public final class ImageLoaderCache {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    private static func estimatedCost(_ image: NSImage) -> Int {
-        let w = Int(image.size.width)
-        let h = Int(image.size.height)
-        return max(1, w * h * 4)
+    private static func estimatedCost(_ cg: CGImage) -> Int {
+        max(1, cg.bytesPerRow * cg.height)
     }
 }
 
@@ -271,21 +471,20 @@ public struct CachedRemoteImage: View {
         self.posterStore = posterStore
         self.loader = loader
 
-        let initialHit: NSImage? = {
-            if let primary = url, !primary.isEmpty,
-               let hit = loader.peek(url: primary, maxPixelSize: maxPixelSize) {
-                return hit
-            }
-            if let fallback = fallbackURL, !fallback.isEmpty, fallback != url,
-               let hit = loader.peek(url: fallback, maxPixelSize: maxPixelSize) {
-                return hit
-            }
-            return nil
-        }()
-        let key = Self.makeTaskKey(url: url, fallbackURL: fallbackURL, maxPixelSize: maxPixelSize)
+        var initialHit: NSImage?
+        if let primary = url, !primary.isEmpty {
+            initialHit = loader.peek(url: primary, maxPixelSize: maxPixelSize)
+        }
+        if initialHit == nil, let fallback = fallbackURL, !fallback.isEmpty, fallback != url {
+            initialHit = loader.peek(url: fallback, maxPixelSize: maxPixelSize)
+        }
         self._image = State(initialValue: initialHit)
         self._loadedFromMemory = State(initialValue: initialHit != nil)
-        self._loadedKey = State(initialValue: initialHit != nil ? key : nil)
+        self._loadedKey = State(
+            initialValue: initialHit != nil
+                ? Self.makeTaskKey(url: url, fallbackURL: fallbackURL, maxPixelSize: maxPixelSize)
+                : nil
+        )
     }
 
     private static func makeTaskKey(url: String?, fallbackURL: String?, maxPixelSize: CGFloat) -> String {

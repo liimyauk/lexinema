@@ -116,3 +116,41 @@ public func probePlexAddresses(
     }
     return nil
 }
+
+/// Concurrent Plex address probe via `GET <base>/identity`.
+/// Preserves candidate order priority when multiple candidates succeed.
+public func probePlexAddressesConcurrently(
+    _ candidates: [String],
+    transport: any HTTPTransport,
+    token: String? = nil,
+    timeout: TimeInterval = 2.0
+) async -> String? {
+    let normalized = candidates.map(normalizePlexBase).filter { !$0.isEmpty }
+    guard !normalized.isEmpty else { return nil }
+    var mutableHeaders = ["Accept": "application/json"]
+    if let token, !token.isEmpty {
+        mutableHeaders["X-Plex-Token"] = token
+    }
+    let headers = mutableHeaders
+    let results = await withTaskGroup(of: (Int, String?).self) { group in
+        for (index, base) in normalized.enumerated() {
+            guard let url = URL(string: "\(base)/identity") else { continue }
+            group.addTask {
+                do {
+                    let res = try await withTimeout(seconds: timeout) {
+                        try await transport.get(url, headers: headers, timeout: timeout)
+                    }
+                    return (index, res.statusCode == 200 ? base : nil)
+                } catch {
+                    return (index, nil)
+                }
+            }
+        }
+        var succeeded: [(Int, String)] = []
+        for await (idx, base) in group {
+            if let base { succeeded.append((idx, base)) }
+        }
+        return succeeded
+    }
+    return results.min(by: { $0.0 < $1.0 })?.1
+}

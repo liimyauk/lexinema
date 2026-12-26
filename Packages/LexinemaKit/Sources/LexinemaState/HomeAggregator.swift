@@ -531,32 +531,128 @@ private func preferWideArt(_ items: [ScopedCatalogItem]) -> [ScopedCatalogItem] 
     return wide + rest
 }
 
+/// Zero-allocation RFC 3339 / ISO 8601 timestamp parser for sorting hot paths.
 private func parseISODate(_ raw: String?) -> Date? {
     guard let raw, !raw.isEmpty else { return nil }
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let d = fractional.date(from: raw) { return d }
-    let basic = ISO8601DateFormatter()
-    basic.formatOptions = [.withInternetDateTime]
-    return basic.date(from: raw)
+    let bytes = Array(raw.utf8)
+    let count = bytes.count
+    // Minimum: "YYYY-MM-DDTHH:MM:SS" (19 bytes)
+    guard count >= 19 else { return nil }
+
+    @inline(__always)
+    func digit(_ index: Int) -> Int? {
+        let b = bytes[index]
+        guard b >= 0x30 && b <= 0x39 else { return nil }
+        return Int(b - 0x30)
+    }
+
+    @inline(__always)
+    func parse2(_ i: Int) -> Int? {
+        guard let a = digit(i), let b = digit(i + 1) else { return nil }
+        return a * 10 + b
+    }
+
+    @inline(__always)
+    func parse4(_ i: Int) -> Int? {
+        guard let a = digit(i), let b = digit(i + 1), let c = digit(i + 2), let d = digit(i + 3) else {
+            return nil
+        }
+        return a * 1000 + b * 100 + c * 10 + d
+    }
+
+    guard bytes[4] == 0x2D, bytes[7] == 0x2D, // '-'
+          bytes[10] == 0x54 || bytes[10] == 0x74 || bytes[10] == 0x20, // 'T', 't', ' '
+          bytes[13] == 0x3A, bytes[16] == 0x3A, // ':'
+          let year = parse4(0),
+          let month = parse2(5), (1...12).contains(month),
+          let day = parse2(8), (1...31).contains(day),
+          let hour = parse2(11), (0...23).contains(hour),
+          let minute = parse2(14), (0...59).contains(minute),
+          let second = parse2(17), (0...60).contains(second) else {
+        return nil
+    }
+
+    var idx = 19
+    var fractional = 0.0
+    if idx < count && bytes[idx] == 0x2E { // '.'
+        idx += 1
+        var scale = 0.1
+        var parsedDigit = false
+        while idx < count, let d = digit(idx) {
+            parsedDigit = true
+            fractional += Double(d) * scale
+            scale *= 0.1
+            idx += 1
+        }
+        guard parsedDigit else { return nil }
+    }
+
+    var tzOffsetSeconds = 0
+    if idx < count {
+        let tz = bytes[idx]
+        if tz == 0x5A || tz == 0x7A { // 'Z', 'z'
+            idx += 1
+            guard idx == count else { return nil }
+        } else if tz == 0x2B || tz == 0x2D { // '+', '-'
+            let sign = (tz == 0x2B) ? 1 : -1
+            idx += 1
+            guard idx + 2 <= count, let tzHour = parse2(idx), (0...23).contains(tzHour) else {
+                return nil
+            }
+            idx += 2
+            var tzMin = 0
+            if idx < count {
+                if bytes[idx] == 0x3A { idx += 1 }
+                guard idx + 2 == count, let m = parse2(idx), (0...59).contains(m) else {
+                    return nil
+                }
+                tzMin = m
+                idx += 2
+            }
+            tzOffsetSeconds = sign * (tzHour * 3600 + tzMin * 60)
+        } else {
+            return nil
+        }
+    }
+
+    // Howard Hinnant's civil-from-days inverse (UTC days since 1970-01-01).
+    let y = year - (month <= 2 ? 1 : 0)
+    let era = (y >= 0 ? y : y - 399) / 400
+    let yoe = y - era * 400
+    let mAdj = month + (month > 2 ? -3 : 9)
+    let doy = (153 * mAdj + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let daysSinceEpoch = Int64(era * 146_097 + doe - 719_468)
+    let seconds = daysSinceEpoch * 86_400 + Int64(hour * 3600 + minute * 60 + second - tzOffsetSeconds)
+    return Date(timeIntervalSince1970: Double(seconds) + fractional)
 }
 
+/// Schwartzian-transform descending sort by `lastPlayedDate`: parses each
+/// timestamp once in O(N), falling back to lexicographic order for non-RFC3339 strings.
 private func sortByLastPlayedDesc<T>(_ items: [T], dateOf: (T) -> String?) -> [T] {
-    items.enumerated().sorted { a, b in
-        let da = dateOf(a.element)
-        let db = dateOf(b.element)
-        let emptyA = (da == nil || da!.isEmpty)
-        let emptyB = (db == nil || db!.isEmpty)
-        if emptyA && emptyB { return a.offset < b.offset }
-        if emptyA { return false }
-        if emptyB { return true }
-        if let pa = parseISODate(da), let pb = parseISODate(db) {
+    guard items.count > 1 else { return items }
+    var keyed: [(offset: Int, element: T, raw: String?, parsed: Date?)] = []
+    keyed.reserveCapacity(items.count)
+    for (offset, element) in items.enumerated() {
+        let raw = dateOf(element)
+        let nonEmpty = (raw?.isEmpty == false) ? raw : nil
+        keyed.append((offset, element, nonEmpty, parseISODate(nonEmpty)))
+    }
+    keyed.sort { a, b in
+        guard let ra = a.raw else {
+            return b.raw == nil ? a.offset < b.offset : false
+        }
+        guard let rb = b.raw else {
+            return true
+        }
+        if let pa = a.parsed, let pb = b.parsed {
             if pa != pb { return pa > pb }
             return a.offset < b.offset
         }
-        if da! != db! { return da! > db! }
+        if ra != rb { return ra > rb }
         return a.offset < b.offset
-    }.map(\.element)
+    }
+    return keyed.map(\.element)
 }
 
 private func localSubtitle(of item: QueueItem) -> String? {

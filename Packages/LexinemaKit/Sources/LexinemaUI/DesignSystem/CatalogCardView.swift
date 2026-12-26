@@ -239,30 +239,12 @@ public struct CatalogCardView: View {
                             .padding(.bottom, (progress ?? 0) > 0 ? 12 : 6)
                         }
 
-                        // Bottom progress bar (GeometryReader-free Canvas)
+                        // Bottom progress bar (GPU-friendly Capsule scaleEffect)
                         if let progress, progress > 0 {
-                            let clamped = min(max(progress, 0), 1)
-                            let accent = theme.accent
-                            VStack {
-                                Spacer()
-                                Canvas { context, size in
-                                    let r = size.height / 2
-                                    let track = Path(
-                                        roundedRect: CGRect(origin: .zero, size: size),
-                                        cornerRadius: r
-                                    )
-                                    context.fill(track, with: .color(.white.opacity(0.24)))
-                                    let fillWidth = min(size.width, max(size.height, size.width * clamped))
-                                    let bar = Path(
-                                        roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: size.height),
-                                        cornerRadius: r
-                                    )
-                                    context.fill(bar, with: .color(accent))
-                                }
-                                .frame(height: 3)
-                                .padding(.horizontal, 6)
-                                .padding(.bottom, 6)
-                            }
+                            CatalogCardProgressBar(
+                                progress: progress,
+                                accent: theme.accent
+                            )
                         }
                     }
                 }
@@ -330,36 +312,14 @@ public struct CatalogCardView: View {
                     }
                 }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(LexType.body.weight(.medium))
-                    .foregroundStyle(theme.palette.textPrimary)
-                    .lineLimit(1)
-
-                if (subtitle?.isEmpty == false) || ((rating ?? 0) > 0) {
-                    HStack(spacing: 4) {
-                        if let subtitle, !subtitle.isEmpty {
-                            Text(subtitle)
-                                .font(LexType.tabularFootnote)
-                                .foregroundStyle(theme.palette.textSecondary)
-                                .lineLimit(1)
-                        }
-                        if (subtitle?.isEmpty == false) && ((rating ?? 0) > 0) {
-                            Text("·")
-                                .font(LexType.footnote)
-                                .foregroundStyle(theme.palette.textSecondary)
-                        }
-                        if let rating, rating > 0 {
-                            Image(systemName: "star.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color(rgb: 0xFFB020))
-                            Text(String(format: "%.1f", rating))
-                                .font(LexType.tabularFootnote.weight(.semibold))
-                                .foregroundStyle(theme.palette.textSecondary)
-                        }
-                    }
-                }
-            }
+            CatalogCardMetadataView(
+                title: title,
+                subtitle: subtitle,
+                rating: rating,
+                primaryColor: theme.palette.textPrimary,
+                secondaryColor: theme.palette.textSecondary
+            )
+            .equatable()
         }
     }
 
@@ -372,5 +332,69 @@ public struct CatalogCardView: View {
                 .background(Circle().fill(.black.opacity(0.55)))
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct CatalogCardProgressBar: View, Equatable {
+    let progress: Double
+    let accent: Color
+
+    var body: some View {
+        let clamped = min(max(progress, 0), 1)
+        VStack {
+            Spacer()
+            Capsule(style: .continuous)
+                .fill(.white.opacity(0.24))
+                .overlay {
+                    Capsule(style: .continuous)
+                        .fill(accent)
+                        .scaleEffect(x: clamped, y: 1, anchor: .leading)
+                }
+                .clipShape(Capsule(style: .continuous))
+                .frame(height: 3)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 6)
+        }
+    }
+}
+
+private struct CatalogCardMetadataView: View, Equatable {
+    let title: String
+    let subtitle: String?
+    let rating: Double?
+    let primaryColor: Color
+    let secondaryColor: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(LexType.body.weight(.medium))
+                .foregroundStyle(primaryColor)
+                .lineLimit(1)
+
+            if (subtitle?.isEmpty == false) || ((rating ?? 0) > 0) {
+                HStack(spacing: 4) {
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(LexType.tabularFootnote)
+                            .foregroundStyle(secondaryColor)
+                            .lineLimit(1)
+                    }
+                    if (subtitle?.isEmpty == false) && ((rating ?? 0) > 0) {
+                        Text("·")
+                            .font(LexType.footnote)
+                            .foregroundStyle(secondaryColor)
+                    }
+                    if let rating, rating > 0 {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color(rgb: 0xFFB020))
+                        Text(String(format: "%.1f", rating))
+                            .font(LexType.tabularFootnote.weight(.semibold))
+                            .foregroundStyle(secondaryColor)
+                    }
+                }
+            }
+        }
     }
 }

@@ -10,11 +10,17 @@ import Observation
 @Observable
 @MainActor
 public final class PlayerTimelineState {
-    public var positionSec: Double
+    public var positionSec: Double {
+        didSet { syncDisplayWholeSecond() }
+    }
     public var durationSec: Double
     public var bufferedSec: Double
-    public var scrubbingPositionSec: Double?
+    public var scrubbingPositionSec: Double? {
+        didSet { syncDisplayWholeSecond() }
+    }
     public var networkSpeedBytesPerSec: Double
+    /// Discrete whole second of `displayPositionSec` so timecode labels update at 1Hz instead of 10–30Hz.
+    public private(set) var displayWholeSecond: Int
 
     public init(
         positionSec: Double = 0,
@@ -28,6 +34,16 @@ public final class PlayerTimelineState {
         self.bufferedSec = bufferedSec
         self.scrubbingPositionSec = scrubbingPositionSec
         self.networkSpeedBytesPerSec = networkSpeedBytesPerSec
+        let display = scrubbingPositionSec ?? positionSec
+        self.displayWholeSecond = display.isFinite && display > 0 ? Int(display.rounded(.down)) : 0
+    }
+
+    private func syncDisplayWholeSecond() {
+        let display = scrubbingPositionSec ?? positionSec
+        let next = display.isFinite && display > 0 ? Int(display.rounded(.down)) : 0
+        if displayWholeSecond != next {
+            displayWholeSecond = next
+        }
     }
 
     /// Position shown in the scrubber and timecode label (tracks thumb while dragging).
@@ -53,11 +69,12 @@ public final class PlayerTimelineState {
     }
 
     public func reset() {
-        positionSec = 0
-        durationSec = 0
-        bufferedSec = 0
-        scrubbingPositionSec = nil
-        networkSpeedBytesPerSec = 0
+        if positionSec != 0 { positionSec = 0 }
+        if durationSec != 0 { durationSec = 0 }
+        if bufferedSec != 0 { bufferedSec = 0 }
+        if scrubbingPositionSec != nil { scrubbingPositionSec = nil }
+        if networkSpeedBytesPerSec != 0 { networkSpeedBytesPerSec = 0 }
+        if displayWholeSecond != 0 { displayWholeSecond = 0 }
     }
 
     /// Formats seconds as `m:ss` or `h:mm:ss`.

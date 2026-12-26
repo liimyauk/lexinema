@@ -70,15 +70,32 @@ public struct XdrWriter: Sendable {
 
 /// Big-endian 4-byte-aligned XDR decoder (RFC 4506).
 public struct XdrReader: Sendable {
-    private let bytes: [UInt8]
+    private enum Storage: Sendable {
+        case bytes([UInt8])
+        case data(Data)
+    }
+
+    private let storage: Storage
+    private let baseOffset: Int
+    private let totalCount: Int
     public private(set) var offset: Int
 
     public init(_ bytes: [UInt8], offset: Int = 0) {
-        self.bytes = bytes
+        self.storage = .bytes(bytes)
+        self.baseOffset = 0
+        self.totalCount = bytes.count
         self.offset = offset
     }
 
-    public var remaining: Int { bytes.count - offset }
+    /// Zero-copy initializer backed directly by a `Data` buffer or slice.
+    public init(data: Data, offset: Int = 0) {
+        self.storage = .data(data)
+        self.baseOffset = data.startIndex
+        self.totalCount = data.count
+        self.offset = offset
+    }
+
+    public var remaining: Int { totalCount - offset }
     public var atEnd: Bool { remaining <= 0 }
 
     private func need(_ n: Int) throws {
@@ -89,10 +106,20 @@ public struct XdrReader: Sendable {
 
     public mutating func u32() throws -> UInt32 {
         try need(4)
-        let v = (UInt32(bytes[offset]) << 24)
-            | (UInt32(bytes[offset + 1]) << 16)
-            | (UInt32(bytes[offset + 2]) << 8)
-            | UInt32(bytes[offset + 3])
+        let v: UInt32
+        switch storage {
+        case .bytes(let b):
+            v = (UInt32(b[offset]) << 24)
+                | (UInt32(b[offset + 1]) << 16)
+                | (UInt32(b[offset + 2]) << 8)
+                | UInt32(b[offset + 3])
+        case .data(let d):
+            let i = baseOffset + offset
+            v = (UInt32(d[i]) << 24)
+                | (UInt32(d[i + 1]) << 16)
+                | (UInt32(d[i + 2]) << 8)
+                | UInt32(d[i + 3])
+        }
         offset += 4
         return v
     }
@@ -117,7 +144,34 @@ public struct XdrReader: Sendable {
 
     public mutating func fixedOpaque(length: Int) throws -> [UInt8] {
         try need(length)
-        let out = Array(bytes[offset..<(offset + length)])
+        let out: [UInt8]
+        switch storage {
+        case .bytes(let b):
+            out = Array(b[offset..<(offset + length)])
+        case .data(let d):
+            let start = baseOffset + offset
+            out = Array(d[start..<(start + length)])
+        }
+        offset += length
+        let pad = (4 - (length % 4)) % 4
+        if pad > 0 {
+            try need(pad)
+            offset += pad
+        }
+        return out
+    }
+
+    /// Reads fixed-length opaque bytes as a `Data` slice when backed by `Data`.
+    public mutating func fixedOpaqueData(length: Int) throws -> Data {
+        try need(length)
+        let out: Data
+        switch storage {
+        case .bytes(let b):
+            out = Data(b[offset..<(offset + length)])
+        case .data(let d):
+            let start = baseOffset + offset
+            out = d[start..<(start + length)]
+        }
         offset += length
         let pad = (4 - (length % 4)) % 4
         if pad > 0 {
@@ -130,6 +184,12 @@ public struct XdrReader: Sendable {
     public mutating func opaque() throws -> [UInt8] {
         let len = Int(try u32())
         return try fixedOpaque(length: len)
+    }
+
+    /// Reads variable-length opaque bytes as a `Data` slice when backed by `Data`.
+    public mutating func opaqueData() throws -> Data {
+        let len = Int(try u32())
+        return try fixedOpaqueData(length: len)
     }
 
     public mutating func string() throws -> String {
@@ -151,8 +211,14 @@ public struct XdrReader: Sendable {
     }
 
     public mutating func rest() -> [UInt8] {
-        let out = Array(bytes[offset...])
-        offset = bytes.count
+        let out: [UInt8]
+        switch storage {
+        case .bytes(let b):
+            out = Array(b[offset...])
+        case .data(let d):
+            out = Array(d[(baseOffset + offset)..<(baseOffset + totalCount)])
+        }
+        offset = totalCount
         return out
     }
 }

@@ -215,7 +215,31 @@ public final class FtpSource: MediaSource, Sendable {
     public let config: SourceConfig
     private let transportFactory: @Sendable (_ host: String, _ port: Int) -> any FtpTransport
     private let log: AppLog?
+    private let capabilities = Capabilities()
     public static let subsystem = "lexinema.source.ftp"
+
+    /// Thread-safe cache for per-server FTP capability probes.
+    private final class Capabilities: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _supportsMlsd: Bool?
+        private var _supportsEpsv: Bool?
+        private var _supportsUtf8: Bool?
+
+        var supportsMlsd: Bool? {
+            get { lock.lock(); defer { lock.unlock() }; return _supportsMlsd }
+            set { lock.lock(); _supportsMlsd = newValue; lock.unlock() }
+        }
+
+        var supportsEpsv: Bool? {
+            get { lock.lock(); defer { lock.unlock() }; return _supportsEpsv }
+            set { lock.lock(); _supportsEpsv = newValue; lock.unlock() }
+        }
+
+        var supportsUtf8: Bool? {
+            get { lock.lock(); defer { lock.unlock() }; return _supportsUtf8 }
+            set { lock.lock(); _supportsUtf8 = newValue; lock.unlock() }
+        }
+    }
 
     public init(
         config: SourceConfig,
@@ -284,8 +308,19 @@ public final class FtpSource: MediaSource, Sendable {
             throw FtpError("FTP USER failed: \(userReply.message)", code: userReply.code)
         }
 
-        // Best-effort UTF-8 & binary mode.
-        _ = try? await transport.sendCommand("OPTS UTF8 ON")
+        // Best-effort UTF-8 & binary mode. Skip OPTS UTF8 ON if server previously rejected it.
+        if capabilities.supportsUtf8 != false {
+            do {
+                let utf8Reply = try await transport.sendCommand("OPTS UTF8 ON")
+                if (500...599).contains(utf8Reply.code) {
+                    capabilities.supportsUtf8 = false
+                } else if (200...299).contains(utf8Reply.code) {
+                    capabilities.supportsUtf8 = true
+                }
+            } catch {
+                // Best-effort; ignore transient failures.
+            }
+        }
         _ = try? await transport.sendCommand("TYPE I")
 
         if !path.isEmpty {
@@ -324,17 +359,23 @@ public final class FtpSource: MediaSource, Sendable {
     // MARK: - Passive data channel & listing parsers
 
     private func fetchDirectoryListing(_ transport: any FtpTransport) async throws -> (entries: [ParsedFtpEntry], usedMlsd: Bool) {
-        let (dataHost, dataPort) = try await enterPassiveMode(transport)
-        let dataTask = Task { try await transport.readDataChannel(host: dataHost, port: dataPort) }
+        if capabilities.supportsMlsd != false {
+            let (dataHost, dataPort) = try await enterPassiveMode(transport)
+            let dataTask = Task { try await transport.readDataChannel(host: dataHost, port: dataPort) }
 
-        let mlsdReply = try await transport.sendCommand("MLSD")
-        if mlsdReply.code == 150 || mlsdReply.code == 125 {
-            let data = try await dataTask.value
-            _ = try? await transport.readReply() // 226 Transfer complete
-            let text = String(decoding: data, as: UTF8.self)
-            return (Self.parseMlsd(text), true)
+            let mlsdReply = try await transport.sendCommand("MLSD")
+            if mlsdReply.code == 150 || mlsdReply.code == 125 {
+                capabilities.supportsMlsd = true
+                let data = try await dataTask.value
+                _ = try? await transport.readReply() // 226 Transfer complete
+                let text = String(decoding: data, as: UTF8.self)
+                return (Self.parseMlsd(text), true)
+            }
+            dataTask.cancel()
+            if (500...599).contains(mlsdReply.code) {
+                capabilities.supportsMlsd = false
+            }
         }
-        dataTask.cancel()
 
         // Fallback to LIST.
         let (listHost, listPort) = try await enterPassiveMode(transport)
@@ -351,9 +392,15 @@ public final class FtpSource: MediaSource, Sendable {
     }
 
     private func enterPassiveMode(_ transport: any FtpTransport) async throws -> (String, Int) {
-        let epsvReply = try await transport.sendCommand("EPSV")
-        if epsvReply.code == 229, let port = Self.parseEpsvPort(epsvReply.message) {
-            return (host, port)
+        if capabilities.supportsEpsv != false {
+            let epsvReply = try await transport.sendCommand("EPSV")
+            if epsvReply.code == 229, let port = Self.parseEpsvPort(epsvReply.message) {
+                capabilities.supportsEpsv = true
+                return (host, port)
+            }
+            if (500...599).contains(epsvReply.code) {
+                capabilities.supportsEpsv = false
+            }
         }
         let pasvReply = try await transport.sendCommand("PASV")
         guard pasvReply.code == 227, let parsed = Self.parsePasvResponse(pasvReply.message) else {
@@ -491,10 +538,13 @@ public final class FtpSource: MediaSource, Sendable {
         return ParsedFtpEntry(name: name, isDir: isDir, size: size)
     }
 
+    private static let dosListRegex = try! NSRegularExpression(
+        pattern: #"^\d{2}-\d{2}-\d{2,4}\s+\d{2}:\d{2}(?:AM|PM)?\s+(<DIR>|\d+)\s+(.+)$"#,
+        options: [.caseInsensitive]
+    )
+
     private static func parseDosListLine(_ line: String) -> ParsedFtpEntry? {
-        let pattern = #"^\d{2}-\d{2}-\d{2,4}\s+\d{2}:\d{2}(?:AM|PM)?\s+(<DIR>|\d+)\s+(.+)$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+        guard let match = dosListRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
               let kindRange = Range(match.range(at: 1), in: line),
               let nameRange = Range(match.range(at: 2), in: line) else {
             return nil

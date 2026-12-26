@@ -19,6 +19,7 @@ public struct SourcesView: View {
     @State private var showKindPicker = false
     @State private var editorDraft: SourceEditorRequest?
     @State private var toastMessage: String?
+    @State private var cachedNotesById: [String: [String]] = [:]
 
     public init(
         appState: AppState,
@@ -111,6 +112,21 @@ public struct SourcesView: View {
             }
             .environment(\.lexTheme, theme)
         }
+        .onAppear {
+            rebuildNotesCache()
+        }
+        .onChange(of: appState.sources.sources) { _, _ in
+            rebuildNotesCache()
+        }
+    }
+
+    private func rebuildNotesCache() {
+        var next: [String: [String]] = [:]
+        next.reserveCapacity(appState.sources.sources.count)
+        for cfg in appState.sources.sources {
+            next[cfg.id] = SourceDisplayHelpers.notes(of: cfg)
+        }
+        cachedNotesById = next
     }
 
     private var header: some View {
@@ -180,16 +196,11 @@ public struct SourcesView: View {
         let online = appState.sources.onlineStatus[cfg.id]
         let needsReauth = appState.sources.needsReauthIds.contains(cfg.id)
         let isProbing = appState.sources.activeProbeIds.contains(cfg.id)
-        let notes = SourceDisplayHelpers.notes(of: cfg)
+        let notes = cachedNotesById[cfg.id] ?? []
         let hasCustomIcon = cfg.extra["customIcon"]?.isEmpty == false
+        let shape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
 
-        return GlassSurface(
-            role: .panel,
-            cornerRadius: theme.cardRadius,
-            padding: EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 14),
-            showShadow: false
-        ) {
-            HStack(spacing: 14) {
+        return HStack(spacing: 14) {
                 // Icon tile
                 ZStack {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -334,7 +345,17 @@ public struct SourcesView: View {
                     onOpenFileSource?(cfg)
                 }
             }
-        }
+            .padding(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 14))
+            .background(
+                shape
+                    .fill(theme.isClassic ? theme.palette.card : theme.styledSettingsCard)
+            )
+            .overlay(
+                shape.strokeBorder(
+                    theme.isClassic ? theme.palette.divider : theme.glassBorder,
+                    lineWidth: theme.isClassic ? 1 : 0.6
+                )
+            )
     }
 }
 
@@ -387,6 +408,7 @@ private struct SourceEditorSheet: View {
     @State private var exportPath = "/"
     @State private var username = ""
     @State private var password = ""
+    @State private var customUserAgent = ""
     @State private var notesText = ""
     @State private var customIcon = ""
     @State private var localPaths: [String] = []
@@ -501,6 +523,18 @@ private struct SourceEditorSheet: View {
                                     }
                                 }
                                 .labelsHidden()
+                            }
+                        }
+
+                        if kind == .emby || kind == .jellyfin {
+                            labeledField(
+                                isZh
+                                    ? "自定义 User-Agent（可选，适配 115 / emby2Alist 规则）"
+                                    : "Custom User-Agent (optional, for 115 / emby2Alist rules)"
+                            ) {
+                                TextField(LexinemaHTTP.defaultUserAgent, text: $customUserAgent)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(LexType.footnote.monospaced())
                             }
                         }
                     }
@@ -789,6 +823,7 @@ private struct SourceEditorSheet: View {
         share = existing.extra["share"] ?? "share"
         port = existing.extra["port"] ?? "21"
         exportPath = existing.extra["export"] ?? "/"
+        customUserAgent = existing.extra["customUserAgent"] ?? ""
         customIcon = existing.extra["customIcon"] ?? ""
         notesText = SourceDisplayHelpers.notes(of: existing).joined(separator: "\n")
 
@@ -842,6 +877,14 @@ private struct SourceEditorSheet: View {
         if kind == .smb { extra["share"] = share.trimmingCharacters(in: .whitespacesAndNewlines) }
         if kind == .nfs { extra["export"] = exportPath.trimmingCharacters(in: .whitespacesAndNewlines) }
         if kind == .ftp { extra["port"] = port.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if kind == .emby || kind == .jellyfin {
+            let trimmedUA = customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedUA.isEmpty {
+                extra["customUserAgent"] = trimmedUA
+            } else {
+                extra.removeValue(forKey: "customUserAgent")
+            }
+        }
         if !customIcon.isEmpty {
             extra["customIcon"] = customIcon
         } else {

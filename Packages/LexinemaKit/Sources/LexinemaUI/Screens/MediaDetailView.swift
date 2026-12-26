@@ -20,6 +20,9 @@ public struct MediaDetailView: View {
     @State private var item: CatalogItem?
     @State private var detail: CatalogItemDetail?
     @State private var episodes: [CatalogItem] = []
+    @State private var remoteEpisodesBySeason: [Int: [CatalogItem]] = [:]
+    @State private var sortedRemoteSeasons: [Int] = []
+    @State private var allSortedRemoteEpisodes: [CatalogItem] = []
     @State private var similar: [CatalogItem] = []
     @State private var selectedSeason: Int?
     @State private var selectedVersionIndex = 0
@@ -34,6 +37,7 @@ public struct MediaDetailView: View {
     @State private var localSeasons: [EntryRow] = []
     @State private var localEpisodesBySeason: [Int: [LibraryEntryRow]] = [:]
     @State private var selectedLocalSeasonId: Int?
+    @State private var refreshRemoteTask: Task<Void, Never>?
 
     public init(
         appState: AppState,
@@ -106,6 +110,28 @@ public struct MediaDetailView: View {
                 await loadRemote()
             }
         }
+        .onChange(of: appState.playbackQueue.isActivelyPlaying) { oldValue, newValue in
+            guard oldValue == true && newValue == false else { return }
+            if isLocalMode {
+                loadLocal()
+            } else {
+                refreshRemoteTask?.cancel()
+                refreshRemoteTask = Task {
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    await refreshRemoteSilently()
+                }
+            }
+        }
+        .onChange(of: appState.library.librarySnapshotVersion) { _, _ in
+            if isLocalMode {
+                loadLocal()
+            }
+        }
+        .onDisappear {
+            refreshRemoteTask?.cancel()
+            refreshRemoteTask = nil
+        }
     }
 
     // MARK: - Remote Body
@@ -118,6 +144,9 @@ public struct MediaDetailView: View {
             let rating = detail?.communityRating ?? item.communityRating
             let official = detail?.officialRating ?? item.officialRating
             let runtime = ServerItemPlaybackHelper.formatRuntimeTicks(item.runTimeTicks)
+            let watchProgress: MediaDetailProgress? = item.isFolder
+                ? primaryRemoteEpisode.flatMap { MediaDetailProgress.fromRemoteEpisode($0, isZh: isZh) }
+                : MediaDetailProgress.fromRemoteMovie(item, isZh: isZh)
 
             heroSection(
                 backdropURL: heroURL,
@@ -134,6 +163,7 @@ public struct MediaDetailView: View {
                 isFavorite: item.favorite,
                 isPlayed: item.played,
                 hasResume: item.hasResume || (item.isFolder && primaryRemoteEpisode?.hasResume == true),
+                watchProgress: watchProgress,
                 localRevealPath: nil,
                 onPlayPrimary: { playRemotePrimary(resume: true) },
                 onPlayFromStart: { playRemotePrimary(resume: false) },
@@ -203,6 +233,14 @@ public struct MediaDetailView: View {
             let isFav = localUserData?.favorite ?? false
             let isPlayed = localUserData?.played ?? false
             let hasResume = (localUserData?.positionMs ?? 0) > 0 && !isPlayed
+            let watchProgress: MediaDetailProgress? = entry.kind == "series"
+                ? nil
+                : MediaDetailProgress.fromLocal(
+                    positionMs: localUserData?.positionMs,
+                    runtimeMs: entry.runtimeMs,
+                    played: isPlayed,
+                    isZh: isZh
+                )
 
             heroSection(
                 backdropURL: entry.backdropRef ?? entry.posterRef,
@@ -219,6 +257,7 @@ public struct MediaDetailView: View {
                 isFavorite: isFav,
                 isPlayed: isPlayed,
                 hasResume: hasResume,
+                watchProgress: watchProgress,
                 localRevealPath: localVersion?.remoteKey,
                 onPlayPrimary: {
                     if let id = entry.id {
@@ -264,6 +303,7 @@ public struct MediaDetailView: View {
         isFavorite: Bool,
         isPlayed: Bool,
         hasResume: Bool,
+        watchProgress: MediaDetailProgress?,
         localRevealPath: String?,
         onPlayPrimary: @escaping () -> Void,
         onPlayFromStart: @escaping () -> Void,
@@ -271,29 +311,29 @@ public struct MediaDetailView: View {
         onTogglePlayed: @escaping () -> Void
     ) -> some View {
         ZStack(alignment: .bottomLeading) {
-            // Backdrop
-            GeometryReader { geo in
-                if let backdropURL, !backdropURL.isEmpty {
-                    CachedRemoteImage(
-                        url: backdropURL,
-                        fallbackURL: posterURL,
-                        headers: headers,
-                        contentMode: .fill,
-                        maxPixelSize: 1440,
-                        imageCache: appState.imageCache,
-                        posterStore: appState.library.posterStore
-                    )
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                } else {
-                    LinearGradient(
-                        colors: [Color(rgb: 0x1F2230), Color(rgb: 0x0E1016)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
+            // Backdrop (no GeometryReader inside ScrollView)
+            Color.clear
+                .frame(height: 410)
+                .overlay {
+                    if let backdropURL, !backdropURL.isEmpty {
+                        CachedRemoteImage(
+                            url: backdropURL,
+                            fallbackURL: posterURL,
+                            headers: headers,
+                            contentMode: .fill,
+                            maxPixelSize: 1440,
+                            imageCache: appState.imageCache,
+                            posterStore: appState.library.posterStore
+                        )
+                    } else {
+                        LinearGradient(
+                            colors: [Color(rgb: 0x1F2230), Color(rgb: 0x0E1016)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
                 }
-            }
-            .frame(height: 410)
+                .clipped()
 
             // Scrim + bottom blend
             LinearGradient(
@@ -388,6 +428,10 @@ public struct MediaDetailView: View {
                         }
                     }
 
+                    if let watchProgress {
+                        watchProgressView(watchProgress)
+                    }
+
                     HStack(spacing: 10) {
                         Button(action: onPlayPrimary) {
                             Label(
@@ -450,6 +494,34 @@ public struct MediaDetailView: View {
         }
     }
 
+    private func watchProgressView(_ progress: MediaDetailProgress) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+                Text(progress.summaryText(isZh: isZh))
+                    .font(LexType.tabularFootnote.weight(.medium))
+                    .foregroundStyle(theme.palette.textPrimary.opacity(0.92))
+                    .lineLimit(1)
+            }
+
+            if let fraction = progress.fraction {
+                Capsule(style: .continuous)
+                    .fill(theme.isLight ? Color.black.opacity(0.14) : Color.white.opacity(0.22))
+                    .overlay {
+                        Capsule(style: .continuous)
+                            .fill(theme.accent)
+                            .scaleEffect(x: max(0.015, min(fraction, 1.0)), y: 1, anchor: .leading)
+                    }
+                    .clipShape(Capsule(style: .continuous))
+                    .frame(maxWidth: 340)
+                    .frame(height: 4.5)
+            }
+        }
+        .padding(.top, 2)
+    }
+
     private func metaBadge(_ text: String) -> some View {
         Text(text)
             .font(LexType.tabularCaption.weight(.semibold))
@@ -484,19 +556,22 @@ public struct MediaDetailView: View {
     // MARK: - Episodes & Cast
 
     private var remoteSeasons: [Int] {
-        let unique = Set(episodes.compactMap(\.seasonNumber))
-        return unique.sorted { a, b in
-            if a == 0 && b != 0 { return false }
-            if b == 0 && a != 0 { return true }
-            return a < b
-        }
+        sortedRemoteSeasons
     }
 
     private var visibleRemoteEpisodes: [CatalogItem] {
-        let list = selectedSeason == nil
-            ? episodes
-            : episodes.filter { $0.seasonNumber == selectedSeason }
-        return list.sorted { a, b in
+        if let selectedSeason, let bucket = remoteEpisodesBySeason[selectedSeason] {
+            return bucket
+        }
+        return allSortedRemoteEpisodes
+    }
+
+    private static func groupAndSortEpisodes(_ list: [CatalogItem]) -> (
+        seasons: [Int],
+        bySeason: [Int: [CatalogItem]],
+        allSorted: [CatalogItem]
+    ) {
+        let sortRule: (CatalogItem, CatalogItem) -> Bool = { a, b in
             let sa = a.seasonNumber ?? Int.max
             let sb = b.seasonNumber ?? Int.max
             if sa != sb { return sa < sb }
@@ -505,6 +580,21 @@ public struct MediaDetailView: View {
             if ea != eb { return ea < eb }
             return a.title < b.title
         }
+        var grouped: [Int: [CatalogItem]] = [:]
+        for ep in list {
+            if let season = ep.seasonNumber {
+                grouped[season, default: []].append(ep)
+            }
+        }
+        for key in grouped.keys {
+            grouped[key]?.sort(by: sortRule)
+        }
+        let seasons = grouped.keys.sorted { a, b in
+            if a == 0 && b != 0 { return false }
+            if b == 0 && a != 0 { return true }
+            return a < b
+        }
+        return (seasons: seasons, bySeason: grouped, allSorted: list.sorted(by: sortRule))
     }
 
     private var primaryRemoteEpisode: CatalogItem? {
@@ -610,15 +700,23 @@ public struct MediaDetailView: View {
                         subtitle: row.indexNumber.map { isZh ? "第 \($0) 集" : "Episode \($0)" },
                         imageURL: row.posterRef,
                         style: .landscape,
+                        progress: MediaDetailProgress.localCardProgress(
+                            positionMs: row.positionMs,
+                            runtimeMs: row.runtimeMs,
+                            played: row.played
+                        ),
                         isPlayed: row.played,
                         localPathForReveal: row.remoteKey,
                         imageCache: appState.imageCache,
                         posterStore: appState.library.posterStore,
                         onPlay: {
+                            let config = ServerItemPlaybackHelper.sourceConfig(appState: appState, rowId: row.sourceId)
                             let queue = ServerItemPlaybackHelper.buildLocalEpisodeQueue(
                                 seriesTitle: seriesTitle,
                                 targetEntryId: row.entryId,
-                                rows: rows
+                                rows: rows,
+                                sourceKind: config?.kind,
+                                sourceConfigId: config?.id
                             )
                             appState.playbackQueue.play(items: queue.items, startIndex: queue.startIndex, openWindow: true)
                         },
@@ -634,7 +732,7 @@ public struct MediaDetailView: View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeaderRow(title: isZh ? "演职人员" : "Cast & Crew")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 16) {
+                LazyHStack(alignment: .top, spacing: 16) {
                     ForEach(people) { person in
                         Button {
                             if let sourceId {
@@ -682,29 +780,104 @@ public struct MediaDetailView: View {
         }
         isLoading = true
         errorMessage = nil
-        do {
-            guard let src = await ServerItemPlaybackHelper.serverSource(appState: appState, sourceId: sourceId) else {
-                isLoading = false
-                errorMessage = S.serverUnavailable
-                return
+        guard let src = await ServerItemPlaybackHelper.serverSource(appState: appState, sourceId: sourceId) else {
+            isLoading = false
+            errorMessage = S.serverUnavailable
+            return
+        }
+        let itemId = initial.id
+        let isFolder = initial.isFolder
+        let isSeries = initial.isSeries
+
+        // Fetch detail, episodes, and similar items concurrently (no PlaybackInfo call).
+        async let detailTask = try? src.itemDetail(itemId: itemId)
+        async let episodesTask: Result<[CatalogItem], Error>? = isFolder
+            ? Self.fetchEpisodesResult(source: src, itemId: itemId, recursive: isSeries)
+            : nil
+        async let similarTask = try? src.similarItems(itemId: itemId)
+
+        let fetchedDetail = await detailTask
+        let fetchedEpisodesResult = await episodesTask
+        let fetchedSimilar = await similarTask
+
+        guard !Task.isCancelled else { return }
+
+        if let fetchedDetail {
+            detail = fetchedDetail
+            item = fetchedDetail.item
+            selectedVersionIndex = 0
+        }
+        if let fetchedEpisodesResult {
+            switch fetchedEpisodesResult {
+            case .success(let eps):
+                episodes = eps
+                let grouped = Self.groupAndSortEpisodes(eps)
+                sortedRemoteSeasons = grouped.seasons
+                remoteEpisodesBySeason = grouped.bySeason
+                allSortedRemoteEpisodes = grouped.allSorted
+                selectedSeason = grouped.seasons.first
+            case .failure:
+                errorMessage = S.episodeLoadFailed
             }
-            if let fetchedDetail = try? await src.itemDetail(itemId: initial.id) {
-                detail = fetchedDetail
-                item = fetchedDetail.item
+        }
+        if let fetchedSimilar {
+            similar = fetchedSimilar
+        }
+        isLoading = false
+    }
+
+    private func refreshRemoteSilently() async {
+        guard let sourceId, let current = item else { return }
+        guard let src = await ServerItemPlaybackHelper.serverSource(appState: appState, sourceId: sourceId) else {
+            return
+        }
+        guard !Task.isCancelled else { return }
+
+        let itemId = current.id
+        let isFolder = current.isFolder
+        let isSeries = current.isSeries
+
+        // Silent refresh after playback ends: fetch detail & episodes only (never PlaybackInfo).
+        async let detailTask = try? src.itemDetail(itemId: itemId)
+        async let episodesTask: Result<[CatalogItem], Error>? = isFolder
+            ? Self.fetchEpisodesResult(source: src, itemId: itemId, recursive: isSeries)
+            : nil
+
+        let fetchedDetail = await detailTask
+        let fetchedEpisodesResult = await episodesTask
+
+        guard !Task.isCancelled else { return }
+
+        if let fetchedDetail {
+            detail = fetchedDetail
+            item = fetchedDetail.item
+            if selectedVersionIndex >= fetchedDetail.item.mediaVersions.count {
                 selectedVersionIndex = 0
             }
-            if initial.isFolder {
-                let eps = try await src.catalogEpisodes(parentId: initial.id, recursive: initial.isSeries)
-                episodes = eps
-                selectedSeason = remoteSeasons.first
+        }
+        if case .success(let eps) = fetchedEpisodesResult {
+            episodes = eps
+            let grouped = Self.groupAndSortEpisodes(eps)
+            sortedRemoteSeasons = grouped.seasons
+            remoteEpisodesBySeason = grouped.bySeason
+            allSortedRemoteEpisodes = grouped.allSorted
+            if let existing = selectedSeason, grouped.seasons.contains(existing) {
+                selectedSeason = existing
+            } else {
+                selectedSeason = grouped.seasons.first
             }
-            if let sim = try? await src.similarItems(itemId: initial.id) {
-                similar = sim
-            }
-            isLoading = false
+        }
+    }
+
+    private static func fetchEpisodesResult(
+        source: any MediaSource,
+        itemId: String,
+        recursive: Bool
+    ) async -> Result<[CatalogItem], Error> {
+        do {
+            return .success(try await source.catalogEpisodes(parentId: itemId, recursive: recursive))
         } catch {
-            isLoading = false
-            errorMessage = initial.isFolder ? S.episodeLoadFailed : S.detailLoadFailed
+            return .failure(error)
         }
     }
 
@@ -730,10 +903,13 @@ public struct MediaDetailView: View {
                 bySeason[entryId] = allRows
             }
             localEpisodesBySeason = bySeason
-            selectedLocalSeasonId = localSeasons.first?.id
+            if let existing = selectedLocalSeasonId, localSeasons.contains(where: { $0.id == existing }) {
+                selectedLocalSeasonId = existing
+            } else {
+                selectedLocalSeasonId = localSeasons.first?.id
+            }
         } else {
-            let row = media.libraryRows(topLevelOnly: false, limit: 1000).first(where: { $0.entryId == entryId })
-            localVersion = row?.versionId.flatMap { media.versionById($0) }
+            localVersion = media.versionForEntry(entryId)
         }
         isLoading = false
     }
@@ -784,6 +960,9 @@ public struct MediaDetailView: View {
             item: current
         ) {
             item?.played = updated
+            if updated {
+                item?.positionTicks = 0
+            }
         }
     }
 
@@ -803,5 +982,139 @@ public struct MediaDetailView: View {
             _ = try? await appState.library.togglePlayed(entryId: id, played: next)
             localUserData = appState.library.media.userData(id)
         }
+    }
+}
+
+// MARK: - Watch Progress Model
+
+internal struct MediaDetailProgress: Equatable, Sendable {
+    let fraction: Double?
+    let watchedText: String
+    let remainingText: String?
+    let percentText: String?
+    let episodeBadge: String?
+
+    func summaryText(isZh: Bool) -> String {
+        var parts: [String] = []
+        if let episodeBadge {
+            parts.append(isZh ? "正在观看 \(episodeBadge)" : "Watching \(episodeBadge)")
+            parts.append(isZh ? "已看 \(watchedText)" : "Watched \(watchedText)")
+            if let remainingText {
+                parts.append(remainingText)
+            }
+        } else {
+            parts.append(isZh ? "已观看 \(watchedText)" : "Watched \(watchedText)")
+            if let remainingText {
+                parts.append(remainingText)
+            }
+            if let percentText {
+                parts.append(percentText)
+            }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func fromRemoteMovie(_ item: CatalogItem, isZh: Bool) -> MediaDetailProgress? {
+        guard let posTicks = item.positionTicks, posTicks > 0 else { return nil }
+        let positionSeconds = Double(posTicks) / 10_000_000.0
+        let totalSeconds = item.runTimeTicks.flatMap { $0 > 0 ? Double($0) / 10_000_000.0 : nil }
+        return make(
+            positionSeconds: positionSeconds,
+            totalSeconds: totalSeconds,
+            episodeBadge: nil,
+            isZh: isZh
+        )
+    }
+
+    static func fromRemoteEpisode(_ episode: CatalogItem, isZh: Bool) -> MediaDetailProgress? {
+        guard let posTicks = episode.positionTicks, posTicks > 0 else { return nil }
+        let positionSeconds = Double(posTicks) / 10_000_000.0
+        let totalSeconds = episode.runTimeTicks.flatMap { $0 > 0 ? Double($0) / 10_000_000.0 : nil }
+        let badge = formatEpisodeCode(season: episode.seasonNumber, episode: episode.episodeNumber)
+            ?? episode.episodeNumber.map { isZh ? "第\($0)集" : "E\($0)" }
+        return make(
+            positionSeconds: positionSeconds,
+            totalSeconds: totalSeconds,
+            episodeBadge: badge,
+            isZh: isZh
+        )
+    }
+
+    static func fromLocal(positionMs: Int?, runtimeMs: Int?, played: Bool, isZh: Bool) -> MediaDetailProgress? {
+        guard !played, let pos = positionMs, pos > 0 else { return nil }
+        let positionSeconds = Double(pos) / 1000.0
+        let totalSeconds = runtimeMs.flatMap { $0 > 0 ? Double($0) / 1000.0 : nil }
+        return make(
+            positionSeconds: positionSeconds,
+            totalSeconds: totalSeconds,
+            episodeBadge: nil,
+            isZh: isZh
+        )
+    }
+
+    static func localCardProgress(positionMs: Int?, runtimeMs: Int?, played: Bool) -> Double? {
+        guard !played,
+              let pos = positionMs, pos > 0,
+              let runtime = runtimeMs, runtime > 0 else {
+            return nil
+        }
+        return min(max(Double(pos) / Double(runtime), 0.0), 1.0)
+    }
+
+    private static func make(
+        positionSeconds: Double,
+        totalSeconds: Double?,
+        episodeBadge: String?,
+        isZh: Bool
+    ) -> MediaDetailProgress {
+        let watchedText = formatClock(seconds: Int(positionSeconds))
+        guard let totalSeconds, totalSeconds > 0 else {
+            return MediaDetailProgress(
+                fraction: nil,
+                watchedText: watchedText,
+                remainingText: nil,
+                percentText: nil,
+                episodeBadge: episodeBadge
+            )
+        }
+        let clamped = min(max(positionSeconds / totalSeconds, 0.0), 1.0)
+        let percentText = "\(Int((clamped * 100.0).rounded()))%"
+        let remainingSeconds = totalSeconds - positionSeconds
+        let remainingText = formatRemaining(seconds: remainingSeconds, isZh: isZh)
+        return MediaDetailProgress(
+            fraction: clamped,
+            watchedText: watchedText,
+            remainingText: remainingText,
+            percentText: percentText,
+            episodeBadge: episodeBadge
+        )
+    }
+
+    private static func formatClock(seconds: Int) -> String {
+        let total = max(0, seconds)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%02d:%02d", minutes, secs)
+    }
+
+    private static func formatRemaining(seconds: Double, isZh: Bool) -> String? {
+        guard seconds > 0 else { return nil }
+        if seconds < 60 {
+            return isZh ? "剩余不足 1 分钟" : "<1m left"
+        }
+        let totalMinutes = Int(seconds / 60.0)
+        let hours = totalMinutes / 60
+        let minutes = totalMinutes % 60
+        if hours > 0 {
+            if minutes > 0 {
+                return isZh ? "剩余 \(hours) 小时 \(minutes) 分钟" : "\(hours)h \(minutes)m left"
+            }
+            return isZh ? "剩余 \(hours) 小时" : "\(hours)h left"
+        }
+        return isZh ? "剩余 \(minutes) 分钟" : "\(minutes)m left"
     }
 }

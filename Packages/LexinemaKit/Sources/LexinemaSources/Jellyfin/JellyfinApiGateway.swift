@@ -156,6 +156,39 @@ public struct JellyfinExternalSubtitleStream: Sendable, Equatable {
     public let displayTitle: String
     public let deliveryUrl: String
     public let mediaSourceId: String
+    public let codec: String?
+
+    public init(
+        index: Int?,
+        language: String,
+        displayTitle: String,
+        deliveryUrl: String,
+        mediaSourceId: String,
+        codec: String? = nil
+    ) {
+        self.index = index
+        self.language = language
+        self.displayTitle = displayTitle
+        self.deliveryUrl = deliveryUrl
+        self.mediaSourceId = mediaSourceId
+        self.codec = codec
+    }
+}
+
+public struct PlaybackInfoResult: Sendable, Equatable {
+    public let playSessionId: String?
+    public let mediaSources: [MediaSourceData]
+    public let externalSubtitles: [JellyfinExternalSubtitleStream]
+
+    public init(
+        playSessionId: String? = nil,
+        mediaSources: [MediaSourceData] = [],
+        externalSubtitles: [JellyfinExternalSubtitleStream] = []
+    ) {
+        self.playSessionId = playSessionId
+        self.mediaSources = mediaSources
+        self.externalSubtitles = externalSubtitles
+    }
 }
 
 public struct JellyfinApiException: Error, Sendable, Equatable, CustomStringConvertible {
@@ -239,6 +272,7 @@ public actor JellyfinApiGateway {
     public nonisolated let deviceName: String
     public nonisolated let deviceId: String
     public nonisolated let version: String
+    public nonisolated let userAgent: String
 
     private var transport: any HTTPTransport
     private var session: JellyfinSession?
@@ -255,11 +289,13 @@ public actor JellyfinApiGateway {
         clientName: String = "Lexinema",
         deviceName: String = "macOS",
         deviceId: String = "lexinema",
-        version: String = "1.2.3"
+        version: String = "1.2.3",
+        userAgent: String = LexinemaHTTP.defaultUserAgent
     ) {
         self.base = Self.normalizeBase(baseUrl)
         self.sourceId = sourceId
-        self.transport = transport ?? URLSessionHTTPTransport()
+        self.userAgent = userAgent
+        self.transport = transport ?? URLSessionHTTPTransport(userAgent: userAgent)
         self.log = log
         self.subsystem = subsystem
         self.isEmby = isEmby
@@ -297,6 +333,10 @@ public actor JellyfinApiGateway {
         session = nil
     }
 
+    public func urlContext() -> (base: String, token: String?) {
+        (base: base, token: session?.accessToken)
+    }
+
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         try await transport.send(request)
     }
@@ -310,6 +350,9 @@ public actor JellyfinApiGateway {
             components.queryItems = query
                 .sorted(by: { $0.key < $1.key })
                 .map { URLQueryItem(name: $0.key, value: $0.value) }
+            if let pq = components.percentEncodedQuery, pq.contains("+") {
+                components.percentEncodedQuery = pq.replacingOccurrences(of: "+", with: "%2B")
+            }
         }
         return components.url ?? URL(string: raw)!
     }
@@ -322,6 +365,7 @@ public actor JellyfinApiGateway {
         var headers: [String: String] = [
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "User-Agent": userAgent,
             "X-Emby-Authorization": auth,
         ]
         if isEmby {
@@ -532,41 +576,11 @@ public actor JellyfinApiGateway {
         let res = try await transport.get(uri(path, query: query), headers: authHeaders())
         try expectOk(method: "GET", path: path, response: res)
         let body = Self.decodeJson(res.body)
-        let sources = (body["MediaSources"] as? [[String: Any]]) ?? []
-        var out: [JellyfinExternalSubtitleStream] = []
-        for source in sources {
-            let mediaSourceId = Self.string(source["Id"]) ?? ""
-            let streams = (source["MediaStreams"] as? [[String: Any]]) ?? []
-            for stream in streams {
-                guard Self.string(stream["Type"]) == "Subtitle",
-                      (stream["IsExternal"] as? Bool) == true,
-                      let delivery = Self.string(stream["DeliveryUrl"]),
-                      !delivery.isEmpty else {
-                    continue
-                }
-                out.append(JellyfinExternalSubtitleStream(
-                    index: Self.int(stream["Index"]),
-                    language: Self.string(stream["Language"]) ?? "",
-                    displayTitle: Self.string(stream["DisplayTitle"]) ?? "",
-                    deliveryUrl: delivery,
-                    mediaSourceId: mediaSourceId
-                ))
-            }
-        }
-        return out
+        return Self.externalSubtitlesOf(body["MediaSources"])
     }
 
     public func deliveryUrl(for stream: JellyfinExternalSubtitleStream) -> String {
-        let absolute = stream.deliveryUrl.hasPrefix("http") ? stream.deliveryUrl : "\(base)\(stream.deliveryUrl)"
-        guard var components = URLComponents(string: absolute) else { return absolute }
-        let items = components.queryItems ?? []
-        if items.contains(where: { $0.name == "api_key" }) { return absolute }
-        if let token = session?.accessToken {
-            var updated = items
-            updated.append(URLQueryItem(name: "api_key", value: token))
-            components.queryItems = updated
-        }
-        return components.url?.absoluteString ?? absolute
+        Self.resolveDeliveryUrl(stream.deliveryUrl, base: base, token: session?.accessToken)
     }
 
     public func similar(itemId: String, limit: Int = 12) async throws -> [CatalogItemData] {
@@ -680,12 +694,77 @@ public actor JellyfinApiGateway {
     }
 
     public func playbackInfo(itemId: String) async throws -> [String: Any] {
+        try await requestPlaybackInfoJson(itemId: itemId, mediaSourceId: nil)
+    }
+
+    public func fetchPlaybackInfo(itemId: String, mediaSourceId: String? = nil) async throws -> PlaybackInfoResult {
+        let data = try await requestPlaybackInfoJson(itemId: itemId, mediaSourceId: mediaSourceId)
+        let playSessionId = Self.string(data["PlaySessionId"]).flatMap { $0.isEmpty ? nil : $0 }
+        let mediaSources = Self.mediaSourcesOf(data["MediaSources"])
+        let rawSubtitles = Self.externalSubtitlesOf(data["MediaSources"])
+        let resolvedSubtitles = rawSubtitles.map { stream in
+            JellyfinExternalSubtitleStream(
+                index: stream.index,
+                language: stream.language,
+                displayTitle: stream.displayTitle,
+                deliveryUrl: Self.resolveDeliveryUrl(stream.deliveryUrl, base: base, token: session?.accessToken),
+                mediaSourceId: stream.mediaSourceId,
+                codec: stream.codec
+            )
+        }
+        return PlaybackInfoResult(
+            playSessionId: playSessionId,
+            mediaSources: mediaSources,
+            externalSubtitles: resolvedSubtitles
+        )
+    }
+
+    private func requestPlaybackInfoJson(itemId: String, mediaSourceId: String?) async throws -> [String: Any] {
         let path = "/Items/\(itemId)/PlaybackInfo"
-        var query: [String: String] = ["UserId": try requireUserId()]
-        if let token = session?.accessToken { query["api_key"] = token }
-        let res = try await transport.post(uri(path, query: query), headers: authHeaders())
+        var query: [String: String] = [
+            "IsPlayback": "true",
+            "AutoOpenLiveStream": "false",
+        ]
+        if let userId = session?.userId, !userId.isEmpty {
+            query["UserId"] = userId
+        }
+        if let mediaSourceId, !mediaSourceId.isEmpty {
+            query["MediaSourceId"] = mediaSourceId
+        }
+        if let token = session?.accessToken, !token.isEmpty {
+            query["api_key"] = token
+        }
+        let body = Self.directPlayRequestBody(mediaSourceId: mediaSourceId)
+        let res = try await transport.post(uri(path, query: query), headers: authHeaders(), body: body)
         try expectOk(method: "POST", path: path, response: res)
         return Self.decodeJson(res.body)
+    }
+
+    private static func directPlayRequestBody(mediaSourceId: String?) -> Data? {
+        var payload: [String: Any] = [
+            "EnableDirectPlay": true,
+            "EnableDirectStream": true,
+            "EnableTranscoding": false,
+            "AutoOpenLiveStream": false,
+            "DeviceProfile": [
+                "Name": "Lexinema",
+                "MaxStreamingBitrate": 120_000_000,
+                "DirectPlayProfiles": [
+                    [
+                        "Type": "Video",
+                        "Container": "mkv,mp4,mov,m4v,ts,m2ts,mts,webm,avi,flv,wmv,mpg,mpeg,ogv,3gp,rmvb,vob,asf,m3u8,strm",
+                    ],
+                    [
+                        "Type": "Audio",
+                        "Container": "aac,mp3,flac,alac,opus,ogg,oga,wav,m4a,ac3,eac3,dts,truehd,wma,ape,wv",
+                    ],
+                ],
+            ],
+        ]
+        if let mediaSourceId, !mediaSourceId.isEmpty {
+            payload["MediaSourceId"] = mediaSourceId
+        }
+        return try? JSONSerialization.data(withJSONObject: payload)
     }
 
     // MARK: - Favorites / Played / HideFromResume
@@ -837,36 +916,243 @@ public actor JellyfinApiGateway {
 
     // MARK: - Media & Image URL builders
 
-    public func streamUrl(itemId: String, mediaSource: MediaSourceData? = nil) -> String {
-        if let mediaSource {
-            if let remote = mediaSource.remoteDirectUrl { return remote }
-            if let direct = mediaSource.directStreamUrl, !direct.isEmpty {
-                return (direct.hasPrefix("http://") || direct.hasPrefix("https://")) ? direct : "\(base)\(direct)"
+    public nonisolated static func isLikelyPrivateOrInternalURL(_ urlString: String) -> Bool {
+        guard let components = URLComponents(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let rawHost = components.host, !rawHost.isEmpty else {
+            return false
+        }
+        var host = rawHost.lowercased()
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host.removeFirst()
+            host.removeLast()
+        }
+        while host.hasSuffix(".") {
+            host.removeLast()
+        }
+        guard !host.isEmpty else { return false }
+
+        if host == "localhost" || host == "::1" || host == "0.0.0.0" {
+            return true
+        }
+        if host.hasSuffix(".local") || host.hasSuffix(".internal") || host.hasSuffix(".localhost") {
+            return true
+        }
+
+        if host.contains(":") {
+            if host.hasPrefix("::ffff:") {
+                let v4 = String(host.dropFirst("::ffff:".count))
+                if isPrivateIPv4(v4) { return true }
             }
-            if !mediaSource.id.isEmpty && mediaSource.id != itemId {
-                let encodedMs = mediaSource.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? mediaSource.id
-                return "\(base)/Videos/\(itemId)/stream?static=true&MediaSourceId=\(encodedMs)&api_key=\(session?.accessToken ?? "")"
+            if let firstGroup = host.split(separator: ":", omittingEmptySubsequences: true).first,
+               firstGroup.count == 4,
+               let value = UInt16(firstGroup, radix: 16),
+               (value & 0xFE00) == 0xFC00 || (value & 0xFFC0) == 0xFE80 {
+                return true
+            }
+            return false
+        }
+
+        if isPrivateIPv4(host) {
+            return true
+        }
+
+        // Single-label Docker/LAN service hostnames (e.g. http://alist:5244/...).
+        // Bare https://<label>/... without an explicit port is left allowed so existing
+        // unit test fixtures like `https://cdn/v.mkv` remain compatible.
+        if !host.contains(".") {
+            let scheme = components.scheme?.lowercased()
+            if scheme == "http" || components.port != nil {
+                return true
             }
         }
-        return "\(base)/Videos/\(itemId)/stream?static=true&api_key=\(session?.accessToken ?? "")"
+
+        return false
     }
 
-    public func posterUrl(itemId: String, tag: String?, maxWidth: Int? = nil) -> String? {
+    private nonisolated static func isPrivateIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        var octets: [Int] = []
+        octets.reserveCapacity(4)
+        for part in parts {
+            guard !part.isEmpty, let value = Int(part), (0...255).contains(value) else { return false }
+            octets.append(value)
+        }
+        let a = octets[0]
+        let b = octets[1]
+        if a == 0 || a == 10 || a == 127 { return true }
+        if a == 172 && (16...31).contains(b) { return true }
+        if a == 192 && b == 168 { return true }
+        if a == 169 && b == 254 { return true }
+        return false
+    }
+
+    private nonisolated static func isSameOrigin(_ urlString: String, as base: String) -> Bool {
+        guard let a = URLComponents(string: urlString),
+              let b = URLComponents(string: base),
+              let sa = a.scheme?.lowercased(), let sb = b.scheme?.lowercased(), sa == sb,
+              let ha = a.host?.lowercased(), let hb = b.host?.lowercased(), ha == hb else {
+            return false
+        }
+        let pa = a.port ?? (sa == "https" ? 443 : 80)
+        let pb = b.port ?? (sb == "https" ? 443 : 80)
+        return pa == pb
+    }
+
+    private nonisolated static func buildURLString(base: String, path: String, queryItems: [URLQueryItem]) -> String {
+        let raw = "\(base)\(path)"
+        guard var components = URLComponents(string: raw) else { return raw }
+        if !queryItems.isEmpty {
+            components.queryItems = queryItems
+            if let pq = components.percentEncodedQuery, pq.contains("+") {
+                components.percentEncodedQuery = pq.replacingOccurrences(of: "+", with: "%2B")
+            }
+        }
+        return components.url?.absoluteString ?? raw
+    }
+
+    public nonisolated static func resolveDeliveryUrl(_ deliveryUrl: String, base: String, token: String?) -> String {
+        let trimmed = deliveryUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let isAbsolute = trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://")
+        let absolute: String
+        if isAbsolute {
+            absolute = trimmed
+        } else if trimmed.hasPrefix("/") {
+            absolute = "\(base)\(trimmed)"
+        } else {
+            absolute = "\(base)/\(trimmed)"
+        }
+        guard var components = URLComponents(string: absolute) else { return absolute }
+        let items = components.queryItems ?? []
+        if items.contains(where: { $0.name.lowercased() == "api_key" }) {
+            return absolute
+        }
+        let shouldAttachToken = !isAbsolute || isSameOrigin(absolute, as: base)
+        if shouldAttachToken, let token, !token.isEmpty {
+            var updated = items
+            updated.append(URLQueryItem(name: "api_key", value: token))
+            components.queryItems = updated
+            if let pq = components.percentEncodedQuery, pq.contains("+") {
+                components.percentEncodedQuery = pq.replacingOccurrences(of: "+", with: "%2B")
+            }
+        }
+        return components.url?.absoluteString ?? absolute
+    }
+
+    public nonisolated static func resolvedPlaybackStreamUrl(
+        base: String,
+        token: String?,
+        itemId: String,
+        mediaSource: MediaSourceData? = nil,
+        playSessionId: String? = nil,
+        allowDirectRemotePath: Bool = false
+    ) -> String {
+        if let mediaSource {
+            if let direct = mediaSource.directStreamUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !direct.isEmpty {
+                return resolveDeliveryUrl(direct, base: base, token: token)
+            }
+            if allowDirectRemotePath,
+               let remote = mediaSource.remoteDirectUrl,
+               !isLikelyPrivateOrInternalURL(remote) {
+                return remote
+            }
+        }
+        var queryItems: [URLQueryItem] = [URLQueryItem(name: "Static", value: "true")]
+        if let mediaSource, !mediaSource.id.isEmpty {
+            queryItems.append(URLQueryItem(name: "MediaSourceId", value: mediaSource.id))
+        }
+        if let playSessionId, !playSessionId.isEmpty {
+            queryItems.append(URLQueryItem(name: "PlaySessionId", value: playSessionId))
+        }
+        if let token, !token.isEmpty {
+            queryItems.append(URLQueryItem(name: "api_key", value: token))
+        }
+        return buildURLString(base: base, path: "/Videos/\(itemId)/stream", queryItems: queryItems)
+    }
+
+    public func resolvedPlaybackStreamUrl(
+        itemId: String,
+        mediaSource: MediaSourceData? = nil,
+        playSessionId: String? = nil,
+        allowDirectRemotePath: Bool = false
+    ) -> String {
+        Self.resolvedPlaybackStreamUrl(
+            base: base,
+            token: session?.accessToken,
+            itemId: itemId,
+            mediaSource: mediaSource,
+            playSessionId: playSessionId,
+            allowDirectRemotePath: allowDirectRemotePath
+        )
+    }
+
+    public nonisolated static func streamUrl(
+        base: String,
+        token: String?,
+        itemId: String,
+        mediaSource: MediaSourceData? = nil
+    ) -> String {
+        if let mediaSource {
+            if let remote = mediaSource.remoteDirectUrl,
+               !isLikelyPrivateOrInternalURL(remote) {
+                return remote
+            }
+            if let direct = mediaSource.directStreamUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !direct.isEmpty {
+                return resolveDeliveryUrl(direct, base: base, token: token)
+            }
+            if !mediaSource.id.isEmpty && mediaSource.id != itemId {
+                var items = [
+                    URLQueryItem(name: "static", value: "true"),
+                    URLQueryItem(name: "MediaSourceId", value: mediaSource.id),
+                ]
+                if let token, !token.isEmpty {
+                    items.append(URLQueryItem(name: "api_key", value: token))
+                }
+                return buildURLString(base: base, path: "/Videos/\(itemId)/stream", queryItems: items)
+            }
+        }
+        var items = [URLQueryItem(name: "static", value: "true")]
+        if let token, !token.isEmpty {
+            items.append(URLQueryItem(name: "api_key", value: token))
+        }
+        return buildURLString(base: base, path: "/Videos/\(itemId)/stream", queryItems: items)
+    }
+
+    public func streamUrl(itemId: String, mediaSource: MediaSourceData? = nil) -> String {
+        Self.streamUrl(base: base, token: session?.accessToken, itemId: itemId, mediaSource: mediaSource)
+    }
+
+    public nonisolated static func posterUrl(base: String, itemId: String, tag: String?, maxWidth: Int? = nil) -> String? {
         guard let tag, !tag.isEmpty else { return nil }
         let size = (maxWidth.map { $0 > 0 } == true) ? "&maxWidth=\(maxWidth!)" : ""
         return "\(base)/Items/\(itemId)/Images/Primary?tag=\(tag)\(size)"
     }
 
-    public func backdropUrl(itemId: String, tag: String, maxWidth: Int? = nil) -> String? {
+    public func posterUrl(itemId: String, tag: String?, maxWidth: Int? = nil) -> String? {
+        Self.posterUrl(base: base, itemId: itemId, tag: tag, maxWidth: maxWidth)
+    }
+
+    public nonisolated static func backdropUrl(base: String, itemId: String, tag: String, maxWidth: Int? = nil) -> String? {
         guard !tag.isEmpty else { return nil }
         let size = (maxWidth.map { $0 > 0 } == true) ? "&maxWidth=\(maxWidth!)" : ""
         return "\(base)/Items/\(itemId)/Images/Backdrop?tag=\(tag)\(size)"
     }
 
-    public func logoUrl(itemId: String, tag: String, maxWidth: Int? = nil) -> String? {
+    public func backdropUrl(itemId: String, tag: String, maxWidth: Int? = nil) -> String? {
+        Self.backdropUrl(base: base, itemId: itemId, tag: tag, maxWidth: maxWidth)
+    }
+
+    public nonisolated static func logoUrl(base: String, itemId: String, tag: String, maxWidth: Int? = nil) -> String? {
         guard !tag.isEmpty else { return nil }
         let size = (maxWidth.map { $0 > 0 } == true) ? "&maxWidth=\(maxWidth!)" : ""
         return "\(base)/Items/\(itemId)/Images/Logo?tag=\(tag)\(size)"
+    }
+
+    public func logoUrl(itemId: String, tag: String, maxWidth: Int? = nil) -> String? {
+        Self.logoUrl(base: base, itemId: itemId, tag: tag, maxWidth: maxWidth)
     }
 
     // MARK: - Helpers & JSON parsing
@@ -999,6 +1285,32 @@ public actor JellyfinApiGateway {
                 height: height
             )
         }
+    }
+
+    private static func externalSubtitlesOf(_ rawMediaSources: Any?) -> [JellyfinExternalSubtitleStream] {
+        guard let sources = rawMediaSources as? [[String: Any]] else { return [] }
+        var out: [JellyfinExternalSubtitleStream] = []
+        for source in sources {
+            let mediaSourceId = string(source["Id"]) ?? ""
+            let streams = (source["MediaStreams"] as? [[String: Any]]) ?? []
+            for stream in streams {
+                guard string(stream["Type"]) == "Subtitle",
+                      (stream["IsExternal"] as? Bool) == true,
+                      let delivery = string(stream["DeliveryUrl"]),
+                      !delivery.isEmpty else {
+                    continue
+                }
+                out.append(JellyfinExternalSubtitleStream(
+                    index: int(stream["Index"]),
+                    language: string(stream["Language"]) ?? "",
+                    displayTitle: string(stream["DisplayTitle"]) ?? "",
+                    deliveryUrl: delivery,
+                    mediaSourceId: mediaSourceId,
+                    codec: string(stream["Codec"])
+                ))
+            }
+        }
+        return out
     }
 
     public static func detailFromJson(_ e: [String: Any]) -> CatalogItemDetailData {

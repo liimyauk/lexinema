@@ -136,24 +136,83 @@ public final class AppLog: @unchecked Sendable {
 
     /// `2026-10-16T08:58:31.232+08:00` (local time).
     ///
-    /// `Date` stores seconds as a `Double`, so the nanosecond component can be
+    /// `Date` stores seconds as a `Double`, so the fractional part can be
     /// a hair below the exact millisecond (e.g. `.231999993` for a `232 ms`
     /// date); the millisecond is therefore rounded to the nearest integer.
+    /// Uses POSIX `localtime_r`/`gmtime_r` to avoid allocating a `Calendar`
+    /// per log line.
     public static func formatTimestamp(_ time: Date, timeZone: TimeZone = .current) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second, .nanosecond], from: time)
-        let millisecond = min(999, Int((Double(c.nanosecond ?? 0) / 1_000_000.0).rounded()))
-        let offsetSeconds = timeZone.secondsFromGMT(for: time)
-        let sign = offsetSeconds < 0 ? "-" : "+"
+        let interval = time.timeIntervalSince1970
+        let wholeFloor = floor(interval)
+        var sec = time_t(wholeFloor)
+        var millisecond = Int(((interval - wholeFloor) * 1000.0).rounded())
+        if millisecond >= 1000 {
+            sec &+= 1
+            millisecond = 0
+        } else if millisecond < 0 {
+            millisecond = 0
+        }
+
+        var tmValue = tm()
+        let offsetSeconds: Int
+        if timeZone == .current {
+            localtime_r(&sec, &tmValue)
+            offsetSeconds = Int(tmValue.tm_gmtoff)
+        } else {
+            offsetSeconds = timeZone.secondsFromGMT(for: time)
+            var adjusted = sec &+ time_t(offsetSeconds)
+            gmtime_r(&adjusted, &tmValue)
+        }
+
+        let sign: UInt8 = offsetSeconds < 0 ? 0x2D /* '-' */ : 0x2B /* '+' */
         let absSeconds = abs(offsetSeconds)
         let offsetHours = absSeconds / 3600
         let offsetMinutes = (absSeconds % 3600) / 60
+
+        let year = Int(tmValue.tm_year + 1900)
+        let month = Int(tmValue.tm_mon + 1)
+        let day = Int(tmValue.tm_mday)
+        let hour = Int(tmValue.tm_hour)
+        let minute = Int(tmValue.tm_min)
+        let second = Int(tmValue.tm_sec)
+
+        @inline(__always) func push2(_ bytes: inout [UInt8], _ value: Int) {
+            bytes.append(0x30 &+ UInt8((value / 10) % 10))
+            bytes.append(0x30 &+ UInt8(value % 10))
+        }
+
+        if (0...9999).contains(year) && offsetHours <= 99 {
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(29)
+            bytes.append(0x30 &+ UInt8((year / 1000) % 10))
+            bytes.append(0x30 &+ UInt8((year / 100) % 10))
+            bytes.append(0x30 &+ UInt8((year / 10) % 10))
+            bytes.append(0x30 &+ UInt8(year % 10))
+            bytes.append(0x2D) // '-'
+            push2(&bytes, month)
+            bytes.append(0x2D) // '-'
+            push2(&bytes, day)
+            bytes.append(0x54) // 'T'
+            push2(&bytes, hour)
+            bytes.append(0x3A) // ':'
+            push2(&bytes, minute)
+            bytes.append(0x3A) // ':'
+            push2(&bytes, second)
+            bytes.append(0x2E) // '.'
+            bytes.append(0x30 &+ UInt8((millisecond / 100) % 10))
+            bytes.append(0x30 &+ UInt8((millisecond / 10) % 10))
+            bytes.append(0x30 &+ UInt8(millisecond % 10))
+            bytes.append(sign)
+            push2(&bytes, offsetHours)
+            bytes.append(0x3A) // ':'
+            push2(&bytes, offsetMinutes)
+            return String(decoding: bytes, as: UTF8.self)
+        }
+
         return String(
-            format: "%04d-%02d-%02dT%02d:%02d:%02d.%03d%@%02d:%02d",
-            c.year ?? 0, c.month ?? 0, c.day ?? 0,
-            c.hour ?? 0, c.minute ?? 0, c.second ?? 0,
-            millisecond, sign, offsetHours, offsetMinutes
+            format: "%04d-%02d-%02dT%02d:%02d:%02d.%03d%c%02d:%02d",
+            year, month, day, hour, minute, second, millisecond,
+            Int(sign), offsetHours, offsetMinutes
         )
     }
 

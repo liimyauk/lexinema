@@ -85,6 +85,10 @@ public enum Smb2CreateOptions {
     public static let nonDirectoryFile: UInt32 = 0x0000_0040
 }
 
+public enum Smb2Capabilities {
+    public static let largeMtu: UInt32 = 0x0000_0004
+}
+
 public struct Smb2FileId: Sendable, Equatable, Hashable {
     public let persistent: UInt64
     public let volatile: UInt64
@@ -178,6 +182,7 @@ public struct Smb2Header: Sendable, Equatable {
     public var messageId: UInt64
     public var treeId: UInt32
     public var sessionId: UInt64
+    public var creditCharge: UInt16
     public var creditRequest: UInt16
     public var signature: [UInt8]?
 
@@ -188,6 +193,7 @@ public struct Smb2Header: Sendable, Equatable {
         messageId: UInt64 = 0,
         treeId: UInt32 = 0,
         sessionId: UInt64 = 0,
+        creditCharge: UInt16 = 1,
         creditRequest: UInt16 = 1,
         signature: [UInt8]? = nil
     ) {
@@ -197,8 +203,16 @@ public struct Smb2Header: Sendable, Equatable {
         self.messageId = messageId
         self.treeId = treeId
         self.sessionId = sessionId
+        self.creditCharge = creditCharge
         self.creditRequest = creditRequest
         self.signature = signature
+    }
+
+    /// Computes MS-SMB2 §3.1.5.2 CreditCharge for a payload length (64 KiB units).
+    public static func creditCharge(forByteLength length: Int) -> UInt16 {
+        guard length > 0 else { return 1 }
+        let units = (UInt64(length) + 65_535) / 65_536
+        return UInt16(min(UInt64(UInt16.max), max(1, units)))
     }
 
     public var isResponse: Bool { (flags & Self.flagServerToRedir) != 0 }
@@ -210,7 +224,7 @@ public struct Smb2Header: Sendable, Equatable {
         out[2] = Self.protocolId[2]
         out[3] = Self.protocolId[3]
         writeU16(&out, 4, 64)
-        writeU16(&out, 6, 1) // CreditCharge
+        writeU16(&out, 6, creditCharge)
         writeU32(&out, 8, status)
         writeU16(&out, 12, command)
         writeU16(&out, 14, creditRequest)
@@ -247,8 +261,37 @@ public struct Smb2Header: Sendable, Equatable {
             messageId: readU64(bytes, 24),
             treeId: readU32(bytes, 36),
             sessionId: readU64(bytes, 40),
+            creditCharge: readU16(bytes, 6),
             creditRequest: readU16(bytes, 14),
             signature: Array(bytes[48..<64])
+        )
+    }
+
+    public static func parse(_ data: Data) throws -> Smb2Header {
+        guard data.count >= size else {
+            throw SmbException("SMB2 message too short")
+        }
+        let b = data.startIndex
+        guard data[b] == protocolId[0],
+              data[b + 1] == protocolId[1],
+              data[b + 2] == protocolId[2],
+              data[b + 3] == protocolId[3] else {
+            throw SmbException("Invalid SMB2 protocol identifier")
+        }
+        let structureSize = readU16Data(data, b + 4)
+        guard structureSize == 64 else {
+            throw SmbException("Error structureSize should be 64, got \(structureSize)")
+        }
+        return Smb2Header(
+            command: readU16Data(data, b + 12),
+            status: readU32Data(data, b + 8),
+            flags: readU32Data(data, b + 16),
+            messageId: readU64Data(data, b + 24),
+            treeId: readU32Data(data, b + 36),
+            sessionId: readU64Data(data, b + 40),
+            creditCharge: readU16Data(data, b + 6),
+            creditRequest: readU16Data(data, b + 14),
+            signature: Array(data[(b + 48)..<(b + 64)])
         )
     }
 }
@@ -304,6 +347,25 @@ private func readU64(_ b: [UInt8], _ o: Int) -> UInt64 {
     return result
 }
 
+private func readU16Data(_ d: Data, _ o: Int) -> UInt16 {
+    UInt16(d[o]) | (UInt16(d[o + 1]) << 8)
+}
+
+private func readU32Data(_ d: Data, _ o: Int) -> UInt32 {
+    UInt32(d[o])
+        | (UInt32(d[o + 1]) << 8)
+        | (UInt32(d[o + 2]) << 16)
+        | (UInt32(d[o + 3]) << 24)
+}
+
+private func readU64Data(_ d: Data, _ o: Int) -> UInt64 {
+    var result: UInt64 = 0
+    for i in 0..<8 {
+        result |= UInt64(d[o + i]) << (8 * i)
+    }
+    return result
+}
+
 private func bufferAt(_ body: [UInt8], wireOffset: Int, length: Int) -> [UInt8] {
     guard length > 0, wireOffset >= Smb2Header.size else { return [] }
     let start = wireOffset - Smb2Header.size
@@ -318,7 +380,7 @@ public enum Smb2Messages {
         w.u16(UInt16(dialects.count))
         w.u16(1) // SecurityMode: signing enabled
         w.u16(0) // Reserved
-        w.u32(0) // Capabilities
+        w.u32(Smb2Capabilities.largeMtu) // Capabilities: SMB2_GLOBAL_CAP_LARGE_MTU
         w.zeros(16) // ClientGuid
         w.zeros(8) // ClientStartTime
         for d in dialects { w.u16(d) }
@@ -472,6 +534,26 @@ public enum Smb2Messages {
         return Smb2ReadResult(data: data, dataRemaining: dataRemaining, dataLength: dataLength)
     }
 
+    static func parseReadData(_ packet: Data) throws -> (data: Data, dataRemaining: UInt32, dataLength: UInt32) {
+        let base = packet.startIndex
+        let bodyCount = packet.count - Smb2Header.size
+        guard bodyCount >= 16 else {
+            throw SmbException("READ response body too short")
+        }
+        let bodyBase = base + Smb2Header.size
+        let dataOffset = Int(packet[bodyBase + 2])
+        let dataLength = readU32Data(packet, bodyBase + 4)
+        let dataRemaining = readU32Data(packet, bodyBase + 8)
+        let length = Int(dataLength)
+        let slice: Data
+        if length > 0 && dataOffset >= Smb2Header.size && dataOffset + length <= packet.count {
+            slice = packet[(base + dataOffset)..<(base + dataOffset + length)]
+        } else {
+            slice = Data()
+        }
+        return (data: slice, dataRemaining: dataRemaining, dataLength: dataLength)
+    }
+
     public static func queryDirectoryRequest(
         fileId: Smb2FileId,
         pattern: String = "*",
@@ -537,7 +619,14 @@ public enum Smb2Messages {
 
 public protocol SmbTransport: Sendable {
     func exchange(_ request: [UInt8]) async throws -> [UInt8]
+    func exchangeData(_ request: Data) async throws -> Data
     func close() async
+}
+
+public extension SmbTransport {
+    func exchangeData(_ request: Data) async throws -> Data {
+        Data(try await exchange(Array(request)))
+    }
 }
 
 /// TCP SMB transport with 4-byte big-endian NetBIOS session service framing (`NWConnection`).
@@ -545,6 +634,7 @@ public actor TcpSmbTransport: SmbTransport {
     private let connection: NWConnection
     private let queue: DispatchQueue
     private var buffer = Data()
+    private var bufferOffset = 0
     private var started = false
 
     public init(host: String, port: Int = 445) {
@@ -587,6 +677,10 @@ public actor TcpSmbTransport: SmbTransport {
     }
 
     public func exchange(_ request: [UInt8]) async throws -> [UInt8] {
+        Array(try await exchangeData(Data(request)))
+    }
+
+    public func exchangeData(_ request: Data) async throws -> Data {
         try await ensureConnected()
         let len = UInt32(request.count)
         var frame = Data(capacity: 4 + request.count)
@@ -596,15 +690,11 @@ public actor TcpSmbTransport: SmbTransport {
             UInt8((len >> 8) & 0xFF),
             UInt8(len & 0xFF),
         ])
-        frame.append(contentsOf: request)
+        frame.append(request)
 
         try await sendAll(frame)
-        let header = try await readExact(4)
-        let respLen = (Int(header[0]) << 24)
-            | (Int(header[1]) << 16)
-            | (Int(header[2]) << 8)
-            | Int(header[3])
-        return try await readExact(respLen)
+        let respLen = try await readNetBiosLength()
+        return try await readExactData(respLen)
     }
 
     public func close() async {
@@ -624,24 +714,66 @@ public actor TcpSmbTransport: SmbTransport {
         }
     }
 
-    private func readExact(_ count: Int) async throws -> [UInt8] {
-        guard count > 0 else { return [] }
-        while buffer.count < count {
+    private func ensureAvailable(_ count: Int) async throws {
+        while (buffer.count - bufferOffset) < count {
+            if bufferOffset > 0 {
+                if bufferOffset == buffer.count {
+                    buffer.removeAll(keepingCapacity: true)
+                    bufferOffset = 0
+                } else if bufferOffset >= 64 * 1024 {
+                    buffer = Data(buffer[(buffer.startIndex + bufferOffset)...])
+                    bufferOffset = 0
+                }
+            }
             let chunk = try await receiveChunk()
             guard let chunk, !chunk.isEmpty else {
                 throw SmbException("Connection closed before full SMB response was received")
             }
             buffer.append(chunk)
         }
-        let out = Array(buffer.prefix(count))
-        buffer.removeFirst(count)
+    }
+
+    private func readNetBiosLength() async throws -> Int {
+        try await ensureAvailable(4)
+        let i = buffer.startIndex + bufferOffset
+        let len = (Int(buffer[i]) << 24)
+            | (Int(buffer[i + 1]) << 16)
+            | (Int(buffer[i + 2]) << 8)
+            | Int(buffer[i + 3])
+        bufferOffset += 4
+        if bufferOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            bufferOffset = 0
+        }
+        return len
+    }
+
+    private func readExactData(_ count: Int) async throws -> Data {
+        guard count > 0 else { return Data() }
+        try await ensureAvailable(count)
+        let available = buffer.count - bufferOffset
+        if bufferOffset == 0 && count == available {
+            let out = buffer
+            buffer = Data()
+            return out
+        }
+        let start = buffer.startIndex + bufferOffset
+        let out = buffer.subdata(in: start..<(start + count))
+        bufferOffset += count
+        if bufferOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            bufferOffset = 0
+        } else if bufferOffset >= 64 * 1024 {
+            buffer = Data(buffer[(buffer.startIndex + bufferOffset)...])
+            bufferOffset = 0
+        }
         return out
     }
 
     private func receiveChunk() async throws -> Data? {
         let conn = self.connection
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, Error>) in
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { content, _, isComplete, error in
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 512 * 1024) { content, _, isComplete, error in
                 if let error {
                     cont.resume(throwing: SmbException("SMB receive error: \(error)"))
                 } else if content == nil && isComplete {
@@ -690,6 +822,8 @@ public actor SmbClient {
     private(set) public var treeId: UInt32 = 0
     private(set) public var negotiate: Smb2NegotiateResult?
     private var signingKey: [UInt8]?
+    private var cmacContext: Aes128CmacContext?
+    private var hmacSigningKey: SymmetricKey?
     private(set) public var preauthHash = [UInt8](repeating: 0, count: 64)
 
     public var isSigned: Bool { signingKey != nil }
@@ -773,20 +907,29 @@ public actor SmbClient {
 
         // Signing key derivation (MS-SMB2 §3.1.4.2 / §3.2.5.3.1).
         if negResult.requiresSigning {
+            let derived: [UInt8]
             if negResult.dialect >= SmbDialect.smb311 {
-                signingKey = Self.smb3Kdf(
+                derived = Self.smb3Kdf(
                     ki: auth.sessionBaseKey,
                     label: Array("SMBSigningKey\0".utf8),
                     context: preauthHash
                 )
             } else if negResult.dialect >= SmbDialect.smb300 {
-                signingKey = Self.smb3Kdf(
+                derived = Self.smb3Kdf(
                     ki: auth.sessionBaseKey,
                     label: Array("SMB2AESCMAC\0".utf8),
                     context: Array("SmbSign\0".utf8)
                 )
             } else {
-                signingKey = auth.sessionBaseKey
+                derived = auth.sessionBaseKey
+            }
+            signingKey = derived
+            if negResult.dialect >= SmbDialect.smb300 && derived.count == 16 {
+                cmacContext = Aes128CmacContext(key: derived)
+                hmacSigningKey = nil
+            } else {
+                cmacContext = nil
+                hmacSigningKey = SymmetricKey(data: derived)
             }
         }
 
@@ -823,11 +966,24 @@ public actor SmbClient {
         offset: UInt64 = 0,
         length: UInt32 = 1 << 20
     ) async throws -> Smb2ReadResult {
-        let body = try await send(
+        let result = try await readData(fileId: fileId, offset: offset, length: length)
+        return Smb2ReadResult(data: Array(result.data), dataRemaining: result.dataRemaining, dataLength: result.dataLength)
+    }
+
+    /// Reads file bytes as a `Data` slice to minimize intermediate array copies on the hot path.
+    public func readData(
+        fileId: Smb2FileId,
+        offset: UInt64 = 0,
+        length: UInt32 = 1 << 20
+    ) async throws -> (data: Data, dataRemaining: UInt32, dataLength: UInt32) {
+        let charge = Smb2Header.creditCharge(forByteLength: Int(length))
+        let res = try await sendRawData(
             command: Smb2Command.read,
-            body: Smb2Messages.readRequest(fileId: fileId, offset: offset, length: length)
+            body: Smb2Messages.readRequest(fileId: fileId, offset: offset, length: length),
+            creditCharge: charge,
+            creditRequest: max(1, charge)
         )
-        return try Smb2Messages.parseRead(body)
+        return try Smb2Messages.parseReadData(res.rawResponse)
     }
 
     public func queryDirectory(
@@ -835,7 +991,9 @@ public actor SmbClient {
         pattern: String = "*"
     ) async throws -> [SmbDirectoryEntry] {
         var all: [SmbDirectoryEntry] = []
-        while true {
+        var seenNames: Set<String> = []
+        let maxPages = 1024
+        for _ in 0..<maxPages {
             let res = try await sendWithHeader(
                 command: Smb2Command.queryDirectory,
                 body: Smb2Messages.queryDirectoryRequest(fileId: fileId, pattern: pattern),
@@ -846,9 +1004,13 @@ public actor SmbClient {
             }
             let page = Smb2Messages.parseQueryDirectory(res.body)
             if page.isEmpty { break }
-            all.append(contentsOf: page)
-            // Single page unless server continues returning entries across pagination calls.
-            break
+            var added = 0
+            for entry in page where seenNames.insert(entry.name).inserted {
+                all.append(entry)
+                added += 1
+            }
+            // Guard against mock/buggy servers that repeat the same page without returning STATUS_NO_MORE_FILES.
+            if added == 0 { break }
         }
         all.sort { a, b in
             if a.isDirectory != b.isDirectory { return a.isDirectory }
@@ -882,23 +1044,45 @@ public actor SmbClient {
     private func sendWithHeader(
         command: UInt16,
         body: [UInt8],
+        creditCharge: UInt16 = 1,
+        creditRequest: UInt16 = 1,
         allowStatus: Set<UInt32> = [Smb2Status.success]
     ) async throws -> (header: Smb2Header, body: [UInt8], rawRequest: [UInt8], rawResponse: [UInt8]) {
+        let res = try await sendRawData(
+            command: command,
+            body: body,
+            creditCharge: creditCharge,
+            creditRequest: creditRequest,
+            allowStatus: allowStatus
+        )
+        let responseBytes = Array(res.rawResponse)
+        let responseBody = Array(responseBytes.dropFirst(Smb2Header.size))
+        return (res.header, responseBody, res.rawRequest, responseBytes)
+    }
+
+    private func sendRawData(
+        command: UInt16,
+        body: [UInt8],
+        creditCharge: UInt16 = 1,
+        creditRequest: UInt16 = 1,
+        allowStatus: Set<UInt32> = [Smb2Status.success]
+    ) async throws -> (header: Smb2Header, rawRequest: [UInt8], rawResponse: Data) {
         let header = Smb2Header(
             command: command,
             messageId: messageId,
             treeId: treeId,
-            sessionId: sessionId
+            sessionId: sessionId,
+            creditCharge: creditCharge,
+            creditRequest: creditRequest
         )
-        messageId += 1
+        messageId += UInt64(max(1, creditCharge))
 
         var packet = header.encode() + body
         if let signingKey {
             packet = sign(packet, key: signingKey)
         }
-        let responseBytes = try await transport.exchange(packet)
-        let responseHeader = try Smb2Header.parse(responseBytes)
-        let responseBody = Array(responseBytes.dropFirst(Smb2Header.size))
+        let responseData = try await transport.exchangeData(Data(packet))
+        let responseHeader = try Smb2Header.parse(responseData)
 
         if !allowStatus.contains(responseHeader.status) {
             let detail = responseHeader.status == Smb2Status.logonFailure
@@ -906,7 +1090,7 @@ public actor SmbClient {
                 : Smb2Status.describe(responseHeader.status)
             throw SmbException("SMB \(command) failed: \(detail)")
         }
-        return (responseHeader, responseBody, packet, responseBytes)
+        return (responseHeader, packet, responseData)
     }
 
     private func sign(_ message: [UInt8], key: [UInt8]) -> [UInt8] {
@@ -918,9 +1102,13 @@ public actor SmbClient {
 
         let mac: [UInt8]
         if dialect >= SmbDialect.smb300 {
-            mac = Self.aes128Cmac(key: key, message: unsigned)
+            if let cmacContext {
+                mac = cmacContext.mac(unsigned)
+            } else {
+                mac = Self.aes128Cmac(key: key, message: unsigned)
+            }
         } else {
-            let symKey = SymmetricKey(data: key)
+            let symKey = hmacSigningKey ?? SymmetricKey(data: key)
             mac = Array(HMAC<SHA256>.authenticationCode(for: unsigned, using: symKey))
         }
         unsigned.replaceSubrange(48..<64, with: mac.prefix(16))
@@ -942,43 +1130,10 @@ public actor SmbClient {
     /// RFC 4493 AES-128-CMAC for SMB 3.x signing.
     public static func aes128Cmac(key: [UInt8], message: [UInt8]) -> [UInt8] {
         precondition(key.count == 16, "AES-128-CMAC key must be 16 bytes")
-        let aes = AES128(key: key)
-        let l = aes.encryptBlock([UInt8](repeating: 0, count: 16))
-        let k1 = cmacSubkey(l)
-        let k2 = cmacSubkey(k1)
-
-        var n = (message.count + 15) / 16
-        let complete: Bool
-        if n == 0 {
-            n = 1
-            complete = false
-        } else {
-            complete = (message.count % 16) == 0
-        }
-
-        var lastBlock = [UInt8](repeating: 0, count: 16)
-        let lastStart = (n - 1) * 16
-        let lastLen = message.count - lastStart
-        if complete {
-            for i in 0..<16 { lastBlock[i] = message[lastStart + i] ^ k1[i] }
-        } else {
-            for i in 0..<lastLen { lastBlock[i] = message[lastStart + i] }
-            lastBlock[lastLen] = 0x80
-            for i in 0..<16 { lastBlock[i] ^= k2[i] }
-        }
-
-        var x = [UInt8](repeating: 0, count: 16)
-        var y = [UInt8](repeating: 0, count: 16)
-        for block in 0..<(n - 1) {
-            let off = block * 16
-            for i in 0..<16 { y[i] = x[i] ^ message[off + i] }
-            x = aes.encryptBlock(y)
-        }
-        for i in 0..<16 { y[i] = x[i] ^ lastBlock[i] }
-        return aes.encryptBlock(y)
+        return Aes128CmacContext(key: key).mac(message)
     }
 
-    private static func cmacSubkey(_ src: [UInt8]) -> [UInt8] {
+    fileprivate static func cmacSubkey(_ src: [UInt8]) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: 16)
         var carry: UInt8 = 0
         for i in stride(from: 15, through: 0, by: -1) {
@@ -1023,9 +1178,57 @@ public actor SmbClient {
     }
 }
 
-// MARK: - FIPS-197 AES-128 single-block cipher (for RFC 4493 CMAC)
+// MARK: - Cached RFC 4493 AES-128-CMAC context & FIPS-197 block cipher
 
-private struct AES128 {
+private struct Aes128CmacContext: Sendable {
+    let aes: AES128
+    let k1: [UInt8]
+    let k2: [UInt8]
+
+    init(key: [UInt8]) {
+        let aes = AES128(key: key)
+        var l = [UInt8](repeating: 0, count: 16)
+        aes.encryptBlockInPlace(&l)
+        let k1 = SmbClient.cmacSubkey(l)
+        let k2 = SmbClient.cmacSubkey(k1)
+        self.aes = aes
+        self.k1 = k1
+        self.k2 = k2
+    }
+
+    func mac(_ message: [UInt8]) -> [UInt8] {
+        var n = (message.count + 15) / 16
+        let complete: Bool
+        if n == 0 {
+            n = 1
+            complete = false
+        } else {
+            complete = (message.count % 16) == 0
+        }
+
+        var state = [UInt8](repeating: 0, count: 16)
+        for block in 0..<(n - 1) {
+            let off = block * 16
+            for i in 0..<16 { state[i] ^= message[off + i] }
+            aes.encryptBlockInPlace(&state)
+        }
+
+        let lastStart = (n - 1) * 16
+        let lastLen = message.count - lastStart
+        if complete {
+            for i in 0..<16 { state[i] ^= message[lastStart + i] ^ k1[i] }
+        } else {
+            for i in 0..<lastLen { state[i] ^= message[lastStart + i] }
+            state[lastLen] ^= 0x80
+            for i in 0..<16 { state[i] ^= k2[i] }
+        }
+
+        aes.encryptBlockInPlace(&state)
+        return state
+    }
+}
+
+private struct AES128: Sendable {
     let roundKeys: [UInt8] // 176 bytes
 
     init(key: [UInt8]) {
@@ -1084,8 +1287,7 @@ private struct AES128 {
         (a << 1) ^ ((a & 0x80) != 0 ? 0x1b : 0)
     }
 
-    func encryptBlock(_ input: [UInt8]) -> [UInt8] {
-        var s = input
+    func encryptBlockInPlace(_ s: inout [UInt8]) {
         for i in 0..<16 { s[i] ^= roundKeys[i] }
         for round in 1...10 {
             for i in 0..<16 { s[i] = Self.sbox[Int(s[i])] }
@@ -1107,6 +1309,5 @@ private struct AES128 {
             let rk = round * 16
             for i in 0..<16 { s[i] ^= roundKeys[rk + i] }
         }
-        return s
     }
 }

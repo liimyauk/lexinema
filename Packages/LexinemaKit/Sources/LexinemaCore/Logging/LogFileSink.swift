@@ -23,6 +23,11 @@ public final class LogFileSink: @unchecked Sendable {
     private let lock = NSLock()
     private var handle: FileHandle?
     private var handlePath: String?
+    private var dirCreated = false
+    private var activeDayKey = -1
+    private var activeFileName = ""
+    private var activeFileURL: URL?
+    private var currentFileBytes = 0
 
     /// The original log file name regex (contract).
     public static let fileNameRegex = try! NSRegularExpression(
@@ -85,43 +90,97 @@ public final class LogFileSink: @unchecked Sendable {
     }
 
     static func baseFileName(_ date: Date) -> String {
-        let calendar = Calendar.current
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(
-            format: "lexinema-%04d-%02d-%02d.log",
-            parts.year ?? 0, parts.month ?? 0, parts.day ?? 0
-        )
+        let info = localDayInfo(date)
+        return info.fileName
+    }
+
+    private static func localDayInfo(_ date: Date) -> (dayKey: Int, fileName: String) {
+        var sec = time_t(floor(date.timeIntervalSince1970))
+        var tmValue = tm()
+        localtime_r(&sec, &tmValue)
+        let year = Int(tmValue.tm_year + 1900)
+        let month = Int(tmValue.tm_mon + 1)
+        let day = Int(tmValue.tm_mday)
+        let dayKey = year * 10_000 + month * 100 + day
+        if (0...9999).contains(year) {
+            let bytes: [UInt8] = [
+                0x6C, 0x65, 0x78, 0x69, 0x6E, 0x65, 0x6D, 0x61, 0x2D, // "lexinema-"
+                0x30 &+ UInt8((year / 1000) % 10),
+                0x30 &+ UInt8((year / 100) % 10),
+                0x30 &+ UInt8((year / 10) % 10),
+                0x30 &+ UInt8(year % 10),
+                0x2D, // '-'
+                0x30 &+ UInt8((month / 10) % 10),
+                0x30 &+ UInt8(month % 10),
+                0x2D, // '-'
+                0x30 &+ UInt8((day / 10) % 10),
+                0x30 &+ UInt8(day % 10),
+                0x2E, 0x6C, 0x6F, 0x67 // ".log"
+            ]
+            return (dayKey, String(decoding: bytes, as: UTF8.self))
+        }
+        return (dayKey, String(format: "lexinema-%04d-%02d-%02d.log", year, month, day))
     }
 
     /// The file the next line goes to (crosses days as needed).
     public func currentFile() -> URL {
         lock.lock()
         defer { lock.unlock() }
-        return currentFileLocked()
+        return currentFileLocked(forceStat: true)
     }
 
-    private func currentFileLocked() -> URL {
-        createDirectoryIfNeededLocked()
-        let name = baseFileName()
-        let file = directory.appendingPathComponent(name)
-        if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
-           let size = attrs[.size] as? NSNumber, size.intValue >= maxFileBytes {
-            rotateLocked(name: name)
+    private func currentFileLocked(forceStat: Bool = false) -> URL {
+        let info = Self.localDayInfo(clock())
+        let needsDir = !dirCreated
+        if needsDir {
+            createDirectoryIfNeededLocked()
+        }
+        let dayChanged = activeDayKey != info.dayKey || activeFileURL == nil
+        let file: URL
+        if dayChanged {
+            activeDayKey = info.dayKey
+            activeFileName = info.fileName
+            file = directory.appendingPathComponent(info.fileName)
+            activeFileURL = file
+            currentFileBytes = Self.fileSize(atPath: file.path)
+            if handlePath != file.path {
+                try? handle?.close()
+                handle = nil
+                handlePath = nil
+            }
+        } else {
+            file = activeFileURL!
+            if forceStat || handle == nil {
+                currentFileBytes = Self.fileSize(atPath: file.path)
+            }
+        }
+        if currentFileBytes >= maxFileBytes {
+            rotateLocked(name: activeFileName)
+            // After rotation, the next write creates a fresh base file at size 0.
+            currentFileBytes = 0
         }
         return file
+    }
+
+    private static func fileSize(atPath path: String) -> Int {
+        var st = stat()
+        if stat(path, &st) == 0 {
+            return Int(st.st_size)
+        }
+        return 0
     }
 
     // MARK: - Writing
 
     /// Append one line (it already carries its newline).
     public func write(_ line: String) {
+        let data = Data(line.utf8)
         lock.lock()
         defer { lock.unlock() }
-        let file = currentFileLocked()
+        let file = currentFileLocked(forceStat: false)
         let handle = handleLocked(for: file)
-        if let data = line.data(using: .utf8) {
-            handle.write(data)
-        }
+        handle.write(data)
+        currentFileBytes += data.count
         // `FileHandle.write` is unbuffered so the bytes are on disk immediately.
     }
 
@@ -129,7 +188,7 @@ public final class LogFileSink: @unchecked Sendable {
     public func flush() {
         lock.lock()
         defer { lock.unlock() }
-        try? handleLocked(for: currentFileLocked()).synchronize()
+        try? handleLocked(for: currentFileLocked(forceStat: true)).synchronize()
     }
 
     public func close() {
@@ -138,6 +197,11 @@ public final class LogFileSink: @unchecked Sendable {
         try? handle?.close()
         handle = nil
         handlePath = nil
+        dirCreated = false
+        activeDayKey = -1
+        activeFileName = ""
+        activeFileURL = nil
+        currentFileBytes = 0
     }
 
     // MARK: - Listing / pruning
@@ -216,6 +280,7 @@ public final class LogFileSink: @unchecked Sendable {
         if !FileManager.default.fileExists(atPath: directory.path) {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
+        dirCreated = true
     }
 
     private func handleLocked(for file: URL) -> FileHandle {
@@ -223,6 +288,7 @@ public final class LogFileSink: @unchecked Sendable {
         try? handle?.close()
         if !FileManager.default.fileExists(atPath: file.path) {
             FileManager.default.createFile(atPath: file.path, contents: nil)
+            currentFileBytes = 0
         }
         let next = (try? FileHandle(forWritingTo: file)) ?? FileHandle.nullDevice
         _ = try? next.seekToEnd()
@@ -238,6 +304,7 @@ public final class LogFileSink: @unchecked Sendable {
         try? handle?.close()
         handle = nil
         handlePath = nil
+        currentFileBytes = 0
         let base = (name as NSString).deletingPathExtension // lexinema-2026-10-16
         let next = nextRotationIndexLocked(base: base)
         let from = directory.appendingPathComponent(name)

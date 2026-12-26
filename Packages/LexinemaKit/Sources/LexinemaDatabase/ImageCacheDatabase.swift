@@ -13,6 +13,9 @@ import LexinemaCore
 public final class ImageCacheDatabase: @unchecked Sendable {
     public let connection: SQLiteConnection
     public let path: String
+    /// Optional overlay supplying unflushed in-memory `touched` timestamps (keyed by `_id`).
+    /// Wired by `ImageCacheService` so readers see fresh timestamps without forcing fsync on reads.
+    var touchOverlay: (@Sendable () -> [Int: Int])?
 
     public static let dbFileName = "lexinemaImageCache.db"
 
@@ -35,6 +38,10 @@ public final class ImageCacheDatabase: @unchecked Sendable {
         let connection = try SQLiteConnection(path: path)
         do {
             try connection.execute("PRAGMA journal_mode = delete")
+            // Non-persistent connection-level tuning (does not affect `.schema` or `journal_mode`).
+            try? connection.execute("PRAGMA synchronous = NORMAL")
+            try? connection.execute("PRAGMA temp_store = MEMORY")
+            try? connection.execute("PRAGMA cache_size = -8000")
             let version = try connection.query("PRAGMA user_version").first?.int("user_version") ?? 0
             if fresh {
                 try connection.execute(LexinemaTables.imageCacheObjectTable)
@@ -70,12 +77,40 @@ public final class ImageCacheDatabase: @unchecked Sendable {
         (try? connection.query("SELECT sum(length) AS s FROM cacheObject").first?.int("s")) ?? 0
     }
 
+    /// Lightweight metadata rows for in-memory indexing (`ImageCacheService`).
+    public func allMetaRows() -> [ImageCacheMeta] {
+        let rows = (try? connection.query(
+            "SELECT _id, key, relativePath, validTill, touched, length FROM cacheObject"
+        )) ?? []
+        return rows.compactMap { row -> ImageCacheMeta? in
+            guard let id = row.int("_id"), let key = row.string("key") else { return nil }
+            return ImageCacheMeta(
+                id: id,
+                key: key,
+                relativePath: row.string("relativePath") ?? "",
+                validTill: row.int("validTill"),
+                touched: row.int("touched") ?? 0,
+                length: row.int("length") ?? 0
+            )
+        }
+    }
+
     /// All objects, most recently touched first.
     public func objects() -> [ImageCacheObject] {
         let rows = (try? connection.query(
             "SELECT _id, url, key, relativePath, eTag, validTill, touched, length FROM cacheObject ORDER BY touched DESC"
         )) ?? []
-        return rows.compactMap(ImageCacheObject.fromRow)
+        let overlay = touchOverlay?()
+        var list = rows.compactMap(ImageCacheObject.fromRow)
+        if let overlay, !overlay.isEmpty {
+            for i in list.indices {
+                if let id = list[i].id, let pending = overlay[id] {
+                    list[i].touched = pending
+                }
+            }
+            list.sort { $0.touched > $1.touched }
+        }
+        return list
     }
 
     public func find(_ key: String) -> ImageCacheObject? {
@@ -83,7 +118,11 @@ public final class ImageCacheDatabase: @unchecked Sendable {
             "SELECT _id, url, key, relativePath, eTag, validTill, touched, length FROM cacheObject WHERE key = ? LIMIT 1",
             [.text(key)]
         )) ?? []
-        return rows.first.flatMap(ImageCacheObject.fromRow)
+        guard var object = rows.first.flatMap(ImageCacheObject.fromRow) else { return nil }
+        if let id = object.id, let overlay = touchOverlay?(), let pending = overlay[id] {
+            object.touched = pending
+        }
+        return object
     }
 
     /// Insert or update one row (the `flutter_cache_manager` `updateOrInsert`).
@@ -91,36 +130,46 @@ public final class ImageCacheDatabase: @unchecked Sendable {
     /// The original schema has no unique index on `key` (only the `_id` primary
     /// key), so this looks up first then writes.
     public func upsert(_ object: ImageCacheObject) {
-        let existing = (try? connection.query(
-            "SELECT _id FROM cacheObject WHERE key = ? LIMIT 1",
-            [.optionalText(object.key)]
-        )) ?? []
-        if existing.isEmpty {
-            try? connection.execute(
-                "INSERT INTO cacheObject (url, key, relativePath, eTag, validTill, touched, length) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                [
-                    .optionalText(object.url),
-                    .optionalText(object.key),
-                    .text(object.relativePath),
-                    .optionalText(object.eTag),
-                    .optionalInt(object.validTill),
-                    .int(Int64(object.touched)),
-                    .optionalInt(object.length),
-                ]
+        _ = upsertReturningId(object)
+    }
+
+    /// Insert or update one row atomically, returning its `_id`.
+    @discardableResult
+    public func upsertReturningId(_ object: ImageCacheObject) -> Int? {
+        try? connection.transaction {
+            let existing = try connection.query(
+                "SELECT _id FROM cacheObject WHERE key = ? LIMIT 1",
+                [.optionalText(object.key)]
             )
-        } else if let rowId = existing.first?.int("_id") {
-            try? connection.execute(
-                "UPDATE cacheObject SET url = ?, relativePath = ?, eTag = ?, validTill = ?, touched = ?, length = ? WHERE _id = ?",
-                [
-                    .optionalText(object.url),
-                    .text(object.relativePath),
-                    .optionalText(object.eTag),
-                    .optionalInt(object.validTill),
-                    .int(Int64(object.touched)),
-                    .optionalInt(object.length),
-                    .int(Int64(rowId)),
-                ]
-            )
+            if let rowId = existing.first?.int("_id") {
+                try connection.execute(
+                    "UPDATE cacheObject SET url = ?, relativePath = ?, eTag = ?, validTill = ?, touched = ?, length = ? WHERE _id = ?",
+                    [
+                        .optionalText(object.url),
+                        .text(object.relativePath),
+                        .optionalText(object.eTag),
+                        .optionalInt(object.validTill),
+                        .int(Int64(object.touched)),
+                        .optionalInt(object.length),
+                        .int(Int64(rowId)),
+                    ]
+                )
+                return rowId
+            } else {
+                try connection.execute(
+                    "INSERT INTO cacheObject (url, key, relativePath, eTag, validTill, touched, length) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        .optionalText(object.url),
+                        .optionalText(object.key),
+                        .text(object.relativePath),
+                        .optionalText(object.eTag),
+                        .optionalInt(object.validTill),
+                        .int(Int64(object.touched)),
+                        .optionalInt(object.length),
+                    ]
+                )
+                return connection.lastInsertRowId
+            }
         }
     }
 
@@ -132,8 +181,43 @@ public final class ImageCacheDatabase: @unchecked Sendable {
         )
     }
 
+    /// Batch touch updates by `_id` in a single transaction.
+    public func touchBatch(_ updates: [(id: Int, touched: Int)]) {
+        guard !updates.isEmpty else { return }
+        try? connection.transaction {
+            for item in updates {
+                try connection.execute(
+                    "UPDATE cacheObject SET touched = ? WHERE _id = ?",
+                    [.int(Int64(item.touched)), .int(Int64(item.id))]
+                )
+            }
+        }
+    }
+
     public func remove(_ key: String) {
         try? connection.execute("DELETE FROM cacheObject WHERE key = ?", [.text(key)])
+    }
+
+    /// Delete rows by `_id` in chunked statements inside a single transaction.
+    public func removeByIds(_ ids: [Int]) {
+        guard !ids.isEmpty else { return }
+        let chunkSize = 500
+        try? connection.transaction {
+            var offset = 0
+            while offset < ids.count {
+                let end = min(offset + chunkSize, ids.count)
+                let slice = ids[offset..<end]
+                let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                let binds = slice.map { SQLiteBind.int(Int64($0)) }
+                try connection.execute("DELETE FROM cacheObject WHERE _id IN (\(placeholders))", binds)
+                offset = end
+            }
+        }
+    }
+
+    /// Remove all rows from `cacheObject`.
+    public func removeAll() {
+        try? connection.execute("DELETE FROM cacheObject")
     }
 
     /// Rows eligible for eviction, least recently touched first (LRU).
@@ -141,11 +225,48 @@ public final class ImageCacheDatabase: @unchecked Sendable {
         let rows = (try? connection.query(
             "SELECT _id, url, key, relativePath, eTag, validTill, touched, length FROM cacheObject ORDER BY touched ASC"
         )) ?? []
-        return rows.compactMap(ImageCacheObject.fromRow)
+        let overlay = touchOverlay?()
+        var list = rows.compactMap(ImageCacheObject.fromRow)
+        if let overlay, !overlay.isEmpty {
+            for i in list.indices {
+                if let id = list[i].id, let pending = overlay[id] {
+                    list[i].touched = pending
+                }
+            }
+            list.sort { $0.touched < $1.touched }
+        }
+        return list
     }
 
     public func close() {
+        touchOverlay = nil
         connection.close()
+    }
+}
+
+/// Lightweight in-memory metadata entry for `ImageCacheService`.
+public struct ImageCacheMeta: Sendable, Equatable {
+    public var id: Int
+    public var key: String
+    public var relativePath: String
+    public var validTill: Int?
+    public var touched: Int
+    public var length: Int
+
+    public init(
+        id: Int,
+        key: String,
+        relativePath: String,
+        validTill: Int? = nil,
+        touched: Int,
+        length: Int
+    ) {
+        self.id = id
+        self.key = key
+        self.relativePath = relativePath
+        self.validTill = validTill
+        self.touched = touched
+        self.length = length
     }
 }
 

@@ -5,10 +5,9 @@ import SwiftUI
 
 /// Dual-line interactive learning subtitle overlay.
 ///
-/// Splits the original cue into hoverable/clickable `SubtitleWordPiece` tokens
-/// normalized via `WordToken.normalize`, and honors the user's `SubtitleStyle`
-/// settings. Hovering exposes the 350ms dictionary preview; tapping opens the
-/// full entry sheet.
+/// Consumes precomputed `viewModel.currentCuePieces` tokens (with cached `lookupKey`)
+/// and isolates `WordHoverCardView` into its own observation leaf so dictionary network
+/// responses never re-render or relayout the interactive subtitle word flow.
 public struct LearningSubtitleOverlayView: View {
     @Bindable public var viewModel: PlayerViewModel
 
@@ -18,7 +17,6 @@ public struct LearningSubtitleOverlayView: View {
 
     public var body: some View {
         let style = viewModel.appState.settings.subtitleStyle
-        let showTranslation = viewModel.appState.settings.showSubtitleTranslation
         let showMicroCapsule = viewModel.bottomBarVisible
             && viewModel.appState.settings.learningMode
             && !viewModel.cues.isEmpty
@@ -29,47 +27,14 @@ public struct LearningSubtitleOverlayView: View {
 
         if viewModel.currentCue != nil || showMicroCapsule {
             VStack(spacing: 8) {
-                if let hover = viewModel.hoverWord {
-                    WordHoverCardView(
-                        state: hover,
-                        onSpeak: {
-                            viewModel.speakWord(hover.normalizedWord, audioUrlString: hover.entry?.usAudioUrl ?? hover.entry?.ukAudioUrl)
-                        },
-                        onOpenDetails: {
-                            viewModel.openDictionaryModal(from: hover)
-                        },
-                        onHoverChange: { inside in
-                            if inside {
-                                viewModel.onHoverCardEntered()
-                            } else {
-                                viewModel.onHoverCardExited()
-                            }
-                        }
-                    )
-                }
+                HoverWordCardContainer(viewModel: viewModel)
 
                 if let cue = viewModel.currentCue {
-                    let line = cue.plainText
-                    let translation = viewModel.translations[viewModel.currentCueIndex] ?? ""
-
-                    VStack(spacing: 4) {
-                        if showTranslation && !translation.isEmpty {
-                            Text(translation)
-                                .font(.system(
-                                    size: CGFloat(style.translationSize),
-                                    weight: fontWeight(for: style.translationWeight)
-                                ))
-                                .foregroundStyle(Color(argb: style.translationColor))
-                                .multilineTextAlignment(.center)
-                        }
-
-                        interactiveLine(line, style: style)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color(argb: style.backgroundColor).opacity(style.backgroundOpacity))
+                    LearningSubtitleLineView(
+                        viewModel: viewModel,
+                        line: cue.plainText,
+                        cueIndex: viewModel.currentCueIndex,
+                        style: style
                     )
                 }
 
@@ -86,58 +51,114 @@ public struct LearningSubtitleOverlayView: View {
             .animation(.easeOut(duration: 0.18), value: showMicroCapsule)
         }
     }
+}
 
-    private func interactiveLine(_ line: String, style: SubtitleStyle) -> some View {
-        let pieces = SubtitleWordTokenizer.tokenize(line)
-        let activeNorm = viewModel.hoverWord?.normalizedWord.lowercased()
+/// Isolated observation leaf for the hover dictionary card.
+/// Dictionary network responses (`entry`, `isLoading`, `errorMessage`) update only this view.
+private struct HoverWordCardContainer: View {
+    let viewModel: PlayerViewModel
 
-        return FlowWordLayout(spacing: 0, lineSpacing: 3) {
-            ForEach(pieces) { piece in
-                if let norm = piece.normalizedWord {
-                    let isActive = activeNorm == norm.lowercased()
-                    Text(piece.text)
-                        .font(.system(
-                            size: CGFloat(style.originalSize),
-                            weight: fontWeight(for: style.originalWeight)
-                        ))
-                        .foregroundStyle(isActive ? LexTheme.marker : Color(argb: style.originalColor))
-                        .padding(.horizontal, 1)
-                        .background(
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(isActive ? LexTheme.marker.opacity(0.22) : Color.clear)
-                        )
-                        .onHover { hovering in
-                            if hovering {
-                                viewModel.onWordHoverBegan(rawWord: piece.text, contextSentence: line)
-                            } else {
-                                viewModel.onWordHoverEnded()
-                            }
-                        }
-                        .onTapGesture {
-                            viewModel.onWordHoverBegan(rawWord: piece.text, contextSentence: line)
-                            if !viewModel.isPaused {
-                                viewModel.pause()
-                                viewModel.pausedByWordHover = true
-                            }
-                            let state = HoverWordState(
-                                rawWord: piece.text,
-                                normalizedWord: norm,
-                                contextSentence: line,
-                                entry: viewModel.hoverWord?.normalizedWord == norm ? viewModel.hoverWord?.entry : nil,
-                                isLoading: viewModel.hoverWord?.normalizedWord == norm ? (viewModel.hoverWord?.isLoading ?? true) : true
+    var body: some View {
+        if let hover = viewModel.hoverWord {
+            WordHoverCardView(
+                state: hover,
+                onSpeak: {
+                    viewModel.speakWord(hover.normalizedWord, audioUrlString: hover.entry?.usAudioUrl ?? hover.entry?.ukAudioUrl)
+                },
+                onOpenDetails: {
+                    viewModel.openDictionaryModal(from: hover)
+                },
+                onHoverChange: { inside in
+                    if inside {
+                        viewModel.onHoverCardEntered()
+                    } else {
+                        viewModel.onHoverCardExited()
+                    }
+                }
+            )
+        }
+    }
+}
+
+/// Isolated dual-line cue renderer that reads `activeHoverLookupKey` instead of `hoverWord`,
+/// so dictionary entry arrival does not invalidate or relayout the word flow.
+private struct LearningSubtitleLineView: View {
+    let viewModel: PlayerViewModel
+    let line: String
+    let cueIndex: Int
+    let style: SubtitleStyle
+
+    var body: some View {
+        let showTranslation = viewModel.appState.settings.showSubtitleTranslation
+        let translation = viewModel.translations[cueIndex] ?? ""
+        let pieces = viewModel.currentCuePieces
+        let activeKey = viewModel.activeHoverLookupKey
+
+        VStack(spacing: 4) {
+            if showTranslation && !translation.isEmpty {
+                Text(translation)
+                    .font(.system(
+                        size: CGFloat(style.translationSize),
+                        weight: fontWeight(for: style.translationWeight)
+                    ))
+                    .foregroundStyle(Color(argb: style.translationColor))
+                    .multilineTextAlignment(.center)
+            }
+
+            FlowWordLayout(spacing: 0, lineSpacing: 3) {
+                ForEach(pieces) { piece in
+                    if let norm = piece.normalizedWord {
+                        let isActive = activeKey == piece.lookupKey
+                        Text(piece.text)
+                            .font(.system(
+                                size: CGFloat(style.originalSize),
+                                weight: fontWeight(for: style.originalWeight)
+                            ))
+                            .foregroundStyle(isActive ? LexTheme.marker : Color(argb: style.originalColor))
+                            .padding(.horizontal, 1)
+                            .background(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(isActive ? LexTheme.marker.opacity(0.22) : Color.clear)
                             )
-                            viewModel.openDictionaryModal(from: state)
-                        }
-                } else {
-                    Text(piece.text)
-                        .font(.system(
-                            size: CGFloat(style.originalSize),
-                            weight: fontWeight(for: style.originalWeight)
-                        ))
-                        .foregroundStyle(Color(argb: style.originalColor))
+                            .onHover { hovering in
+                                if hovering {
+                                    viewModel.onWordHoverBegan(rawWord: piece.text, contextSentence: line)
+                                } else {
+                                    viewModel.onWordHoverEnded()
+                                }
+                            }
+                            .onTapGesture {
+                                viewModel.onWordHoverBegan(rawWord: piece.text, contextSentence: line)
+                                if !viewModel.isPaused {
+                                    viewModel.pause()
+                                    viewModel.pausedByWordHover = true
+                                }
+                                let state = HoverWordState(
+                                    rawWord: piece.text,
+                                    normalizedWord: norm,
+                                    contextSentence: line,
+                                    entry: viewModel.hoverWord?.normalizedWord == norm ? viewModel.hoverWord?.entry : nil,
+                                    isLoading: viewModel.hoverWord?.normalizedWord == norm ? (viewModel.hoverWord?.isLoading ?? true) : true
+                                )
+                                viewModel.openDictionaryModal(from: state)
+                            }
+                    } else {
+                        Text(piece.text)
+                            .font(.system(
+                                size: CGFloat(style.originalSize),
+                                weight: fontWeight(for: style.originalWeight)
+                            ))
+                            .foregroundStyle(Color(argb: style.originalColor))
+                    }
                 }
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(argb: style.backgroundColor).opacity(style.backgroundOpacity))
+        )
     }
 
     private func fontWeight(for weight: Int) -> Font.Weight {
@@ -153,21 +174,49 @@ public struct LearningSubtitleOverlayView: View {
     }
 }
 
-/// Centered wrapping layout for interactive subtitle word tokens.
+/// Centered wrapping layout for interactive subtitle word tokens with `Layout.Cache`
+/// so `sizeThatFits` and `placeSubviews` measure each subview only once per content change.
 private struct FlowWordLayout: Layout {
     var spacing: CGFloat = 0
     var lineSpacing: CGFloat = 2
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    struct CacheData {
+        var sizes: [CGSize] = []
+        var lastMaxWidth: CGFloat = -1
+        var lines: [Line] = []
+    }
+
+    struct LineItem {
+        let index: Int
+        let size: CGSize
+    }
+
+    struct Line {
+        var items: [LineItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    func makeCache(subviews: Subviews) -> CacheData {
+        CacheData(sizes: subviews.map { $0.sizeThatFits(.unspecified) })
+    }
+
+    func updateCache(_ cache: inout CacheData, subviews: Subviews) {
+        cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        cache.lastMaxWidth = -1
+        cache.lines.removeAll(keepingCapacity: true)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
-        let lines = computeLines(subviews: subviews, maxWidth: maxWidth)
+        let lines = resolvedLines(maxWidth: maxWidth, subviews: subviews, cache: &cache)
         let width = lines.map(\.width).max() ?? 0
         let height = lines.reduce(0) { $0 + $1.height } + CGFloat(max(0, lines.count - 1)) * lineSpacing
         return CGSize(width: min(width, maxWidth), height: height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let lines = computeLines(subviews: subviews, maxWidth: bounds.width)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) {
+        let lines = resolvedLines(maxWidth: bounds.width, subviews: subviews, cache: &cache)
         var y = bounds.minY
         for line in lines {
             var x = bounds.midX - line.width / 2
@@ -182,22 +231,17 @@ private struct FlowWordLayout: Layout {
         }
     }
 
-    private struct LineItem {
-        let index: Int
-        let size: CGSize
-    }
-
-    private struct Line {
-        var items: [LineItem] = []
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func computeLines(subviews: Subviews, maxWidth: CGFloat) -> [Line] {
+    private func resolvedLines(maxWidth: CGFloat, subviews: Subviews, cache: inout CacheData) -> [Line] {
+        if cache.sizes.count != subviews.count {
+            cache.sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+            cache.lastMaxWidth = -1
+        }
+        if abs(cache.lastMaxWidth - maxWidth) < 0.5 && !cache.lines.isEmpty {
+            return cache.lines
+        }
         var lines: [Line] = []
         var current = Line()
-        for (idx, view) in subviews.enumerated() {
-            let size = view.sizeThatFits(.unspecified)
+        for (idx, size) in cache.sizes.enumerated() {
             let extra = current.items.isEmpty ? size.width : spacing + size.width
             if !current.items.isEmpty && current.width + extra > maxWidth {
                 lines.append(current)
@@ -210,12 +254,15 @@ private struct FlowWordLayout: Layout {
         if !current.items.isEmpty {
             lines.append(current)
         }
+        cache.lastMaxWidth = maxWidth
+        cache.lines = lines
         return lines
     }
 }
 
 /// Compact dark liquid glass micro-capsule shown right below dual-line subtitles
 /// during active learning playback when controls are visible.
+/// Uses pure SwiftUI `SwiftUIGlassSurface` to avoid `NSVisualEffectView` overhead over video.
 private struct LearningSubtitleMicroCapsule: View {
     @Bindable var viewModel: PlayerViewModel
 
@@ -224,8 +271,7 @@ private struct LearningSubtitleMicroCapsule: View {
         let isLooping = viewModel.isLoopingCurrentSentence
         let showTranslation = viewModel.appState.settings.showSubtitleTranslation
 
-        GlassSurface(
-            role: .popover,
+        SwiftUIGlassSurface(
             cornerRadius: 999,
             padding: EdgeInsets(top: 3, leading: 6, bottom: 3, trailing: 6),
             darkOverlay: true

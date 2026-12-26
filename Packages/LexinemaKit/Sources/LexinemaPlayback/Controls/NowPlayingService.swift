@@ -155,17 +155,22 @@ public final class SystemNowPlayingBackend: NowPlayingBackend, @unchecked Sendab
 }
 
 /// Service managing Now Playing info updates and system media-key callbacks.
+/// Deduplicates identical metadata snapshots to avoid redundant XPC writes.
 public final class NowPlayingService: @unchecked Sendable {
     private let backend: any NowPlayingBackend
     private let lock = NSLock()
     private var attached = false
+    private var lastMetadata: NowPlayingMetadata?
 
     public init(backend: any NowPlayingBackend = SystemNowPlayingBackend()) {
         self.backend = backend
     }
 
     public func attach(handlers: NowPlayingHandlers) {
-        lock.withLock { attached = true }
+        lock.withLock {
+            attached = true
+            lastMetadata = nil
+        }
         backend.installCommands(handlers: handlers)
     }
 
@@ -173,6 +178,7 @@ public final class NowPlayingService: @unchecked Sendable {
         let wasAttached = lock.withLock { () -> Bool in
             let prev = attached
             attached = false
+            lastMetadata = nil
             return prev
         }
         if wasAttached {
@@ -182,10 +188,17 @@ public final class NowPlayingService: @unchecked Sendable {
     }
 
     public func update(_ metadata: NowPlayingMetadata) {
+        let shouldSend = lock.withLock { () -> Bool in
+            guard lastMetadata != metadata else { return false }
+            lastMetadata = metadata
+            return true
+        }
+        guard shouldSend else { return }
         backend.update(metadata: metadata)
     }
 
     public func clear() {
+        lock.withLock { lastMetadata = nil }
         backend.clear()
     }
 }

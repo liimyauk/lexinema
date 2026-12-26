@@ -8,8 +8,10 @@ import LexinemaCore
 ///   `translation_cache_last_access` index exists for it), `size_bytes` for
 ///   the usage total.
 /// * `dictionary_cache`: lookup result JSON + fetch time.
-public final class LearningCacheRepository: Sendable {
+public final class LearningCacheRepository: @unchecked Sendable {
     public let db: LexinemaDatabase
+    private let lock = NSLock()
+    private var cachedTranslationBytes: Int?
 
     public init(_ db: LexinemaDatabase) {
         self.db = db
@@ -33,6 +35,47 @@ public final class LearningCacheRepository: Sendable {
     }
 
     public func putTranslation(cacheKey: String, translation: String, nowMs: Int) {
+        let newSize = translation.utf8.count
+        lock.lock()
+        let knownTotal = cachedTranslationBytes
+        lock.unlock()
+
+        if let knownTotal {
+            do {
+                let oldSize = try db.transaction { () -> Int in
+                    let prev = try db.select(
+                        "SELECT size_bytes FROM translation_cache WHERE cache_key = ? LIMIT 1",
+                        [.text(cacheKey)]
+                    ).first?.int("size_bytes") ?? 0
+                    try db.run(
+                        "INSERT INTO translation_cache (cache_key, translation, size_bytes, last_access_ms) "
+                            + "VALUES (?, ?, ?, ?) "
+                            + "ON CONFLICT(cache_key) DO UPDATE SET translation = excluded.translation, "
+                            + "size_bytes = excluded.size_bytes, last_access_ms = excluded.last_access_ms",
+                        [
+                            .text(cacheKey),
+                            .text(translation),
+                            .int(Int64(newSize)),
+                            .int(Int64(nowMs)),
+                        ]
+                    )
+                    return prev
+                }
+                lock.lock()
+                if cachedTranslationBytes == knownTotal {
+                    cachedTranslationBytes = max(0, knownTotal - oldSize + newSize)
+                } else {
+                    cachedTranslationBytes = nil
+                }
+                lock.unlock()
+            } catch {
+                lock.lock()
+                cachedTranslationBytes = nil
+                lock.unlock()
+            }
+            return
+        }
+
         db.execute(
             "INSERT INTO translation_cache (cache_key, translation, size_bytes, last_access_ms) "
                 + "VALUES (?, ?, ?, ?) "
@@ -41,14 +84,25 @@ public final class LearningCacheRepository: Sendable {
             [
                 .text(cacheKey),
                 .text(translation),
-                .int(Int64(translation.utf8.count)),
+                .int(Int64(newSize)),
                 .int(Int64(nowMs)),
             ]
         )
     }
 
     public func translationBytes() -> Int {
-        db.query("SELECT sum(size_bytes) AS s FROM translation_cache").first?.int("s") ?? 0
+        lock.lock()
+        if let cached = cachedTranslationBytes {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let sum = db.query("SELECT sum(size_bytes) AS s FROM translation_cache").first?.int("s") ?? 0
+        lock.lock()
+        cachedTranslationBytes = sum
+        lock.unlock()
+        return sum
     }
 
     /// Evict oldest-`last_access_ms` rows over the budget; returns the count removed.
@@ -65,10 +119,26 @@ public final class LearningCacheRepository: Sendable {
             total -= row.int("size_bytes") ?? 0
         }
         if keysToDelete.isEmpty { return 0 }
-        try? db.transaction {
-            for key in keysToDelete {
-                db.execute("DELETE FROM translation_cache WHERE cache_key = ?", [.text(key)])
+        let chunkSize = 500
+        do {
+            try db.transaction {
+                var offset = 0
+                while offset < keysToDelete.count {
+                    let end = min(offset + chunkSize, keysToDelete.count)
+                    let slice = keysToDelete[offset..<end]
+                    let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                    let binds = slice.map { SQLiteBind.text($0) }
+                    try db.run("DELETE FROM translation_cache WHERE cache_key IN (\(placeholders))", binds)
+                    offset = end
+                }
             }
+            lock.lock()
+            cachedTranslationBytes = max(0, total)
+            lock.unlock()
+        } catch {
+            lock.lock()
+            cachedTranslationBytes = nil
+            lock.unlock()
         }
         return keysToDelete.count
     }

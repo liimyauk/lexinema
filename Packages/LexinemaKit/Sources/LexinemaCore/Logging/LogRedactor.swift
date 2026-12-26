@@ -48,6 +48,7 @@ public struct LogRedactor: Sendable {
     /// Mask one log message.
     public func redact(_ message: String) -> String {
         if message.isEmpty { return message }
+        guard Self.mayContainSensitiveAssignment(message) else { return message }
         var out = message
         out = replace(LogRedactor.authHeaderRegex, in: out) { groups in
             "\(groups[1]): \(mask)"
@@ -109,8 +110,101 @@ public struct LogRedactor: Sendable {
 
     /// Whether the text contains a sensitive field name.
     public static func matchesSensitive(_ text: String) -> Bool {
+        guard containsSensitiveHint(text) else { return false }
         let range = NSRange(text.startIndex..., in: text)
         return sensitiveFieldRegex.firstMatch(in: text, options: [], range: range) != nil
+    }
+
+    // MARK: - Fast ASCII pre-checks
+
+    private static let sensitiveStems: [[UInt8]] = [
+        Array("pass".utf8),
+        Array("pwd".utf8),
+        Array("secr".utf8),
+        Array("toke".utf8),
+        Array("api".utf8),
+        Array("cred".utf8),
+        Array("sess".utf8),
+        Array("auth".utf8),
+        Array("cook".utf8),
+    ]
+
+    /// True only when the message contains `:` or `=` AND at least one ASCII
+    /// stem matching `authHeaderRegex` / `kvRegex` / `queryParamRegex`.
+    private static func mayContainSensitiveAssignment(_ text: String) -> Bool {
+        var hasDelimiter = false
+        for byte in text.utf8 {
+            if byte == 0x3A /* ':' */ || byte == 0x3D /* '=' */ {
+                hasDelimiter = true
+                break
+            }
+        }
+        guard hasDelimiter else { return false }
+        return containsSensitiveHint(text)
+    }
+
+    /// Case-insensitive ASCII byte scan for any sensitive stem before invoking regexes.
+    private static func containsSensitiveHint(_ text: String) -> Bool {
+        return text.utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            containsSensitiveHint(bytes: buf.baseAddress, count: buf.count)
+        } ?? {
+            let bytes = Array(text.utf8)
+            return bytes.withUnsafeBufferPointer { buf in
+                containsSensitiveHint(bytes: buf.baseAddress, count: buf.count)
+            }
+        }()
+    }
+
+    private static func containsSensitiveHint(bytes: UnsafePointer<UInt8>?, count: Int) -> Bool {
+        guard let bytes, count >= 3 else { return false }
+        for i in 0..<count {
+            let c = asciiLower(bytes[i])
+            // Quick dispatch on first character of each stem.
+            switch c {
+            case 0x70 /* p */:
+                if matchStem(bytes, count: count, at: i, stem: sensitiveStems[0])
+                    || matchStem(bytes, count: count, at: i, stem: sensitiveStems[1]) {
+                    return true
+                }
+            case 0x73 /* s */:
+                if matchStem(bytes, count: count, at: i, stem: sensitiveStems[2])
+                    || matchStem(bytes, count: count, at: i, stem: sensitiveStems[6]) {
+                    return true
+                }
+            case 0x74 /* t */:
+                if matchStem(bytes, count: count, at: i, stem: sensitiveStems[3]) {
+                    return true
+                }
+            case 0x61 /* a */:
+                if matchStem(bytes, count: count, at: i, stem: sensitiveStems[4])
+                    || matchStem(bytes, count: count, at: i, stem: sensitiveStems[7]) {
+                    return true
+                }
+            case 0x63 /* c */:
+                if matchStem(bytes, count: count, at: i, stem: sensitiveStems[5])
+                    || matchStem(bytes, count: count, at: i, stem: sensitiveStems[8]) {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    @inline(__always)
+    private static func asciiLower(_ byte: UInt8) -> UInt8 {
+        (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 32) : byte
+    }
+
+    @inline(__always)
+    private static func matchStem(_ bytes: UnsafePointer<UInt8>, count: Int, at index: Int, stem: [UInt8]) -> Bool {
+        let len = stem.count
+        if index + len > count { return false }
+        for j in 1..<len where asciiLower(bytes[index + j]) != stem[j] {
+            return false
+        }
+        return true
     }
 
     // MARK: - Internal regex plumbing

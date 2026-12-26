@@ -44,12 +44,19 @@ public actor PlaybackReporter {
     private let gateway: any PlaybackReportingGateway
     private let nowMs: @Sendable () -> Int64
 
+    private struct PendingProgress {
+        let position: TimeInterval
+        let duration: TimeInterval?
+        let paused: Bool
+    }
+
     private var lastSentMs: Int64?
     private var lastPaused: Bool?
     private var lastSeekPositionMs: Int?
     private var position: TimeInterval = 0
     private var duration: TimeInterval?
     private var pendingFlush: Task<Void, Never>?
+    private var pendingProgress: PendingProgress?
 
     public init(
         gateway: any PlaybackReportingGateway,
@@ -90,6 +97,7 @@ public actor PlaybackReporter {
         lastSentMs = nil
         lastPaused = nil
         lastSeekPositionMs = nil
+        pendingProgress = nil
         do {
             try await gateway.reportStart(
                 itemId: itemId,
@@ -102,6 +110,7 @@ public actor PlaybackReporter {
     }
 
     /// Reports progress every 10s, immediately on pause/resume toggle, or immediately on seek jump.
+    /// Requests are strictly serialized and coalesced to the latest state to prevent out-of-order updates.
     public func tick(position: TimeInterval, duration: TimeInterval?, paused: Bool, isSeek: Bool = false) {
         let pauseChanged = (lastPaused != nil && lastPaused != paused)
         let posMs = Int((position * 1000.0).rounded())
@@ -116,28 +125,35 @@ public actor PlaybackReporter {
 
         lastSentMs = now
         if seekChanged { lastSeekPositionMs = posMs }
-        let snapshotPos = position
-        let snapshotDur = duration
-        let snapshotPaused = paused
-        let gw = gateway
-        let id = itemId
-        let sid = playSessionId
+        pendingProgress = PendingProgress(position: position, duration: duration, paused: paused)
+
+        guard pendingFlush == nil else { return }
         pendingFlush = Task {
+            await self.drainPendingProgress()
+        }
+    }
+
+    private func drainPendingProgress() async {
+        while let next = pendingProgress {
+            pendingProgress = nil
             do {
-                try await gw.reportProgress(
-                    itemId: id,
-                    positionTicks: Self.ticks(of: snapshotPos),
-                    durationTicks: Self.ticks(of: snapshotDur),
-                    isPaused: snapshotPaused,
-                    playSessionId: sid
+                try await gateway.reportProgress(
+                    itemId: itemId,
+                    positionTicks: Self.ticks(of: next.position),
+                    durationTicks: Self.ticks(of: next.duration),
+                    isPaused: next.paused,
+                    playSessionId: playSessionId
                 )
             } catch {
                 // Silent fire-and-forget.
             }
         }
+        pendingFlush = nil
     }
 
     public func stop(position: TimeInterval) async {
+        pendingProgress = nil
+        await pendingFlush?.value
         do {
             try await gateway.reportStopped(
                 itemId: itemId,

@@ -36,31 +36,16 @@ public struct AppShellView: View {
     public let appState: AppState
 
     @State private var selection: SidebarSelection = .home
-    @State private var homePath = NavigationPath()
-    @State private var videosPath = NavigationPath()
-    @State private var favoritesPath = NavigationPath()
-    @State private var searchPath = NavigationPath()
-    @State private var serversManagePath = NavigationPath()
-    @State private var filesManagePath = NavigationPath()
-    @State private var serverPaths: [String: NavigationPath] = [:]
-    @State private var libraryPaths: [String: NavigationPath] = [:]
-    @State private var fileSourcePaths: [String: NavigationPath] = [:]
-    @State private var collapsedServerLibraryIds: Set<String> = []
-
     @State private var searchTrigger = 0
-    @State private var isResizingSidebar = false
-    @State private var dragStartWidth: CGFloat?
+    @State private var resetToken = 0
+    @State private var resetTarget: SidebarSelection?
 
     /// Fixed island geometry shared by both columns.
-    private static let islandCornerRadius: CGFloat = 13
-    private static let collapsedSidebarWidth: CGFloat = 72
-    private static let outerInset: CGFloat = 8
-    private static let liquidChromeRowHeight: CGFloat = 38
-    private static let dockedChromeRowHeight: CGFloat = 52
-
-    private func chromeRowHeight(theme: LexTheme) -> CGFloat {
-        theme.isLiquidGlass ? Self.liquidChromeRowHeight : Self.dockedChromeRowHeight
-    }
+    static let islandCornerRadius: CGFloat = 13
+    static let collapsedSidebarWidth: CGFloat = 72
+    static let outerInset: CGFloat = 8
+    static let liquidChromeRowHeight: CGFloat = 38
+    static let dockedChromeRowHeight: CGFloat = 52
 
     public init(appState: AppState) {
         self.appState = appState
@@ -75,13 +60,7 @@ public struct AppShellView: View {
         )
     }
 
-    private var isCollapsed: Bool {
-        appState.settings.sidebarCollapsed
-    }
-
-    private var isZh: Bool { S.currentLanguage == .simplifiedChinese }
-
-    /// Outer inset around the two parallel islands (`10pt` in liquid glass, `0` otherwise).
+    /// Outer inset around the two parallel islands (`8pt` in liquid glass, `0` otherwise).
     private var canvasInset: CGFloat {
         theme.isLiquidGlass ? Self.outerInset : 0
     }
@@ -100,9 +79,24 @@ public struct AppShellView: View {
         let activeTheme = theme
         AmbientStyleBackdrop(baseColor: windowBackdrop) {
             HStack(spacing: 0) {
-                sidebarIsland(theme: activeTheme)
-                sidebarResizeHandle(theme: activeTheme)
-                contentCanvas(theme: activeTheme)
+                AppSidebarContainerView(
+                    appState: appState,
+                    selection: selection,
+                    theme: activeTheme,
+                    canvasRadius: canvasRadius,
+                    onSelect: select
+                )
+                AppContentHostView(
+                    appState: appState,
+                    selection: selection,
+                    searchTrigger: searchTrigger,
+                    resetTarget: resetTarget,
+                    resetToken: resetToken,
+                    theme: activeTheme,
+                    canvasRadius: canvasRadius,
+                    onSelect: select,
+                    onTriggerQuickSearch: triggerQuickSearch
+                )
             }
             .padding(canvasInset)
             .ignoresSafeArea(.container, edges: .top)
@@ -114,12 +108,6 @@ public struct AppShellView: View {
         }
         .onAppear {
             handleUiEvent(appState.lastUiEvent)
-        }
-        .task(id: "\(appState.settings.sidebarServersExpanded)|\(appState.sources.visibleServerSources.map(\.id).joined(separator: ","))") {
-            guard appState.settings.sidebarServersExpanded else { return }
-            for server in appState.sources.visibleServerSources {
-                await appState.sources.ensureServerViewsLoaded(sourceId: server.id)
-            }
         }
         .background {
             // Hidden ⌘K shortcut trigger so quick search works from any branch.
@@ -151,7 +139,8 @@ public struct AppShellView: View {
     private func triggerQuickSearch() {
         switch selection {
         case .home:
-            homePath = NavigationPath()
+            resetTarget = .home
+            resetToken += 1
             searchTrigger += 1
         case .server:
             searchTrigger += 1
@@ -163,530 +152,10 @@ public struct AppShellView: View {
 
     private func select(_ target: SidebarSelection) {
         if selection == target {
-            resetPath(for: target)
+            resetTarget = target
+            resetToken += 1
         } else {
             selection = target
-        }
-    }
-
-    private func resetPath(for target: SidebarSelection) {
-        switch target {
-        case .home: homePath = NavigationPath()
-        case .videos: videosPath = NavigationPath()
-        case .favorites: favoritesPath = NavigationPath()
-        case .search: searchPath = NavigationPath()
-        case .serversManage: serversManagePath = NavigationPath()
-        case .filesManage: filesManagePath = NavigationPath()
-        case .server(let id): serverPaths[id] = NavigationPath()
-        case .serverLibrary(let sourceId, let viewId): libraryPaths["\(sourceId):\(viewId)"] = NavigationPath()
-        case .fileSource(let id): fileSourcePaths[id] = NavigationPath()
-        }
-    }
-
-    // MARK: - Sidebar island
-
-    @ViewBuilder
-    private func sidebarIsland(theme: LexTheme) -> some View {
-        let width: CGFloat = isCollapsed ? Self.collapsedSidebarWidth : CGFloat(appState.settings.sidebarWidth)
-        let content = sidebarContent(theme: theme)
-            .frame(width: width)
-            .frame(maxHeight: .infinity)
-
-        if theme.isLiquidGlass {
-            GlassSurface(
-                role: .sidebar,
-                cornerRadius: canvasRadius,
-                color: theme.styledSidebarSurface,
-                showShadow: true
-            ) {
-                content
-            }
-            .fixedSize(horizontal: true, vertical: false)
-        } else if theme.isClassic {
-            content
-                .background(theme.palette.sidebar)
-        } else {
-            content
-                .background {
-                    VisualEffectBackground(material: .sidebar, blendingMode: .behindWindow, isLight: theme.isLight)
-                        .environment(\.colorScheme, theme.colorScheme)
-                    theme.styledSidebarSurface
-                }
-        }
-    }
-
-    @ViewBuilder
-    private func sidebarContent(theme: LexTheme) -> some View {
-        let visibleServers = appState.sources.visibleServerSources
-        let visibleFiles = appState.sources.visibleFileSources
-
-        VStack(spacing: 0) {
-            sidebarChromeRow(theme: theme)
-
-            // Primary nav + source groups scroll
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: isCollapsed ? 5 : 3) {
-                    navRow(
-                        title: S.home,
-                        systemImage: selection == .home ? "house.fill" : "house",
-                        isSelected: selection == .home,
-                        theme: theme
-                    ) { select(.home) }
-
-                    navRow(
-                        title: S.videos,
-                        systemImage: selection == .videos ? "play.rectangle.fill" : "play.rectangle",
-                        isSelected: selection == .videos,
-                        theme: theme
-                    ) { select(.videos) }
-
-                    navRow(
-                        title: S.favorites,
-                        systemImage: selection == .favorites ? "heart.fill" : "heart",
-                        isSelected: selection == .favorites,
-                        theme: theme
-                    ) { select(.favorites) }
-
-                    Rectangle()
-                        .fill(theme.palette.divider.opacity(0.6))
-                        .frame(height: 0.5)
-                        .padding(.horizontal, isCollapsed ? 16 : 12)
-                        .padding(.vertical, 6)
-
-                    // Servers group
-                    sourceGroup(
-                        title: S.servers,
-                        systemImage: "server.rack",
-                        expanded: Binding(
-                            get: { appState.settings.sidebarServersExpanded },
-                            set: { appState.settings.sidebarServersExpanded = $0 }
-                        ),
-                        allSources: appState.sources.serverSources,
-                        visibleSources: visibleServers,
-                        isServer: true,
-                        manageTitle: S.manageServers,
-                        manageTarget: .serversManage,
-                        theme: theme
-                    )
-
-                    // Files group
-                    sourceGroup(
-                        title: S.files,
-                        systemImage: selection == .filesManage ? "folder.fill" : "folder",
-                        expanded: Binding(
-                            get: { appState.settings.sidebarFilesExpanded },
-                            set: { appState.settings.sidebarFilesExpanded = $0 }
-                        ),
-                        allSources: appState.sources.fileSources,
-                        visibleSources: visibleFiles,
-                        isServer: false,
-                        manageTitle: isZh ? "管理文件源" : "Manage File Sources",
-                        manageTarget: .filesManage,
-                        theme: theme
-                    )
-                }
-                .padding(.horizontal, isCollapsed ? 10 : 10)
-                .padding(.vertical, isCollapsed ? 8 : 4)
-            }
-
-            bottomUtilityZone(theme: theme)
-        }
-    }
-
-    // MARK: - Sidebar top chrome row
-
-    @ViewBuilder
-    private func sidebarChromeRow(theme: LexTheme) -> some View {
-        let rowHeight = chromeRowHeight(theme: theme)
-        if isCollapsed {
-            // 72pt rail: leave room for the native traffic lights above the
-            // centered expand button — no wasted extra height.
-            VStack(spacing: 0) {
-                Spacer().frame(height: rowHeight)
-                SidebarIconButton(systemImage: "sidebar.left", help: isZh ? "展开侧边栏" : "Expand Sidebar", size: 30) {
-                    withAnimation(LexMotion.base) {
-                        appState.settings.sidebarCollapsed = false
-                    }
-                }
-                Spacer().frame(height: 4)
-            }
-            .frame(maxWidth: .infinity)
-        } else {
-            HStack(spacing: 8) {
-                // Traffic-light clearance on the left of the chrome row.
-                Spacer(minLength: 0)
-                SidebarIconButton(systemImage: "sidebar.left", help: isZh ? "收起侧边栏" : "Collapse Sidebar", size: 28) {
-                    withAnimation(LexMotion.base) {
-                        appState.settings.sidebarCollapsed = true
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: rowHeight)
-        }
-    }
-
-    // MARK: - Primary nav row
-
-    @ViewBuilder
-    private func navRow(
-        title: String,
-        systemImage: String,
-        isSelected: Bool,
-        badge: String? = nil,
-        theme: LexTheme,
-        action: @escaping () -> Void
-    ) -> some View {
-        SidebarNavRow(
-            title: title,
-            systemImage: systemImage,
-            isSelected: isSelected,
-            collapsed: isCollapsed,
-            badge: badge,
-            theme: theme,
-            action: action
-        )
-    }
-
-    // MARK: - Source groups
-
-    @ViewBuilder
-    private func sourceGroup(
-        title: String,
-        systemImage: String,
-        expanded: Binding<Bool>,
-        allSources: [SourceConfig],
-        visibleSources: [SourceConfig],
-        isServer: Bool,
-        manageTitle: String,
-        manageTarget: SidebarSelection,
-        theme: LexTheme
-    ) -> some View {
-        let headerSelected = (selection == manageTarget)
-
-        if isCollapsed {
-            VStack(spacing: 4) {
-                SidebarNavRow(
-                    title: title,
-                    systemImage: systemImage,
-                    isSelected: headerSelected,
-                    collapsed: true,
-                    badge: nil,
-                    theme: theme,
-                    action: { select(manageTarget) }
-                )
-                .contextMenu {
-                    sourceVisibilityMenu(allSources: allSources, isServer: isServer)
-                }
-
-                if !visibleSources.isEmpty {
-                    VStack(spacing: 3) {
-                        ForEach(visibleSources, id: \.id) { source in
-                            let target: SidebarSelection = isServer
-                                ? .server(sourceId: source.id)
-                                : .fileSource(sourceId: source.id)
-                            let isSelected = (selection == target)
-                            let online = appState.sources.onlineStatus[source.id]
-                            let needsReauth = appState.sources.needsReauthIds.contains(source.id)
-
-                            SidebarSourceTile(
-                                source: source,
-                                isSelected: isSelected,
-                                showStatusDot: isServer,
-                                statusColor: statusColor(online: online, needsReauth: needsReauth),
-                                theme: theme,
-                                action: { select(target) }
-                            )
-                            .contextMenu {
-                                sourceItemMenu(source: source, isServer: isServer, manageTitle: manageTitle, manageTarget: manageTarget)
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            VStack(spacing: 2) {
-                SidebarGroupHeader(
-                    title: title,
-                    systemImage: systemImage,
-                    hasItems: !visibleSources.isEmpty,
-                    isExpanded: expanded.wrappedValue,
-                    isManaging: headerSelected,
-                    theme: theme,
-                    onToggle: {
-                        withAnimation(LexMotion.fast) {
-                            expanded.wrappedValue.toggle()
-                        }
-                    },
-                    onManage: {
-                        select(manageTarget)
-                        let nextExpanded = Self.toggledGroupExpanded(
-                            current: expanded.wrappedValue,
-                            hasItems: !visibleSources.isEmpty
-                        )
-                        if nextExpanded != expanded.wrappedValue {
-                            withAnimation(LexMotion.fast) {
-                                expanded.wrappedValue = nextExpanded
-                            }
-                        }
-                    }
-                )
-                .contextMenu {
-                    sourceVisibilityMenu(allSources: allSources, isServer: isServer)
-                }
-
-                if expanded.wrappedValue && !visibleSources.isEmpty {
-                    ForEach(visibleSources, id: \.id) { source in
-                        let target: SidebarSelection = isServer
-                            ? .server(sourceId: source.id)
-                            : .fileSource(sourceId: source.id)
-                        let isSelected = (selection == target)
-                        let online = appState.sources.onlineStatus[source.id]
-                        let needsReauth = appState.sources.needsReauthIds.contains(source.id)
-                        let views = isServer ? (appState.sources.serverViews[source.id] ?? []) : []
-                        let isLibrariesExpanded = !collapsedServerLibraryIds.contains(source.id)
-
-                        SidebarSourceRow(
-                            source: source,
-                            isSelected: isSelected,
-                            showStatusDot: isServer,
-                            statusColor: statusColor(online: online, needsReauth: needsReauth),
-                            hasLibraries: isServer && !views.isEmpty,
-                            isLibrariesExpanded: isLibrariesExpanded,
-                            theme: theme,
-                            action: {
-                                let resolution = Self.resolvedServerRowAction(
-                                    isAlreadySelected: isSelected,
-                                    hasLibraries: isServer && !views.isEmpty,
-                                    collapsedIds: collapsedServerLibraryIds,
-                                    sourceId: source.id
-                                )
-                                if resolution.shouldSelect {
-                                    select(target)
-                                }
-                                if resolution.nextCollapsedIds != collapsedServerLibraryIds {
-                                    withAnimation(LexMotion.fast) {
-                                        collapsedServerLibraryIds = resolution.nextCollapsedIds
-                                    }
-                                }
-                            },
-                            onToggleLibraries: {
-                                withAnimation(LexMotion.fast) {
-                                    collapsedServerLibraryIds = Self.toggledServerLibraryIds(
-                                        collapsedIds: collapsedServerLibraryIds,
-                                        sourceId: source.id
-                                    )
-                                }
-                            }
-                        )
-                        .contextMenu {
-                            sourceItemMenu(source: source, isServer: isServer, manageTitle: manageTitle, manageTarget: manageTarget)
-                        }
-
-                        if isServer && isLibrariesExpanded && !views.isEmpty {
-                            ForEach(views, id: \.id) { view in
-                                let libTarget: SidebarSelection = .serverLibrary(sourceId: source.id, viewId: view.id)
-                                SidebarLibraryRow(
-                                    view: view,
-                                    isSelected: selection == libTarget,
-                                    theme: theme,
-                                    action: { select(libTarget) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func sourceItemMenu(
-        source: SourceConfig,
-        isServer: Bool,
-        manageTitle: String,
-        manageTarget: SidebarSelection
-    ) -> some View {
-        let target: SidebarSelection = isServer
-            ? .server(sourceId: source.id)
-            : .fileSource(sourceId: source.id)
-
-        Button(isZh ? "在侧边栏中隐藏" : "Hide from Sidebar") {
-            appState.settings.setSourceVisibleInSidebar(source.id, isServer: isServer, visible: false)
-        }
-        Button(manageTitle) {
-            select(manageTarget)
-        }
-        if isServer {
-            Button(S.refresh) {
-                Task { await appState.sources.invalidateCatalog(sourceId: source.id) }
-            }
-        }
-        Divider()
-        Button(S.delete, role: .destructive) {
-            Task {
-                if selection == target {
-                    select(.home)
-                }
-                await appState.sources.deleteSource(id: source.id)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func sourceVisibilityMenu(allSources: [SourceConfig], isServer: Bool) -> some View {
-        if allSources.isEmpty {
-            Text(isZh ? "暂无来源" : "No sources")
-        } else {
-            Text(isZh ? "侧边栏显示" : "Show in Sidebar")
-            Divider()
-            ForEach(allSources, id: \.id) { source in
-                let visible = appState.settings.isSourceVisibleInSidebar(source.id, isServer: isServer)
-                Button {
-                    appState.settings.setSourceVisibleInSidebar(source.id, isServer: isServer, visible: !visible)
-                } label: {
-                    if visible {
-                        Label(source.name, systemImage: "checkmark")
-                    } else {
-                        Text(source.name)
-                    }
-                }
-            }
-        }
-    }
-
-    private func statusColor(online: Bool?, needsReauth: Bool) -> Color? {
-        if needsReauth { return LexTheme.warning }
-        guard let online else { return nil }
-        return online ? LexTheme.success.opacity(0.85) : LexTheme.danger.opacity(0.85)
-    }
-
-    // MARK: - Bottom utility zone (active playback mini card + Settings)
-
-    @ViewBuilder
-    private func bottomUtilityZone(theme: LexTheme) -> some View {
-        VStack(spacing: 0) {
-            Divider()
-                .overlay(theme.palette.divider)
-                .padding(.horizontal, 12)
-
-            if let current = appState.playbackQueue.currentItem {
-                ActivePlaybackMiniCard(
-                    item: current,
-                    collapsed: isCollapsed,
-                    theme: theme,
-                    imageCache: appState.imageCache,
-                    posterStore: appState.library.posterStore
-                ) {
-                    Task { await appState.windowHost.openPlayer() }
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-            }
-
-            SidebarSettingsButton(
-                collapsed: isCollapsed,
-                theme: theme,
-                action: { appState.emitUiEvent(.openSettings) }
-            )
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-        }
-    }
-
-    // MARK: - Resize handle
-
-    @ViewBuilder
-    private func sidebarResizeHandle(theme: LexTheme) -> some View {
-        if isCollapsed {
-            if theme.isLiquidGlass {
-                Color.clear.frame(width: Self.outerInset)
-            } else {
-                theme.palette.divider.frame(width: 1).frame(maxHeight: .infinity)
-            }
-        } else if theme.isLiquidGlass {
-            ZStack {
-                Color.clear
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(isResizingSidebar ? theme.accent : Color.clear)
-                    .frame(width: 2, height: isResizingSidebar ? 120 : nil)
-                    .shadow(
-                        color: isResizingSidebar ? theme.accent.opacity(0.5) : .clear,
-                        radius: 6
-                    )
-            }
-            .frame(width: Self.outerInset)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering {
-                    NSCursor.resizeLeftRight.push()
-                } else {
-                    NSCursor.pop()
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        if dragStartWidth == nil {
-                            dragStartWidth = CGFloat(appState.settings.sidebarWidth)
-                        }
-                        isResizingSidebar = true
-                        let base = dragStartWidth ?? CGFloat(appState.settings.sidebarWidth)
-                        let clamped = min(max(Double(base + value.translation.width), 170.0), 340.0)
-                        appState.settings.sidebarWidth = clamped
-                    }
-                    .onEnded { _ in
-                        isResizingSidebar = false
-                        dragStartWidth = nil
-                    }
-            )
-            .onTapGesture(count: 2) {
-                withAnimation(LexMotion.base) {
-                    appState.settings.sidebarWidth = 220.0
-                }
-            }
-        } else {
-            // Frosted-glass / classic: crisp 1pt divider flush with both panes,
-            // with an overlaid 7pt transparent drag hit zone.
-            (isResizingSidebar ? theme.accent : theme.palette.divider)
-                .frame(width: 1)
-                .frame(maxHeight: .infinity)
-                .overlay {
-                    Color.clear
-                        .frame(width: 7)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .onHover { hovering in
-                            if hovering {
-                                NSCursor.resizeLeftRight.push()
-                            } else {
-                                NSCursor.pop()
-                            }
-                        }
-                        .gesture(
-                            DragGesture(minimumDistance: 1)
-                                .onChanged { value in
-                                    if dragStartWidth == nil {
-                                        dragStartWidth = CGFloat(appState.settings.sidebarWidth)
-                                    }
-                                    isResizingSidebar = true
-                                    let base = dragStartWidth ?? CGFloat(appState.settings.sidebarWidth)
-                                    let clamped = min(max(Double(base + value.translation.width), 170.0), 340.0)
-                                    appState.settings.sidebarWidth = clamped
-                                }
-                                .onEnded { _ in
-                                    isResizingSidebar = false
-                                    dragStartWidth = nil
-                                }
-                        )
-                        .onTapGesture(count: 2) {
-                            withAnimation(LexMotion.base) {
-                                appState.settings.sidebarWidth = 220.0
-                            }
-                        }
-                }
-                .zIndex(10)
         }
     }
 
@@ -725,41 +194,627 @@ public struct AppShellView: View {
         next.remove(sourceId)
         return (shouldSelect: true, nextCollapsedIds: next)
     }
+}
 
-    // MARK: - Content canvas (equal-height rounded island)
+// MARK: - Sidebar observation boundary
 
-    @ViewBuilder
-    private func contentCanvas(theme: LexTheme) -> some View {
-        let content = contentArea(theme: theme)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+/// Isolates sidebar width dragging, online-status probing, and server-view
+/// loading so 120Hz resizes or background probes never invalidate the main content canvas.
+private struct AppSidebarContainerView: View {
+    let appState: AppState
+    let selection: SidebarSelection
+    let theme: LexTheme
+    let canvasRadius: CGFloat
+    let onSelect: (SidebarSelection) -> Void
 
-        if theme.isLiquidGlass {
-            let shape = RoundedRectangle(cornerRadius: canvasRadius, style: .continuous)
-            ZStack {
-                if theme.isLight {
-                    shape
-                        .fill(theme.palette.background)
-                        .shadow(color: Color.black.opacity(0.032), radius: 12, x: 0, y: 3)
-                } else {
-                    shape
-                        .fill(theme.palette.background)
-                        .shadow(color: shadowColor(theme, first: true), radius: 24, x: 0, y: 10)
-                        .shadow(color: shadowColor(theme, first: false), radius: 16, x: 0, y: 2)
+    @State private var collapsedServerLibraryIds: Set<String> = []
+    @State private var isResizingSidebar = false
+    @State private var dragStartWidth: CGFloat?
+    @State private var draggingWidth: CGFloat?
+
+    private var isCollapsed: Bool { appState.settings.sidebarCollapsed }
+    private var isZh: Bool { S.currentLanguage == .simplifiedChinese }
+
+    private var displayedSidebarWidth: CGFloat {
+        if isCollapsed {
+            return AppShellView.collapsedSidebarWidth
+        }
+        return draggingWidth ?? CGFloat(appState.settings.sidebarWidth)
+    }
+
+    private func chromeRowHeight(theme: LexTheme) -> CGFloat {
+        theme.isLiquidGlass ? AppShellView.liquidChromeRowHeight : AppShellView.dockedChromeRowHeight
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebarIsland
+            sidebarResizeHandle
+        }
+        .task(id: "\(appState.settings.sidebarServersExpanded)|\(appState.sources.visibleServerSources.map(\.id).joined(separator: ","))") {
+            guard appState.settings.sidebarServersExpanded else { return }
+            let servers = appState.sources.visibleServerSources
+            guard !servers.isEmpty else { return }
+            let appState = self.appState
+            await withTaskGroup(of: Void.self) { group in
+                for server in servers {
+                    group.addTask {
+                        await appState.sources.ensureServerViewsLoaded(sourceId: server.id)
+                    }
                 }
-                content
-                    .clipShape(shape)
-                    .overlay(shape.strokeBorder(theme.glassBorder, lineWidth: 0.5))
             }
-        } else if theme.isClassic {
-            content
-                .background(theme.palette.background)
-        } else {
-            content
-                .background(theme.palette.background)
         }
     }
 
-    private func shadowColor(_ theme: LexTheme, first: Bool) -> Color {
+    @ViewBuilder
+    private var sidebarIsland: some View {
+        let content = sidebarContent
+            .frame(width: displayedSidebarWidth)
+            .frame(maxHeight: .infinity)
+
+        if theme.isLiquidGlass {
+            GlassSurface(
+                role: .sidebar,
+                cornerRadius: canvasRadius,
+                color: theme.styledSidebarSurface,
+                showShadow: true
+            ) {
+                content
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        } else if theme.isClassic {
+            content
+                .background(theme.palette.sidebar)
+        } else {
+            content
+                .background {
+                    VisualEffectBackground(material: .sidebar, blendingMode: .behindWindow, isLight: theme.isLight)
+                        .environment(\.colorScheme, theme.colorScheme)
+                    theme.styledSidebarSurface
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var sidebarContent: some View {
+        let visibleServers = appState.sources.visibleServerSources
+        let visibleFiles = appState.sources.visibleFileSources
+
+        VStack(spacing: 0) {
+            sidebarChromeRow
+
+            // Primary nav + source groups scroll
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: isCollapsed ? 5 : 3) {
+                    navRow(
+                        title: S.home,
+                        systemImage: selection == .home ? "house.fill" : "house",
+                        isSelected: selection == .home
+                    ) { onSelect(.home) }
+
+                    navRow(
+                        title: S.videos,
+                        systemImage: selection == .videos ? "play.rectangle.fill" : "play.rectangle",
+                        isSelected: selection == .videos
+                    ) { onSelect(.videos) }
+
+                    navRow(
+                        title: S.favorites,
+                        systemImage: selection == .favorites ? "heart.fill" : "heart",
+                        isSelected: selection == .favorites
+                    ) { onSelect(.favorites) }
+
+                    Rectangle()
+                        .fill(theme.palette.divider.opacity(0.6))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, isCollapsed ? 16 : 12)
+                        .padding(.vertical, 6)
+
+                    // Servers group
+                    sourceGroup(
+                        title: S.servers,
+                        systemImage: "server.rack",
+                        expanded: Binding(
+                            get: { appState.settings.sidebarServersExpanded },
+                            set: { appState.settings.sidebarServersExpanded = $0 }
+                        ),
+                        allSources: appState.sources.serverSources,
+                        visibleSources: visibleServers,
+                        isServer: true,
+                        manageTitle: S.manageServers,
+                        manageTarget: .serversManage
+                    )
+
+                    // Files group
+                    sourceGroup(
+                        title: S.files,
+                        systemImage: selection == .filesManage ? "folder.fill" : "folder",
+                        expanded: Binding(
+                            get: { appState.settings.sidebarFilesExpanded },
+                            set: { appState.settings.sidebarFilesExpanded = $0 }
+                        ),
+                        allSources: appState.sources.fileSources,
+                        visibleSources: visibleFiles,
+                        isServer: false,
+                        manageTitle: isZh ? "管理文件源" : "Manage File Sources",
+                        manageTarget: .filesManage
+                    )
+                }
+                .padding(.horizontal, isCollapsed ? 10 : 10)
+                .padding(.vertical, isCollapsed ? 8 : 4)
+            }
+
+            bottomUtilityZone
+        }
+    }
+
+    @ViewBuilder
+    private var sidebarChromeRow: some View {
+        let rowHeight = chromeRowHeight(theme: theme)
+        if isCollapsed {
+            VStack(spacing: 0) {
+                Spacer().frame(height: rowHeight)
+                SidebarIconButton(systemImage: "sidebar.left", help: isZh ? "展开侧边栏" : "Expand Sidebar", size: 30) {
+                    withAnimation(LexMotion.base) {
+                        appState.settings.sidebarCollapsed = false
+                    }
+                }
+                Spacer().frame(height: 4)
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                SidebarIconButton(systemImage: "sidebar.left", help: isZh ? "收起侧边栏" : "Collapse Sidebar", size: 28) {
+                    withAnimation(LexMotion.base) {
+                        appState.settings.sidebarCollapsed = true
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: rowHeight)
+        }
+    }
+
+    @ViewBuilder
+    private func navRow(
+        title: String,
+        systemImage: String,
+        isSelected: Bool,
+        badge: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        SidebarNavRow(
+            title: title,
+            systemImage: systemImage,
+            isSelected: isSelected,
+            collapsed: isCollapsed,
+            badge: badge,
+            theme: theme,
+            action: action
+        )
+    }
+
+    @ViewBuilder
+    private func sourceGroup(
+        title: String,
+        systemImage: String,
+        expanded: Binding<Bool>,
+        allSources: [SourceConfig],
+        visibleSources: [SourceConfig],
+        isServer: Bool,
+        manageTitle: String,
+        manageTarget: SidebarSelection
+    ) -> some View {
+        let headerSelected = (selection == manageTarget)
+
+        if isCollapsed {
+            VStack(spacing: 4) {
+                SidebarNavRow(
+                    title: title,
+                    systemImage: systemImage,
+                    isSelected: headerSelected,
+                    collapsed: true,
+                    badge: nil,
+                    theme: theme,
+                    action: { onSelect(manageTarget) }
+                )
+                .contextMenu {
+                    sourceVisibilityMenu(allSources: allSources, isServer: isServer)
+                }
+
+                if !visibleSources.isEmpty {
+                    VStack(spacing: 3) {
+                        ForEach(visibleSources, id: \.id) { source in
+                            let target: SidebarSelection = isServer
+                                ? .server(sourceId: source.id)
+                                : .fileSource(sourceId: source.id)
+                            let isSelected = (selection == target)
+                            let online = appState.sources.onlineStatus[source.id]
+                            let needsReauth = appState.sources.needsReauthIds.contains(source.id)
+
+                            SidebarSourceTile(
+                                source: source,
+                                isSelected: isSelected,
+                                showStatusDot: isServer,
+                                statusColor: statusColor(online: online, needsReauth: needsReauth),
+                                theme: theme,
+                                action: { onSelect(target) }
+                            )
+                            .contextMenu {
+                                sourceItemMenu(source: source, isServer: isServer, manageTitle: manageTitle, manageTarget: manageTarget)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            VStack(spacing: 2) {
+                SidebarGroupHeader(
+                    title: title,
+                    systemImage: systemImage,
+                    hasItems: !visibleSources.isEmpty,
+                    isExpanded: expanded.wrappedValue,
+                    isManaging: headerSelected,
+                    theme: theme,
+                    onToggle: {
+                        withAnimation(LexMotion.fast) {
+                            expanded.wrappedValue.toggle()
+                        }
+                    },
+                    onManage: {
+                        onSelect(manageTarget)
+                        let nextExpanded = AppShellView.toggledGroupExpanded(
+                            current: expanded.wrappedValue,
+                            hasItems: !visibleSources.isEmpty
+                        )
+                        if nextExpanded != expanded.wrappedValue {
+                            withAnimation(LexMotion.fast) {
+                                expanded.wrappedValue = nextExpanded
+                            }
+                        }
+                    }
+                )
+                .contextMenu {
+                    sourceVisibilityMenu(allSources: allSources, isServer: isServer)
+                }
+
+                if expanded.wrappedValue && !visibleSources.isEmpty {
+                    ForEach(visibleSources, id: \.id) { source in
+                        let target: SidebarSelection = isServer
+                            ? .server(sourceId: source.id)
+                            : .fileSource(sourceId: source.id)
+                        let isSelected = (selection == target)
+                        let online = appState.sources.onlineStatus[source.id]
+                        let needsReauth = appState.sources.needsReauthIds.contains(source.id)
+                        let views = isServer ? (appState.sources.serverViews[source.id] ?? []) : []
+                        let isLibrariesExpanded = !collapsedServerLibraryIds.contains(source.id)
+
+                        SidebarSourceRow(
+                            source: source,
+                            isSelected: isSelected,
+                            showStatusDot: isServer,
+                            statusColor: statusColor(online: online, needsReauth: needsReauth),
+                            hasLibraries: isServer && !views.isEmpty,
+                            isLibrariesExpanded: isLibrariesExpanded,
+                            theme: theme,
+                            action: {
+                                let resolution = AppShellView.resolvedServerRowAction(
+                                    isAlreadySelected: isSelected,
+                                    hasLibraries: isServer && !views.isEmpty,
+                                    collapsedIds: collapsedServerLibraryIds,
+                                    sourceId: source.id
+                                )
+                                if resolution.shouldSelect {
+                                    onSelect(target)
+                                }
+                                if resolution.nextCollapsedIds != collapsedServerLibraryIds {
+                                    withAnimation(LexMotion.fast) {
+                                        collapsedServerLibraryIds = resolution.nextCollapsedIds
+                                    }
+                                }
+                            },
+                            onToggleLibraries: {
+                                withAnimation(LexMotion.fast) {
+                                    collapsedServerLibraryIds = AppShellView.toggledServerLibraryIds(
+                                        collapsedIds: collapsedServerLibraryIds,
+                                        sourceId: source.id
+                                    )
+                                }
+                            }
+                        )
+                        .contextMenu {
+                            sourceItemMenu(source: source, isServer: isServer, manageTitle: manageTitle, manageTarget: manageTarget)
+                        }
+
+                        if isServer && isLibrariesExpanded && !views.isEmpty {
+                            ForEach(views, id: \.id) { view in
+                                let libTarget: SidebarSelection = .serverLibrary(sourceId: source.id, viewId: view.id)
+                                SidebarLibraryRow(
+                                    view: view,
+                                    isSelected: selection == libTarget,
+                                    theme: theme,
+                                    action: { onSelect(libTarget) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sourceItemMenu(
+        source: SourceConfig,
+        isServer: Bool,
+        manageTitle: String,
+        manageTarget: SidebarSelection
+    ) -> some View {
+        let target: SidebarSelection = isServer
+            ? .server(sourceId: source.id)
+            : .fileSource(sourceId: source.id)
+
+        Button(isZh ? "在侧边栏中隐藏" : "Hide from Sidebar") {
+            appState.settings.setSourceVisibleInSidebar(source.id, isServer: isServer, visible: false)
+        }
+        Button(manageTitle) {
+            onSelect(manageTarget)
+        }
+        if isServer {
+            Button(S.refresh) {
+                Task { await appState.sources.invalidateCatalog(sourceId: source.id) }
+            }
+        }
+        Divider()
+        Button(S.delete, role: .destructive) {
+            Task {
+                if selection == target {
+                    onSelect(.home)
+                }
+                await appState.sources.deleteSource(id: source.id)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sourceVisibilityMenu(allSources: [SourceConfig], isServer: Bool) -> some View {
+        if allSources.isEmpty {
+            Text(isZh ? "暂无来源" : "No sources")
+        } else {
+            Text(isZh ? "侧边栏显示" : "Show in Sidebar")
+            Divider()
+            ForEach(allSources, id: \.id) { source in
+                let visible = appState.settings.isSourceVisibleInSidebar(source.id, isServer: isServer)
+                Button {
+                    appState.settings.setSourceVisibleInSidebar(source.id, isServer: isServer, visible: !visible)
+                } label: {
+                    if visible {
+                        Label(source.name, systemImage: "checkmark")
+                    } else {
+                        Text(source.name)
+                    }
+                }
+            }
+        }
+    }
+
+    private func statusColor(online: Bool?, needsReauth: Bool) -> Color? {
+        if needsReauth { return LexTheme.warning }
+        guard let online else { return nil }
+        return online ? LexTheme.success.opacity(0.85) : LexTheme.danger.opacity(0.85)
+    }
+
+    private var bottomUtilityZone: some View {
+        VStack(spacing: 0) {
+            Divider()
+                .overlay(theme.palette.divider)
+                .padding(.horizontal, 12)
+
+            ActivePlaybackMiniCardHost(
+                appState: appState,
+                collapsed: isCollapsed,
+                theme: theme
+            )
+
+            SidebarSettingsButton(
+                collapsed: isCollapsed,
+                theme: theme,
+                action: { appState.emitUiEvent(.openSettings) }
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private var sidebarResizeGesture: some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                if dragStartWidth == nil {
+                    dragStartWidth = CGFloat(appState.settings.sidebarWidth)
+                }
+                isResizingSidebar = true
+                let base = dragStartWidth ?? CGFloat(appState.settings.sidebarWidth)
+                draggingWidth = min(max(base + value.translation.width, 170.0), 340.0)
+            }
+            .onEnded { _ in
+                if let finalWidth = draggingWidth {
+                    appState.settings.sidebarWidth = Double(finalWidth)
+                }
+                isResizingSidebar = false
+                dragStartWidth = nil
+                draggingWidth = nil
+            }
+    }
+
+    @ViewBuilder
+    private var sidebarResizeHandle: some View {
+        if isCollapsed {
+            if theme.isLiquidGlass {
+                Color.clear.frame(width: AppShellView.outerInset)
+            } else {
+                theme.palette.divider.frame(width: 1).frame(maxHeight: .infinity)
+            }
+        } else if theme.isLiquidGlass {
+            ZStack {
+                Color.clear
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(isResizingSidebar ? theme.accent : Color.clear)
+                    .frame(width: 2, height: isResizingSidebar ? 120 : nil)
+                    .shadow(
+                        color: isResizingSidebar ? theme.accent.opacity(0.5) : .clear,
+                        radius: 6
+                    )
+            }
+            .frame(width: AppShellView.outerInset)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering {
+                    NSCursor.resizeLeftRight.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+            .gesture(sidebarResizeGesture)
+            .onTapGesture(count: 2) {
+                withAnimation(LexMotion.base) {
+                    draggingWidth = nil
+                    appState.settings.sidebarWidth = 220.0
+                }
+            }
+        } else {
+            (isResizingSidebar ? theme.accent : theme.palette.divider)
+                .frame(width: 1)
+                .frame(maxHeight: .infinity)
+                .overlay {
+                    Color.clear
+                        .frame(width: 7)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering {
+                                NSCursor.resizeLeftRight.push()
+                            } else {
+                                NSCursor.pop()
+                            }
+                        }
+                        .gesture(sidebarResizeGesture)
+                        .onTapGesture(count: 2) {
+                            withAnimation(LexMotion.base) {
+                                draggingWidth = nil
+                                appState.settings.sidebarWidth = 220.0
+                            }
+                        }
+                }
+                .zIndex(10)
+        }
+    }
+}
+
+// MARK: - Playback mini card observation boundary
+
+/// Isolates observation of `playbackQueue.currentItem` and `isActivelyPlaying`
+/// so track switches and pause/resume never trigger sidebar or content rebuilds.
+private struct ActivePlaybackMiniCardHost: View {
+    let appState: AppState
+    let collapsed: Bool
+    let theme: LexTheme
+
+    var body: some View {
+        if let current = appState.playbackQueue.currentItem {
+            ActivePlaybackMiniCard(
+                item: current,
+                isPlaying: appState.playbackQueue.isActivelyPlaying,
+                collapsed: collapsed,
+                theme: theme,
+                imageCache: appState.imageCache,
+                posterStore: appState.library.posterStore
+            ) {
+                Task { await appState.windowHost.openPlayer() }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+        }
+    }
+}
+
+// MARK: - Content canvas observation boundary
+
+/// Hosts per-branch `NavigationStack`s independently from sidebar state probes,
+/// resize drags, and playback queue updates.
+private struct AppContentHostView: View {
+    let appState: AppState
+    let selection: SidebarSelection
+    let searchTrigger: Int
+    let resetTarget: SidebarSelection?
+    let resetToken: Int
+    let theme: LexTheme
+    let canvasRadius: CGFloat
+    let onSelect: (SidebarSelection) -> Void
+    let onTriggerQuickSearch: () -> Void
+
+    @State private var homePath = NavigationPath()
+    @State private var videosPath = NavigationPath()
+    @State private var favoritesPath = NavigationPath()
+    @State private var searchPath = NavigationPath()
+    @State private var serversManagePath = NavigationPath()
+    @State private var filesManagePath = NavigationPath()
+    @State private var serverPaths: [String: NavigationPath] = [:]
+    @State private var libraryPaths: [String: NavigationPath] = [:]
+    @State private var fileSourcePaths: [String: NavigationPath] = [:]
+
+    private var isCollapsed: Bool { appState.settings.sidebarCollapsed }
+
+    var body: some View {
+        let content = contentArea
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        Group {
+            if theme.isLiquidGlass {
+                let shape = RoundedRectangle(cornerRadius: canvasRadius, style: .continuous)
+                ZStack {
+                    if theme.isLight {
+                        shape
+                            .fill(theme.palette.background)
+                            .shadow(color: Color.black.opacity(0.032), radius: 12, x: 0, y: 3)
+                    } else {
+                        shape
+                            .fill(theme.palette.background)
+                            .shadow(color: shadowColor(first: true), radius: 24, x: 0, y: 10)
+                            .shadow(color: shadowColor(first: false), radius: 16, x: 0, y: 2)
+                    }
+                    content
+                        .clipShape(shape)
+                        .overlay(shape.strokeBorder(theme.glassBorder, lineWidth: 0.5))
+                }
+            } else {
+                content
+                    .background(theme.palette.background)
+            }
+        }
+        .onChange(of: resetToken) { _, _ in
+            if let resetTarget {
+                resetPath(for: resetTarget)
+            }
+        }
+    }
+
+    private func resetPath(for target: SidebarSelection) {
+        switch target {
+        case .home: homePath = NavigationPath()
+        case .videos: videosPath = NavigationPath()
+        case .favorites: favoritesPath = NavigationPath()
+        case .search: searchPath = NavigationPath()
+        case .serversManage: serversManagePath = NavigationPath()
+        case .filesManage: filesManagePath = NavigationPath()
+        case .server(let id): serverPaths[id] = NavigationPath()
+        case .serverLibrary(let sourceId, let viewId): libraryPaths["\(sourceId):\(viewId)"] = NavigationPath()
+        case .fileSource(let id): fileSourcePaths[id] = NavigationPath()
+        }
+    }
+
+    private func shadowColor(first: Bool) -> Color {
         if first {
             return .black.opacity(theme.isLight ? 0.06 : 0.30)
         }
@@ -767,7 +822,7 @@ public struct AppShellView: View {
     }
 
     @ViewBuilder
-    private func contentArea(theme: LexTheme) -> some View {
+    private var contentArea: some View {
         switch selection {
         case .home:
             NavigationStack(path: $homePath) {
@@ -775,8 +830,8 @@ public struct AppShellView: View {
                     appState: appState,
                     collapsed: isCollapsed,
                     searchTrigger: searchTrigger,
-                    onOpenServers: { select(.serversManage) },
-                    onOpenFiles: { select(.filesManage) },
+                    onOpenServers: { onSelect(.serversManage) },
+                    onOpenFiles: { onSelect(.filesManage) },
                     onNavigate: { homePath.append($0) }
                 )
                 .navigationDestination(for: MainNavigationDestination.self) { dest in
@@ -826,8 +881,8 @@ public struct AppShellView: View {
                     appState: appState,
                     scope: .servers,
                     collapsed: isCollapsed,
-                    onOpenServerSource: { cfg in select(.server(sourceId: cfg.id)) },
-                    onOpenFileSource: { cfg in select(.fileSource(sourceId: cfg.id)) }
+                    onOpenServerSource: { cfg in onSelect(.server(sourceId: cfg.id)) },
+                    onOpenFileSource: { cfg in onSelect(.fileSource(sourceId: cfg.id)) }
                 )
                 .navigationDestination(for: MainNavigationDestination.self) { dest in
                     destinationView(dest, path: $serversManagePath)
@@ -840,8 +895,8 @@ public struct AppShellView: View {
                     appState: appState,
                     scope: .files,
                     collapsed: isCollapsed,
-                    onOpenServerSource: { cfg in select(.server(sourceId: cfg.id)) },
-                    onOpenFileSource: { cfg in select(.fileSource(sourceId: cfg.id)) }
+                    onOpenServerSource: { cfg in onSelect(.server(sourceId: cfg.id)) },
+                    onOpenFileSource: { cfg in onSelect(.fileSource(sourceId: cfg.id)) }
                 )
                 .navigationDestination(for: MainNavigationDestination.self) { dest in
                     destinationView(dest, path: $filesManagePath)
@@ -858,7 +913,7 @@ public struct AppShellView: View {
                     appState: appState,
                     sourceId: sourceId,
                     searchTrigger: searchTrigger,
-                    onCloseBranch: { select(.home) },
+                    onCloseBranch: { onSelect(.home) },
                     onNavigate: { binding.wrappedValue.append($0) }
                 )
                 .id(sourceId)
@@ -899,7 +954,7 @@ public struct AppShellView: View {
                 BrowseView(
                     appState: appState,
                     initialSourceId: sourceId,
-                    onBack: { select(.filesManage) }
+                    onBack: { onSelect(.filesManage) }
                 )
                 .id(sourceId)
                 .navigationDestination(for: MainNavigationDestination.self) { dest in
@@ -1468,6 +1523,7 @@ private struct SidebarStatusDot: View {
 /// Collapsed mode renders a `44×44pt` mini cover block.
 private struct ActivePlaybackMiniCard: View {
     let item: QueueItem
+    let isPlaying: Bool
     let collapsed: Bool
     let theme: LexTheme
     let imageCache: ImageCacheService?
@@ -1568,7 +1624,7 @@ private struct ActivePlaybackMiniCard: View {
                         .fill(Color.black.opacity(0.32))
                 )
             }
-            AnimatedWaveformGlyph(color: .white)
+            AnimatedWaveformGlyph(color: .white, isPlaying: isPlaying)
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -1580,8 +1636,10 @@ private struct ActivePlaybackMiniCard: View {
 }
 
 /// Lightweight animated equalizer glyph layered over the mini cover.
+/// Stops repeating animations immediately when playback is paused/inactive.
 private struct AnimatedWaveformGlyph: View {
     let color: Color
+    let isPlaying: Bool
     @State private var animating = false
 
     var body: some View {
@@ -1591,15 +1649,20 @@ private struct AnimatedWaveformGlyph: View {
                     .fill(color)
                     .frame(width: 2.5, height: barHeight(index))
                     .animation(
-                        .easeInOut(duration: 0.55)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(index) * 0.16),
+                        isPlaying
+                            ? .easeInOut(duration: 0.55)
+                                .repeatForever(autoreverses: true)
+                                .delay(Double(index) * 0.16)
+                            : .easeOut(duration: 0.15),
                         value: animating
                     )
             }
         }
         .frame(width: 16, height: 14)
-        .onAppear { animating = true }
+        .onAppear { animating = isPlaying }
+        .onChange(of: isPlaying) { _, playing in
+            animating = playing
+        }
     }
 
     private func barHeight(_ index: Int) -> CGFloat {

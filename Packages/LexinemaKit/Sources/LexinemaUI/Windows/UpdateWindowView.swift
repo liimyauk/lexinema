@@ -259,22 +259,27 @@ private struct UpdateWindowContent: View {
         VStack(alignment: .leading, spacing: LexSpace.lg) {
             header
 
-            GlassSurface(
-                role: .panel,
-                cornerRadius: theme.cardRadius,
-                padding: EdgeInsets(top: 16, leading: 16, bottom: 16, trailing: 16),
-                color: theme.styledSettingsCard,
-                showShadow: false
-            ) {
-                VStack(alignment: .leading, spacing: LexSpace.md) {
-                    Text(viewModel.headline)
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(theme.palette.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
+            let shape = RoundedRectangle(cornerRadius: theme.cardRadius, style: .continuous)
+            VStack(alignment: .leading, spacing: LexSpace.md) {
+                Text(viewModel.headline)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(theme.palette.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    detail
-                }
+                detail
             }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                shape.fill(theme.isClassic ? theme.palette.settingsCard : theme.styledSettingsCard)
+            }
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(
+                    theme.isClassic ? theme.palette.settingsSeparator : theme.glassBorder,
+                    lineWidth: theme.isClassic ? 1 : 0.6
+                )
+            )
         }
     }
 

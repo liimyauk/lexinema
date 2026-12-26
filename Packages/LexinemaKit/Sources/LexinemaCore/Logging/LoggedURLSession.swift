@@ -45,10 +45,10 @@ public struct LoggedRequestLogger: Sendable {
     /// Log a finished request. 4xx/5xx are WARN (the original treats them as
     /// failures), 2xx/3xx INFO; the status and elapsed time are always kept.
     public func logResponse(method: String, url: URL, statusCode: Int, startedAt: Date) {
+        guard let log = resolvedLog else { return }
         let target = describe(method: method, url: url)
         let elapsed = elapsedSince(startedAt)
         let line = "\(prefix)\(target) \(statusCode) (\(elapsed) ms)"
-        guard let log = resolvedLog else { return }
         if statusCode >= 400 {
             log.warn(subsystem, line)
         } else {

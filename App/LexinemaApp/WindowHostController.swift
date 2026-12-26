@@ -39,6 +39,7 @@ final class WindowHostController: NSObject, WindowHost, NSWindowDelegate {
     private var activePlayerViewModel: PlayerViewModel?
 
     private var mainWindowObservers: [NSObjectProtocol] = []
+    private var placementSaveTask: Task<Void, Never>?
 
     /// Debug flag: pin all windows to the built-in laptop display.
     static var pinToBuiltinScreen: Bool {
@@ -177,34 +178,56 @@ final class WindowHostController: NSObject, WindowHost, NSWindowDelegate {
     private func installMainPlacementObservers(_ window: NSWindow) {
         removeMainPlacementObservers()
         let center = NotificationCenter.default
-        let events: [Notification.Name] = [
+        let debouncedEvents: [Notification.Name] = [
             NSWindow.didMoveNotification,
             NSWindow.didResizeNotification,
-            NSWindow.didEnterFullScreenNotification,
-            NSWindow.didExitFullScreenNotification,
         ]
-        for name in events {
+        for name in debouncedEvents {
             mainWindowObservers.append(
                 center.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
                     guard let self, let window else { return }
                     MainActor.assumeIsolated {
+                        self.scheduleMainPlacementPersist(for: window)
+                    }
+                }
+            )
+        }
+        let immediateEvents: [Notification.Name] = [
+            NSWindow.didEnterFullScreenNotification,
+            NSWindow.didExitFullScreenNotification,
+            NSWindow.willCloseNotification,
+        ]
+        for name in immediateEvents {
+            mainWindowObservers.append(
+                center.addObserver(forName: name, object: window, queue: .main) { [weak self, weak window] _ in
+                    guard let self, let window else { return }
+                    MainActor.assumeIsolated {
+                        self.placementSaveTask?.cancel()
+                        self.placementSaveTask = nil
                         self.persistMainPlacement(for: window)
                     }
                 }
             )
         }
-        mainWindowObservers.append(
-            center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self, weak window] _ in
-                guard let self, let window else { return }
-                MainActor.assumeIsolated {
-                    self.persistMainPlacement(for: window)
-                    UserDefaults.standard.synchronize()
-                }
+    }
+
+    private func scheduleMainPlacementPersist(for window: NSWindow) {
+        placementSaveTask?.cancel()
+        placementSaveTask = Task { @MainActor [weak self, weak window] in
+            do {
+                try await Task.sleep(nanoseconds: 300_000_000)
+            } catch {
+                return
             }
-        )
+            guard !Task.isCancelled, let self, let window else { return }
+            self.placementSaveTask = nil
+            self.persistMainPlacement(for: window)
+        }
     }
 
     private func removeMainPlacementObservers() {
+        placementSaveTask?.cancel()
+        placementSaveTask = nil
         let center = NotificationCenter.default
         for token in mainWindowObservers {
             center.removeObserver(token)

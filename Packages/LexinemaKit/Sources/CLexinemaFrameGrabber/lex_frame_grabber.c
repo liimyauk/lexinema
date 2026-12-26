@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #include <libavcodec/avcodec.h>
@@ -184,6 +185,12 @@ struct LexGrabber {
     _Atomic(int32_t) frame_width;
     _Atomic(int32_t) frame_height;
 
+    // Reusable scaler and RGBA output buffer (accessed under `busy` single-flight guard;
+    // freed in `lex_close_media`).
+    struct SwsContext *sws_ctx;
+    uint8_t *rgba_buf;
+    size_t rgba_buf_cap;
+
     _Atomic(int32_t) source_width;
     _Atomic(int32_t) source_height;
     _Atomic(int64_t) duration_ms;
@@ -223,11 +230,10 @@ LexGrabber *lex_grabber_create(void) {
 
 static void lex_reset_frame_buffers(LexGrabber *g) {
     pthread_mutex_lock(&g->frame_lock);
-    uint8_t *old = atomic_exchange_explicit(&g->frame_rgba, NULL, memory_order_acq_rel);
+    atomic_store_explicit(&g->frame_rgba, NULL, memory_order_release);
     atomic_store_explicit(&g->frame_width, 0, memory_order_release);
     atomic_store_explicit(&g->frame_height, 0, memory_order_release);
     pthread_mutex_unlock(&g->frame_lock);
-    free(old);
 }
 
 static void lex_close_media(LexGrabber *g) {
@@ -235,6 +241,10 @@ static void lex_close_media(LexGrabber *g) {
     if (cc) avcodec_free_context(&cc);
     AVFormatContext *fmt = atomic_exchange_explicit(&g->fmt, NULL, memory_order_acq_rel);
     if (fmt) avformat_close_input(&fmt);
+    if (g->sws_ctx) {
+        sws_freeContext(g->sws_ctx);
+        g->sws_ctx = NULL;
+    }
     atomic_store_explicit(&g->video_stream, NULL, memory_order_release);
     atomic_store_explicit(&g->video_stream_index, -1, memory_order_release);
     atomic_store_explicit(&g->opened, 0, memory_order_release);
@@ -245,6 +255,9 @@ static void lex_close_media(LexGrabber *g) {
     g->subtitle_streams = NULL;
     g->subtitle_stream_count = 0;
     lex_reset_frame_buffers(g);
+    free(g->rgba_buf);
+    g->rgba_buf = NULL;
+    g->rgba_buf_cap = 0;
 }
 
 void lex_grabber_destroy(LexGrabber *handle) {
@@ -257,10 +270,68 @@ void lex_grabber_destroy(LexGrabber *handle) {
 
 // MARK: - AVFormatContext helper
 
-/// Builds the AVDictionary handed to avformat_open_input: HTTP headers plus a
+static bool lex_is_http_url(const char *path) {
+    if (!path) return false;
+    return strncasecmp(path, "http://", 7) == 0 || strncasecmp(path, "https://", 8) == 0;
+}
+
+/// Extracts `User-Agent:` from a CRLF-separated HTTP header blob (case-insensitive)
+/// and writes the remaining headers into `*out_filtered` (caller frees both).
+static void lex_split_user_agent(const char *headers, char **out_ua, char **out_filtered) {
+    *out_ua = NULL;
+    *out_filtered = NULL;
+    if (!headers || headers[0] == '\0') return;
+
+    size_t hlen = strlen(headers);
+    char *filtered = (char *)malloc(hlen + 1);
+    if (!filtered) return;
+    size_t flen = 0;
+
+    const char *p = headers;
+    while (*p != '\0') {
+        const char *eol = strpbrk(p, "\r\n");
+        size_t line_len = eol ? (size_t)(eol - p) : strlen(p);
+        if (line_len > 0) {
+            if (line_len >= 11 && strncasecmp(p, "user-agent:", 11) == 0) {
+                const char *val = p + 11;
+                size_t rem = line_len - 11;
+                while (rem > 0 && (*val == ' ' || *val == '\t')) { val++; rem--; }
+                while (rem > 0 && (val[rem - 1] == ' ' || val[rem - 1] == '\t')) { rem--; }
+                free(*out_ua);
+                *out_ua = NULL;
+                if (rem > 0) {
+                    char *ua = (char *)malloc(rem + 1);
+                    if (ua) {
+                        memcpy(ua, val, rem);
+                        ua[rem] = '\0';
+                        *out_ua = ua;
+                    }
+                }
+            } else {
+                memcpy(filtered + flen, p, line_len);
+                flen += line_len;
+                filtered[flen++] = '\r';
+                filtered[flen++] = '\n';
+            }
+        }
+        if (!eol) break;
+        p = eol;
+        while (*p == '\r' || *p == '\n') p++;
+    }
+
+    filtered[flen] = '\0';
+    if (flen > 0) {
+        *out_filtered = filtered;
+    } else {
+        free(filtered);
+    }
+}
+
+/// Builds the AVDictionary handed to avformat_open_input: HTTP headers, unified
+/// `user_agent`, reconnect & fast-probe tuning for remote HTTP(S) URLs, and a
 /// generous I/O timeout. The dictionary is consumed by avformat_open_input.
-static AVDictionary *lex_make_open_options(const char *headers, int32_t timeout_ms,
-                                           int64_t *out_timeout_ms) {
+static AVDictionary *lex_make_open_options(const char *path, const char *headers,
+                                           int32_t timeout_ms, int64_t *out_timeout_ms) {
     AVDictionary *opts = NULL;
     int64_t timeout = timeout_ms > 0 ? (int64_t)timeout_ms : 5000;
     if (out_timeout_ms) *out_timeout_ms = timeout;
@@ -273,7 +344,22 @@ static AVDictionary *lex_make_open_options(const char *headers, int32_t timeout_
     av_dict_set(&opts, "timeout", timeout_buf, 0);
     av_dict_set(&opts, "rw_timeout", timeout_buf, 0);
 
-    if (headers && headers[0] != '\0') {
+    if (lex_is_http_url(path)) {
+        av_dict_set(&opts, "reconnect", "1", 0);
+        av_dict_set(&opts, "reconnect_streamed", "1", 0);
+        av_dict_set(&opts, "probesize", "1048576", 0);
+        av_dict_set(&opts, "analyzeduration", "1000000", 0);
+
+        char *ua = NULL;
+        char *filtered = NULL;
+        lex_split_user_agent(headers, &ua, &filtered);
+        av_dict_set(&opts, "user_agent", (ua && ua[0] != '\0') ? ua : "Lexinema/1.0.0", 0);
+        if (filtered && filtered[0] != '\0') {
+            av_dict_set(&opts, "headers", filtered, 0);
+        }
+        free(ua);
+        free(filtered);
+    } else if (headers && headers[0] != '\0') {
         av_dict_set(&opts, "headers", headers, 0);
     }
     return opts;
@@ -298,7 +384,7 @@ int32_t lex_grabber_open(LexGrabber *handle, const char *path,
     lex_close_media(handle);
 
     int64_t timeout = 0;
-    AVDictionary *opts = lex_make_open_options(headers, timeout_ms, &timeout);
+    AVDictionary *opts = lex_make_open_options(path, headers, timeout_ms, &timeout);
 
     AVFormatContext *fmt = avformat_alloc_context();
     if (!fmt) {
@@ -366,6 +452,12 @@ int32_t lex_grabber_open(LexGrabber *handle, const char *path,
     // callers can use duration/subtitle paths, and grab() reports -9.
     int vstream = av_find_best_stream(fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     if (vstream >= 0) {
+        // Skip demuxing/buffering all non-video streams (audio/subtitles/attachments).
+        for (unsigned i = 0; i < fmt->nb_streams; i++) {
+            if ((int)i != vstream && fmt->streams[i]) {
+                fmt->streams[i]->discard = AVDISCARD_ALL;
+            }
+        }
         AVStream *st = fmt->streams[vstream];
         const AVCodec *decoder = avcodec_find_decoder(st->codecpar->codec_id);
         if (decoder) {
@@ -378,8 +470,23 @@ int32_t lex_grabber_open(LexGrabber *handle, const char *path,
                 lex_interrupt_state_disarm(&handle->interrupt_state);
                 return LEX_ERR_ALLOC;
             }
-            if (avcodec_parameters_to_context(cc, st->codecpar) < 0 ||
-                avcodec_open2(cc, decoder, NULL) < 0) {
+            if (avcodec_parameters_to_context(cc, st->codecpar) < 0) {
+                avcodec_free_context(&cc);
+                avformat_close_input(&fmt);
+                free(handle->subtitle_streams);
+                handle->subtitle_streams = NULL;
+                handle->subtitle_stream_count = 0;
+                lex_interrupt_state_disarm(&handle->interrupt_state);
+                return LEX_ERR_OPEN;
+            }
+            // Fast thumbnail decode tuning: slice threading (no frame-delay buffering),
+            // keyframes only, skip loop filter.
+            cc->thread_count = 2;
+            cc->thread_type = FF_THREAD_SLICE;
+            cc->skip_frame = AVDISCARD_NONKEY;
+            cc->skip_loop_filter = AVDISCARD_ALL;
+            cc->flags2 |= AV_CODEC_FLAG2_FAST;
+            if (avcodec_open2(cc, decoder, NULL) < 0) {
                 avcodec_free_context(&cc);
                 avformat_close_input(&fmt);
                 free(handle->subtitle_streams);
@@ -476,22 +583,24 @@ static int32_t lex_decode_until(AVFormatContext *fmt, AVCodecContext *cc,
         if (lex_interrupt_cb(ist)) { result = LEX_ERR_BUSY; break; }
 
         int rr = av_read_frame(fmt, pkt);
+        int draining = 0;
         if (rr == AVERROR_EOF) {
-            result = last_before ? LEX_OK : LEX_ERR_NO_FRAME;
-            break;
-        }
-        if (rr < 0) {
+            draining = 1;
+        } else if (rr < 0) {
             result = (rr == AVERROR_EXIT) ? LEX_ERR_BUSY : LEX_ERR_NO_FRAME;
             break;
-        }
-        if (pkt->stream_index != vstream->index) {
+        } else if (pkt->stream_index != vstream->index) {
             av_packet_unref(pkt);
             continue;
         }
 
-        int sr = avcodec_send_packet(cc, pkt);
-        av_packet_unref(pkt);
+        int sr = avcodec_send_packet(cc, draining ? NULL : pkt);
+        if (!draining) av_packet_unref(pkt);
         if (sr < 0 && sr != AVERROR(EAGAIN)) {
+            if (draining) {
+                result = last_before ? LEX_OK : LEX_ERR_NO_FRAME;
+                break;
+            }
             // A corrupt packet is not fatal: keep scanning.
             packets_without_frame++;
             if (packets_without_frame >= 1024) { result = LEX_ERR_NO_FRAME; break; }
@@ -515,25 +624,34 @@ static int32_t lex_decode_until(AVFormatContext *fmt, AVCodecContext *cc,
                 // asked for — including the very first frame and a backward
                 // seek that lands precisely on the target keyframe (where
                 // `last_before` is still NULL). Success; never report BUSY.
-                AVFrame *keep = av_frame_clone(frame);
+                AVFrame *keep = av_frame_alloc();
                 if (!keep) { result = LEX_ERR_ALLOC; break; }
+                av_frame_move_ref(keep, frame);
                 *out_frame = keep;
                 result = LEX_OK;
                 goto done;
             }
             // Track the closest frame before the target for end-of-stream
             // clamping (a target at/past the last frame returns that frame,
-            // like `ffmpeg -ss`).
+            // like `ffmpeg -ss`), reusing `last_before` allocation via move_ref.
             if (frame_us >= last_before_us) {
-                AVFrame *clone = av_frame_clone(frame);
-                if (!clone) { result = LEX_ERR_ALLOC; break; }
-                av_frame_free(&last_before);
-                last_before = clone;
+                if (!last_before) {
+                    last_before = av_frame_alloc();
+                    if (!last_before) { result = LEX_ERR_ALLOC; break; }
+                } else {
+                    av_frame_unref(last_before);
+                }
+                av_frame_move_ref(last_before, frame);
                 last_before_us = frame_us;
+            } else {
+                av_frame_unref(frame);
             }
-            av_frame_unref(frame);
         }
         if (result == LEX_ERR_ALLOC) break;
+        if (draining) {
+            result = last_before ? LEX_OK : LEX_ERR_NO_FRAME;
+            break;
+        }
         if (!got) {
             packets_without_frame++;
             if (packets_without_frame >= 1024) { result = LEX_ERR_NO_FRAME; break; }
@@ -559,34 +677,34 @@ done:
 
 // MARK: - Sws scaling into RGBA8888
 
-/// Allocates `width * height * 4` bytes and converts `frame` into packed
-/// RGBA8888 (stride == width * 4). Returns NULL on failure.
-static uint8_t *lex_convert_to_rgba(AVFrame *frame, int32_t width, int32_t height) {
-    if (width <= 0 || height <= 0) return NULL;
+/// Scales `frame` into the handle's reusable packed RGBA8888 buffer (stride == width * 4),
+/// caching `SwsContext` across grabs. Returns NULL on failure.
+static uint8_t *lex_convert_to_rgba(LexGrabber *g, AVFrame *frame, int32_t width, int32_t height) {
+    if (!g || width <= 0 || height <= 0) return NULL;
     size_t bytes = (size_t)width * (size_t)height * 4u;
     if (bytes == 0 || bytes / 4u / (size_t)width != (size_t)height) return NULL;
 
-    uint8_t *dst = (uint8_t *)malloc(bytes);
-    if (!dst) return NULL;
-
-    struct SwsContext *sws = sws_getContext(
-        frame->width, frame->height, (enum AVPixelFormat)frame->format,
-        width, height, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
-    if (!sws) {
-        free(dst);
-        return NULL;
+    if (g->rgba_buf_cap < bytes || !g->rgba_buf) {
+        lex_reset_frame_buffers(g);
+        uint8_t *nb = (uint8_t *)realloc(g->rgba_buf, bytes);
+        if (!nb) return NULL;
+        g->rgba_buf = nb;
+        g->rgba_buf_cap = bytes;
     }
 
-    uint8_t *dst_data[4] = { dst, NULL, NULL, NULL };
+    struct SwsContext *sws = sws_getCachedContext(
+        g->sws_ctx,
+        frame->width, frame->height, (enum AVPixelFormat)frame->format,
+        width, height, AV_PIX_FMT_RGBA, SWS_BILINEAR, NULL, NULL, NULL);
+    if (!sws) return NULL;
+    g->sws_ctx = sws;
+
+    uint8_t *dst_data[4] = { g->rgba_buf, NULL, NULL, NULL };
     int dst_linesize[4] = { width * 4, 0, 0, 0 };
     int scaled = sws_scale(sws, (const uint8_t *const *)frame->data,
                            frame->linesize, 0, frame->height, dst_data, dst_linesize);
-    sws_freeContext(sws);
-    if (scaled <= 0) {
-        free(dst);
-        return NULL;
-    }
-    return dst;
+    if (scaled <= 0) return NULL;
+    return g->rgba_buf;
 }
 
 int32_t lex_grabber_grab(LexGrabber *handle, int64_t ts_ms,
@@ -670,7 +788,7 @@ int32_t lex_grabber_grab(LexGrabber *handle, int64_t ts_ms,
         return LEX_ERR_BAD_FRAME;
     }
 
-    uint8_t *rgba = lex_convert_to_rgba(picked, out_w, out_h);
+    uint8_t *rgba = lex_convert_to_rgba(handle, picked, out_w, out_h);
     av_frame_free(&picked);
     if (!rgba) {
         lex_interrupt_state_disarm(&handle->interrupt_state);
@@ -679,13 +797,13 @@ int32_t lex_grabber_grab(LexGrabber *handle, int64_t ts_ms,
     }
 
     // Publish atomically under the frame lock so frame_pixels()/width/height
-    // readers always see a consistent triple.
+    // readers always see a consistent triple. The buffer itself is owned by
+    // `handle->rgba_buf` and reused across grabs until `lex_close_media`.
     pthread_mutex_lock(&handle->frame_lock);
-    uint8_t *old = atomic_exchange_explicit(&handle->frame_rgba, rgba, memory_order_acq_rel);
+    atomic_store_explicit(&handle->frame_rgba, rgba, memory_order_release);
     atomic_store_explicit(&handle->frame_width, out_w, memory_order_release);
     atomic_store_explicit(&handle->frame_height, out_h, memory_order_release);
     pthread_mutex_unlock(&handle->frame_lock);
-    free(old);
 
     lex_interrupt_state_disarm(&handle->interrupt_state);
     atomic_store_explicit(&handle->busy, 0, memory_order_release);
@@ -769,7 +887,7 @@ char *lex_subtitle_extract(const char *path, const char *headers,
     LexInterruptState ist;
     lex_interrupt_state_arm(&ist, &interrupt_flag, lex_monotonic_ms() + timeout);
 
-    AVDictionary *opts = lex_make_open_options(headers, timeout_ms, NULL);
+    AVDictionary *opts = lex_make_open_options(path, headers, timeout_ms, NULL);
     AVFormatContext *fmt = avformat_alloc_context();
     if (!fmt) {
         av_dict_free(&opts);

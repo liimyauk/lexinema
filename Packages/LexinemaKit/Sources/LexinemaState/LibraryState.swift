@@ -15,9 +15,15 @@ public final class LibraryState {
     public private(set) var localMovies: [EntryRow] = []
     public private(set) var localSeries: [EntryRow] = []
     public private(set) var localWatching: [QueueItem] = []
+    public private(set) var localLibraryRows: [LibraryEntryRow] = []
+    public private(set) var localFavoriteRows: [LibraryEntryRow] = []
+    public private(set) var localAllRows: [LibraryEntryRow] = []
+    public private(set) var librarySnapshotVersion: Int = 0
     public private(set) var isScraping = false
     public private(set) var scrapePendingCount = 0
     public private(set) var lastScrapeSummary: ScrapeRunSummary?
+
+    @ObservationIgnored private var refreshSeq: Int = 0
 
     // MARK: - Dependencies
 
@@ -71,24 +77,86 @@ public final class LibraryState {
 
     // MARK: - Refresh
 
-    /// Reload local movies, series, watching queue, and pending scrape count from SQLite.
+    private struct LibrarySnapshot: Sendable {
+        let libraryRows: [LibraryEntryRow]
+        let favoriteRows: [LibraryEntryRow]
+        let allRows: [LibraryEntryRow]
+        let movies: [EntryRow]
+        let series: [EntryRow]
+        let watching: [QueueItem]
+        let scrapePendingCount: Int
+    }
+
+    /// Reload local library snapshots, movies, series, watching queue, and pending
+    /// scrape count from SQLite without N+1 `entryById` queries.
     public func refreshLocalLibrary() {
-        let rows = media.libraryRows(topLevelOnly: true, limit: 500)
+        refreshSeq += 1
+        let snapshot = Self.fetchSnapshot(media: media, scrapeQueue: scrapeQueue)
+        applySnapshot(snapshot)
+    }
+
+    /// Asynchronously reload local library snapshots off the main actor, guarding
+    /// against out-of-order writes via `refreshSeq`.
+    public func refreshLocalLibraryAsync() {
+        refreshSeq += 1
+        let seq = refreshSeq
+        let mediaRepo = media
+        let scrapeRepo = scrapeQueue
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let snapshot = Self.fetchSnapshot(media: mediaRepo, scrapeQueue: scrapeRepo)
+            await MainActor.run { [weak self] in
+                guard let self, self.refreshSeq == seq else { return }
+                self.applySnapshot(snapshot)
+            }
+        }
+    }
+
+    /// Awaitable variant of `refreshLocalLibraryAsync()` used during cold-start bootstrap.
+    func refreshLocalLibraryAndWait() async {
+        refreshSeq += 1
+        let seq = refreshSeq
+        let mediaRepo = media
+        let scrapeRepo = scrapeQueue
+        let snapshot = await Task.detached(priority: .userInitiated) {
+            Self.fetchSnapshot(media: mediaRepo, scrapeQueue: scrapeRepo)
+        }.value
+        guard refreshSeq == seq else { return }
+        applySnapshot(snapshot)
+    }
+
+    private func applySnapshot(_ snapshot: LibrarySnapshot) {
+        localLibraryRows = snapshot.libraryRows
+        localFavoriteRows = snapshot.favoriteRows
+        localAllRows = snapshot.allRows
+        localMovies = snapshot.movies
+        localSeries = snapshot.series
+        localWatching = snapshot.watching
+        scrapePendingCount = snapshot.scrapePendingCount
+        librarySnapshotVersion += 1
+    }
+
+    private nonisolated static func fetchSnapshot(
+        media: MediaRepository,
+        scrapeQueue: ScrapeQueueRepository
+    ) -> LibrarySnapshot {
+        let libraryRows = media.libraryRows(topLevelOnly: true, limit: 1000)
+        let favoriteRows = media.libraryRows(topLevelOnly: false, favorite: true, limit: 200)
+        let allRows = media.libraryRows(topLevelOnly: false, limit: 1000)
+
         var movies: [EntryRow] = []
         var series: [EntryRow] = []
-        for row in rows {
-            guard let entry = media.entryById(row.entryId) else { continue }
-            if entry.kind == "series" {
+        movies.reserveCapacity(libraryRows.count)
+        for row in libraryRows {
+            let entry = entryRow(from: row)
+            if row.kind == "series" {
                 series.append(entry)
             } else {
                 movies.append(entry)
             }
         }
-        localMovies = movies
-        localSeries = series
 
         let watchingRows = media.libraryRows(topLevelOnly: false, watching: true, limit: 100)
-        localWatching = watchingRows.compactMap { row -> QueueItem? in
+        let watching = watchingRows.compactMap { row -> QueueItem? in
             guard let remoteKey = row.remoteKey, !remoteKey.isEmpty else { return nil }
             let target: StreamTarget
             if remoteKey.hasPrefix("http://") || remoteKey.hasPrefix("https://") {
@@ -111,41 +179,82 @@ public final class LibraryState {
         }
 
         let counts = scrapeQueue.statusCounts()
-        scrapePendingCount = counts[ScrapeStatus.pending.rawValue] ?? 0
+        let pending = counts[ScrapeStatus.pending.rawValue] ?? 0
+
+        return LibrarySnapshot(
+            libraryRows: libraryRows,
+            favoriteRows: favoriteRows,
+            allRows: allRows,
+            movies: movies,
+            series: series,
+            watching: watching,
+            scrapePendingCount: pending
+        )
+    }
+
+    private nonisolated static func entryRow(from row: LibraryEntryRow) -> EntryRow {
+        EntryRow(
+            id: row.entryId,
+            kind: row.kind,
+            tmdbId: row.tmdbId,
+            title: row.title,
+            year: row.year,
+            communityRating: row.rating,
+            overview: row.overview,
+            posterRef: row.posterRef,
+            backdropRef: row.backdropRef,
+            parentEntryId: row.parentEntryId,
+            indexNumber: row.indexNumber,
+            runtimeMs: row.runtimeMs,
+            addedAt: row.addedAt
+        )
     }
 
     // MARK: - Local scanning & Scraping
 
-    /// Scan a local directory source and enqueue newly discovered playable files.
+    /// Scan a local directory source off the main actor and enqueue newly
+    /// discovered playable files in a single SQLite transaction.
     @discardableResult
     public func enqueueLocalScan(source: SourceConfig) async -> Int {
         guard source.kind == .local, let sourceRowId = Int(source.id) else { return 0 }
-        let local = LocalSource(config: source)
-        var enqueued = 0
-        var stack = local.rootPaths
+        let queueRepo = scrapeQueue
+        let enqueued = await Task.detached(priority: .utility) {
+            let local = LocalSource(config: source)
+            var stack = local.rootPaths
+            var batch: [ScrapeEnqueueItem] = []
+            let fm = FileManager.default
+            let isoStyle = Date.ISO8601FormatStyle()
 
-        while let dir = stack.popLast() {
-            guard let entries = try? await local.list(dir) else { continue }
-            for entry in entries {
-                if entry.isDir {
-                    stack.append(entry.path)
-                } else if entry.playable {
-                    let attrs = try? FileManager.default.attributesOfItem(atPath: entry.path)
-                    let size = (attrs?[.size] as? NSNumber)?.intValue
-                    let modDate = (attrs?[.modificationDate] as? Date).map {
-                        ISO8601DateFormatter().string(from: $0)
+            while let dir = stack.popLast() {
+                guard let entries = try? await local.list(dir) else { continue }
+                for entry in entries {
+                    if entry.isDir {
+                        stack.append(entry.path)
+                    } else if entry.playable {
+                        let attrs = try? fm.attributesOfItem(atPath: entry.path)
+                        let size = (attrs?[.size] as? NSNumber)?.intValue
+                        let modDate = (attrs?[.modificationDate] as? Date).map {
+                            $0.formatted(isoStyle)
+                        }
+                        batch.append(ScrapeEnqueueItem(
+                            sourceId: sourceRowId,
+                            remoteKey: entry.path,
+                            fileSize: size,
+                            fileModifiedAt: modDate
+                        ))
                     }
-                    scrapeQueue.enqueue(
-                        sourceId: sourceRowId,
-                        remoteKey: entry.path,
-                        fileSize: size,
-                        fileModifiedAt: modDate
-                    )
-                    enqueued += 1
                 }
             }
+
+            if !batch.isEmpty {
+                queueRepo.enqueueBatch(batch)
+            }
+            return batch.count
+        }.value
+
+        if enqueued > 0 {
+            refreshLocalLibraryAsync()
         }
-        refreshLocalLibrary()
         return enqueued
     }
 
@@ -214,8 +323,9 @@ public final class LibraryState {
             )
         }
         if let entryId {
+            applyOptimisticFavorite(entryId: entryId, favorite: favorite)
             media.setFavorite(entryId, favorite)
-            refreshLocalLibrary()
+            refreshLocalLibraryAsync()
         }
         return favorite
     }
@@ -237,10 +347,64 @@ public final class LibraryState {
             )
         }
         if let entryId {
+            applyOptimisticPlayed(entryId: entryId, played: played)
             media.setPlayedFlag(entryId, played)
-            refreshLocalLibrary()
+            refreshLocalLibraryAsync()
         }
         return played
+    }
+
+    private func applyOptimisticFavorite(entryId: Int, favorite: Bool) {
+        var changed = false
+        if let idx = localLibraryRows.firstIndex(where: { $0.entryId == entryId }) {
+            localLibraryRows[idx].favorite = favorite
+            changed = true
+        }
+        var updatedRow: LibraryEntryRow?
+        if let idx = localAllRows.firstIndex(where: { $0.entryId == entryId }) {
+            localAllRows[idx].favorite = favorite
+            updatedRow = localAllRows[idx]
+            changed = true
+        }
+        if favorite {
+            if !localFavoriteRows.contains(where: { $0.entryId == entryId }),
+               let row = updatedRow ?? localLibraryRows.first(where: { $0.entryId == entryId }) {
+                localFavoriteRows.insert(row, at: 0)
+                changed = true
+            }
+        } else {
+            let before = localFavoriteRows.count
+            localFavoriteRows.removeAll(where: { $0.entryId == entryId })
+            if localFavoriteRows.count != before { changed = true }
+        }
+        if changed {
+            librarySnapshotVersion += 1
+        }
+    }
+
+    private func applyOptimisticPlayed(entryId: Int, played: Bool) {
+        var changed = false
+        if let idx = localLibraryRows.firstIndex(where: { $0.entryId == entryId }) {
+            localLibraryRows[idx].played = played
+            changed = true
+        }
+        if let idx = localAllRows.firstIndex(where: { $0.entryId == entryId }) {
+            localAllRows[idx].played = played
+            changed = true
+        }
+        if let idx = localFavoriteRows.firstIndex(where: { $0.entryId == entryId }) {
+            localFavoriteRows[idx].played = played
+            changed = true
+        }
+        if played {
+            let key = "entry:\(entryId)"
+            let before = localWatching.count
+            localWatching.removeAll(where: { $0.key == key })
+            if localWatching.count != before { changed = true }
+        }
+        if changed {
+            librarySnapshotVersion += 1
+        }
     }
 
     public func revealInFinder(path: String) {

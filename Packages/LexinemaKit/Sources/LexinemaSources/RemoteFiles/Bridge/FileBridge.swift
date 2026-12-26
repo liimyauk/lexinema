@@ -194,35 +194,36 @@ public actor FileBridge {
         return FileBridgeResponse(statusCode: statusCode, headers: headers, body: stream)
     }
 
-    /// Streams `length` bytes starting at `start` in 1 MiB chunks.
+    /// Streams `length` bytes starting at `start` in 1 MiB chunks using a bounded
+    /// async prefetch buffer (max 3 x 1 MiB chunks in flight) with backpressure.
     private static func makeReadStream(
         reader: any RemoteFileReader,
         start: Int64,
         length: Int64
     ) -> AsyncThrowingStream<Data, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task {
-                var offset = start
-                var remaining = length
-                do {
-                    while remaining > 0 {
-                        if Task.isCancelled { break }
-                        let want = Int(min(remaining, Int64(Self.chunkSize)))
-                        let chunk = try await reader.read(offset: offset, length: want)
-                        if chunk.isEmpty { break }
-                        continuation.yield(chunk)
-                        offset += Int64(chunk.count)
-                        remaining -= Int64(chunk.count)
-                    }
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
-            continuation.onTermination = { _ in
-                task.cancel()
+        let buffer = BoundedPrefetchBuffer(
+            reader: reader,
+            startOffset: start,
+            totalLength: length,
+            maxBufferedChunks: 3
+        )
+        final class StreamCancellationToken: Sendable {
+            let buffer: BoundedPrefetchBuffer
+            init(buffer: BoundedPrefetchBuffer) { self.buffer = buffer }
+            deinit {
+                let buffer = self.buffer
+                Task { await buffer.cancel() }
             }
         }
+        let token = StreamCancellationToken(buffer: buffer)
+        return AsyncThrowingStream(unfolding: {
+            try await withTaskCancellationHandler {
+                try await token.buffer.next()
+            } onCancel: {
+                let buffer = token.buffer
+                Task { await buffer.cancel() }
+            }
+        })
     }
 
     /// Parses `bytes=start-end`, `bytes=start-`, or suffix `bytes=-N`.
@@ -299,5 +300,132 @@ public actor FileBridge {
             }
         }
         return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Bounded async producer-consumer buffer with backpressure for `FileBridge` streams.
+/// Caps in-flight prefetched chunks (default 3 x 1 MiB) so paused or slow consumers
+/// never cause unbounded memory growth.
+private actor BoundedPrefetchBuffer {
+    private let reader: any RemoteFileReader
+    private let startOffset: Int64
+    private let totalLength: Int64
+    private let maxBufferedChunks: Int
+
+    private var queue: [Data] = []
+    private var finished = false
+    private var failure: Error?
+    private var cancelled = false
+    private var started = false
+    private var producerTask: Task<Void, Never>?
+
+    private var consumerWaiter: CheckedContinuation<Data?, Error>?
+    private var producerWaiter: CheckedContinuation<Void, Never>?
+
+    init(
+        reader: any RemoteFileReader,
+        startOffset: Int64,
+        totalLength: Int64,
+        maxBufferedChunks: Int = 3
+    ) {
+        self.reader = reader
+        self.startOffset = startOffset
+        self.totalLength = totalLength
+        self.maxBufferedChunks = max(1, maxBufferedChunks)
+    }
+
+    func next() async throws -> Data? {
+        if cancelled { return nil }
+        if !started {
+            started = true
+            producerTask = Task { [weak self] in
+                await self?.runProducer()
+            }
+        }
+        if !queue.isEmpty {
+            let chunk = queue.removeFirst()
+            if let waiter = producerWaiter {
+                producerWaiter = nil
+                waiter.resume()
+            }
+            return chunk
+        }
+        if let failure {
+            self.failure = nil
+            throw failure
+        }
+        if finished {
+            return nil
+        }
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, Error>) in
+            consumerWaiter = cont
+        }
+    }
+
+    func cancel() {
+        cancelled = true
+        finished = true
+        queue.removeAll()
+        producerTask?.cancel()
+        producerTask = nil
+        if let waiter = producerWaiter {
+            producerWaiter = nil
+            waiter.resume()
+        }
+        if let waiter = consumerWaiter {
+            consumerWaiter = nil
+            waiter.resume(returning: nil)
+        }
+    }
+
+    private func runProducer() async {
+        var offset = startOffset
+        var remaining = totalLength
+        do {
+            while remaining > 0 {
+                if cancelled || Task.isCancelled { break }
+                while queue.count >= maxBufferedChunks && !cancelled && !Task.isCancelled {
+                    await withCheckedContinuation { cont in
+                        producerWaiter = cont
+                    }
+                }
+                if cancelled || Task.isCancelled { break }
+                let want = Int(min(remaining, Int64(FileBridge.chunkSize)))
+                let chunk = try await reader.read(offset: offset, length: want)
+                if cancelled || Task.isCancelled { break }
+                if chunk.isEmpty { break }
+                offset += Int64(chunk.count)
+                remaining -= Int64(chunk.count)
+                if let waiter = consumerWaiter {
+                    consumerWaiter = nil
+                    waiter.resume(returning: chunk)
+                } else {
+                    queue.append(chunk)
+                }
+            }
+            finishProducer(error: nil)
+        } catch {
+            if cancelled || Task.isCancelled {
+                finishProducer(error: nil)
+            } else {
+                finishProducer(error: error)
+            }
+        }
+    }
+
+    private func finishProducer(error: Error?) {
+        finished = true
+        producerTask = nil
+        if let error {
+            if let waiter = consumerWaiter {
+                consumerWaiter = nil
+                waiter.resume(throwing: error)
+            } else {
+                failure = error
+            }
+        } else if let waiter = consumerWaiter {
+            consumerWaiter = nil
+            waiter.resume(returning: nil)
+        }
     }
 }

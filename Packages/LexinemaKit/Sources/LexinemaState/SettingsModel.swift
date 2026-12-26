@@ -37,6 +37,10 @@ public final class SettingsModel {
     @ObservationIgnored private let proxyService: ProxyService
     @ObservationIgnored private var isHydrating = false
     @ObservationIgnored private var writeTail: (id: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored private var debouncedWrites: [String: (sleepTask: Task<Void, Never>, operation: @MainActor () async -> Void)] = [:]
+    @ObservationIgnored private var cachedBlockRules: [String] = []
+
+    private static let writeDebounceNanoseconds: UInt64 = 180_000_000
 
     /// Invoked whenever `language` changes (after `S.useLanguage(...)` is updated).
     @ObservationIgnored public var onLanguageChanged: (@MainActor (L10nLanguage) -> Void)?
@@ -109,7 +113,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != sidebarWidth else { return }
-            enqueueWrite { [store] in await store.setSidebarWidth(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keySidebarWidth) { [store] in
+                await store.setSidebarWidth(clamped)
+            }
         }
     }
 
@@ -208,7 +214,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != volume else { return }
-            enqueueWrite { [store] in await store.setVolume(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keyVolume) { [store] in
+                await store.setVolume(clamped)
+            }
         }
     }
 
@@ -292,7 +300,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != playbackSpeed else { return }
-            enqueueWrite { [store] in await store.setPlaybackSpeed(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keyPlaybackSpeed) { [store] in
+                await store.setPlaybackSpeed(clamped)
+            }
         }
     }
 
@@ -320,7 +330,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != playerSubtitleScale else { return }
-            enqueueWrite { [store] in await store.setPlayerSubtitleScale(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keyPlayerSubtitleScale) { [store] in
+                await store.setPlayerSubtitleScale(clamped)
+            }
         }
     }
 
@@ -410,7 +422,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != danmakuFontSize else { return }
-            enqueueWrite { [store] in await store.setDanmakuFontSize(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keyDanmakuFontSize) { [store] in
+                await store.setDanmakuFontSize(clamped)
+            }
         }
     }
 
@@ -422,7 +436,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != danmakuOpacity else { return }
-            enqueueWrite { [store] in await store.setDanmakuOpacity(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keyDanmakuOpacity) { [store] in
+                await store.setDanmakuOpacity(clamped)
+            }
         }
     }
 
@@ -434,7 +450,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != danmakuArea else { return }
-            enqueueWrite { [store] in await store.setDanmakuArea(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keyDanmakuArea) { [store] in
+                await store.setDanmakuArea(clamped)
+            }
         }
     }
 
@@ -446,7 +464,9 @@ public final class SettingsModel {
                 return
             }
             guard !isHydrating, oldValue != danmakuSpeed else { return }
-            enqueueWrite { [store] in await store.setDanmakuSpeed(clamped) }
+            enqueueDebouncedWrite(key: SettingsStore.keyDanmakuSpeed) { [store] in
+                await store.setDanmakuSpeed(clamped)
+            }
         }
     }
 
@@ -500,19 +520,20 @@ public final class SettingsModel {
 
     public var danmakuBlockRules: String {
         didSet {
+            if oldValue != danmakuBlockRules {
+                cachedBlockRules = Self.parseBlockRules(danmakuBlockRules)
+            }
             guard !isHydrating, oldValue != danmakuBlockRules else { return }
             let next = danmakuBlockRules
-            enqueueWrite { [store] in await store.setDanmakuBlockRules(next) }
+            enqueueDebouncedWrite(key: SettingsStore.keyDanmakuBlockRules) { [store] in
+                await store.setDanmakuBlockRules(next)
+            }
         }
     }
 
     /// Snapshot passed into `DanmakuFilter` / `DanmakuSession`.
     public var danmakuSettings: DanmakuSettings {
-        let rules = danmakuBlockRules
-            .components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        return DanmakuSettings(
+        DanmakuSettings(
             enabled: danmakuEnabled,
             fontSize: danmakuFontSize,
             opacity: danmakuOpacity,
@@ -524,7 +545,7 @@ public final class SettingsModel {
             showFixed: danmakuShowFixed,
             showColored: danmakuShowColored,
             conversion: danmakuConversion,
-            blockRules: rules
+            blockRules: cachedBlockRules
         )
     }
 
@@ -922,8 +943,16 @@ public final class SettingsModel {
         searchHistory = []
     }
 
-    /// Await all queued lazy-write tasks (used by tests and `prepareQuit()`).
+    /// Await all queued and debounced lazy-write tasks (used by tests and `prepareQuit()`).
     public func flushPendingWrites() async {
+        if !debouncedWrites.isEmpty {
+            let pending = debouncedWrites
+            debouncedWrites.removeAll()
+            for (_, entry) in pending {
+                entry.sleepTask.cancel()
+                enqueueWrite(entry.operation)
+            }
+        }
         while let tail = writeTail?.task {
             await tail.value
         }
@@ -955,6 +984,22 @@ public final class SettingsModel {
         onLanguageChanged?(resolved)
     }
 
+    private func enqueueDebouncedWrite(key: String, _ operation: @escaping @MainActor () async -> Void) {
+        debouncedWrites[key]?.sleepTask.cancel()
+        let sleepTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: Self.writeDebounceNanoseconds)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            if let entry = self.debouncedWrites.removeValue(forKey: key) {
+                self.enqueueWrite(entry.operation)
+            }
+        }
+        debouncedWrites[key] = (sleepTask: sleepTask, operation: operation)
+    }
+
     private func enqueueWrite(_ operation: @escaping @MainActor () async -> Void) {
         let prev = writeTail?.task
         let id = UUID()
@@ -966,6 +1011,14 @@ public final class SettingsModel {
             }
         }
         writeTail = (id, task)
+    }
+
+    private static func parseBlockRules(_ raw: String) -> [String] {
+        guard !raw.isEmpty else { return [] }
+        return raw
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     private static func boolRaw(_ raw: Any?, fallback: Bool) -> Bool {

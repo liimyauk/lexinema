@@ -68,11 +68,14 @@ public final class SourcesState {
     @ObservationIgnored public let catalogService: RemoteMediaCatalogService
     @ObservationIgnored public let fileBridge: FileBridgeServer
     @ObservationIgnored public let httpTransport: any HTTPTransport
+    @ObservationIgnored public let mediaServerClients: MediaServerClients?
     @ObservationIgnored public let log: AppLog?
 
     @ObservationIgnored private var liveSources: [String: any MediaSource] = [:]
     @ObservationIgnored private var inflightServerViewsIds: Set<String> = []
     @ObservationIgnored private var activePlexAuthService: PlexPinAuthService?
+    @ObservationIgnored private var sessionExtrasCache: [String: [String: String]] = [:]
+    @ObservationIgnored private let proxyStateBox: SourcesProxyStateBox
 
     public init(
         repository: SourcesRepository,
@@ -82,6 +85,7 @@ public final class SourcesState {
         catalogService: RemoteMediaCatalogService,
         fileBridge: FileBridgeServer,
         httpTransport: any HTTPTransport = URLSessionHTTPTransport(),
+        mediaServerClients: MediaServerClients? = nil,
         log: AppLog? = nil
     ) {
         self.repository = repository
@@ -91,7 +95,30 @@ public final class SourcesState {
         self.catalogService = catalogService
         self.fileBridge = fileBridge
         self.httpTransport = httpTransport
+        self.mediaServerClients = mediaServerClients
         self.log = log
+        self.proxyStateBox = SourcesProxyStateBox(
+            SourcesProxySnapshot(
+                mode: settings.proxyMode,
+                systemProxy: settings.systemProxy,
+                host: settings.proxyHost,
+                port: settings.proxyPort,
+                username: settings.proxyUsername
+            )
+        )
+    }
+
+    /// Refresh the thread-safe proxy snapshot read by per-source HTTP transports.
+    public func syncProxySnapshot() {
+        proxyStateBox.set(
+            SourcesProxySnapshot(
+                mode: settings.proxyMode,
+                systemProxy: settings.systemProxy,
+                host: settings.proxyHost,
+                port: settings.proxyPort,
+                username: settings.proxyUsername
+            )
+        )
     }
 
     // MARK: - Key contract helpers
@@ -170,11 +197,23 @@ public final class SourcesState {
     /// without a valid `"source:..."` `credential_ref`, and hydrating username /
     /// session extra from `SettingsStore` and passwords from `SecureStore`.
     public func load() async {
+        syncProxySnapshot()
         let rows = repository.all()
-        var loaded: [SourceConfig] = []
-        var rowMap: [String: Int] = [:]
-        var reauth = Set<String>()
-        loaded.reserveCapacity(rows.count)
+
+        struct PreparedSourceRow {
+            let rowId: Int
+            let resolvedId: String
+            let kind: SourceKind
+            let name: String
+            let address: String
+            let username: String
+            let extra: [String: String]
+            let needsReauth: Bool
+        }
+
+        var prepared: [PreparedSourceRow] = []
+        prepared.reserveCapacity(rows.count)
+        var nonLocalIds: [String] = []
 
         for row in rows {
             guard let rowId = row.id else { continue }
@@ -209,35 +248,71 @@ public final class SourcesState {
                 repository.update(latestRow.copyWith(remoteUserId: userId))
             }
 
-            // Local sources have no password; skip Keychain access.
-            let password: String
-            if kind == .local {
-                password = ""
-            } else {
-                password = await secrets.read(Self.sourcePasswordKey(for: resolvedId)) ?? ""
+            if kind != .local {
+                nonLocalIds.append(resolvedId)
             }
-
-            let config = SourceConfig(
-                id: resolvedId,
+            prepared.append(PreparedSourceRow(
+                rowId: rowId,
+                resolvedId: resolvedId,
                 kind: kind,
                 name: row.name,
                 address: address,
                 username: username,
-                password: password,
-                extra: extra
-            )
-            loaded.append(config)
-            rowMap[resolvedId] = rowId
-            if row.needsReauth {
-                reauth.insert(resolvedId)
-            }
-            if config.kind.isServer {
-                let live = makeSourceInstance(for: config)
-                liveSources[resolvedId] = live
-                await registry.register(sourceId: resolvedId, source: live)
+                extra: extra,
+                needsReauth: row.needsReauth
+            ))
+        }
+
+        // Read all non-local Keychain passwords concurrently.
+        let secretStore = secrets
+        var passwordsById: [String: String] = [:]
+        passwordsById.reserveCapacity(nonLocalIds.count)
+        if !nonLocalIds.isEmpty {
+            await withTaskGroup(of: (String, String).self) { group in
+                for id in nonLocalIds {
+                    let key = Self.sourcePasswordKey(for: id)
+                    group.addTask {
+                        let pw = await secretStore.read(key) ?? ""
+                        return (id, pw)
+                    }
+                }
+                for await (id, pw) in group {
+                    passwordsById[id] = pw
+                }
             }
         }
 
+        var loaded: [SourceConfig] = []
+        loaded.reserveCapacity(prepared.count)
+        var rowMap: [String: Int] = [:]
+        var reauth = Set<String>()
+        var nextExtrasCache: [String: [String: String]] = [:]
+
+        for item in prepared {
+            let password = item.kind == .local ? "" : (passwordsById[item.resolvedId] ?? "")
+            let config = SourceConfig(
+                id: item.resolvedId,
+                kind: item.kind,
+                name: item.name,
+                address: item.address,
+                username: item.username,
+                password: password,
+                extra: item.extra
+            )
+            loaded.append(config)
+            rowMap[item.resolvedId] = item.rowId
+            nextExtrasCache[item.resolvedId] = item.extra
+            if item.needsReauth {
+                reauth.insert(item.resolvedId)
+            }
+            if config.kind.isServer {
+                let live = makeSourceInstance(for: config)
+                liveSources[item.resolvedId] = live
+                await registry.register(sourceId: item.resolvedId, source: live)
+            }
+        }
+
+        sessionExtrasCache = nextExtrasCache
         sources = loaded
         sourceRowIds = rowMap
         needsReauthIds = reauth
@@ -262,6 +337,7 @@ public final class SourcesState {
             try await secrets.write(Self.sourcePasswordKey(for: configId), saved.password)
         }
 
+        sessionExtrasCache[configId] = saved.extra
         sources.append(saved)
         if saved.kind.isServer {
             let live = makeSourceInstance(for: saved)
@@ -308,6 +384,7 @@ public final class SourcesState {
         await registry.remove(sourceId: configId)
         await catalogService.invalidate(configId)
 
+        sessionExtrasCache[configId] = updated.extra
         sources[index] = updated
         if updated.kind.isServer {
             let live = makeSourceInstance(for: updated)
@@ -335,6 +412,7 @@ public final class SourcesState {
         await registry.remove(sourceId: id)
         await catalogService.invalidate(id)
 
+        sessionExtrasCache.removeValue(forKey: id)
         onlineStatus.removeValue(forKey: id)
         errorMap.removeValue(forKey: id)
         needsReauthIds.remove(id)
@@ -382,6 +460,42 @@ public final class SourcesState {
     /// Delete a shared cross-source account token (`source.account.<accountRef>`).
     public func deleteAccountToken(_ accountRef: String) async {
         await settings.store.removeValue(Self.sourceAccountKey(for: accountRef))
+    }
+
+    // MARK: - Lightweight session persistence (no reconnect / no UI redraw)
+
+    /// Persist refreshed server session fields (`accessToken`, `userId`, etc.)
+    /// in place without closing the live source connection, invalidating catalog
+    /// caches, or mutating the `@Observable` `sources` array.
+    public func persistSessionExtra(sourceId: String, extra: [String: String]) {
+        guard !extra.isEmpty else { return }
+        let baseExtra = sessionExtrasCache[sourceId]
+            ?? sources.first(where: { $0.id == sourceId })?.extra
+            ?? [:]
+        var merged = baseExtra
+        for (key, value) in extra {
+            merged[key] = value
+        }
+        guard merged != baseExtra else { return }
+        sessionExtrasCache[sourceId] = merged
+
+        if let rowId = rowId(for: sourceId),
+           let latestRow = repository.byId(rowId),
+           SourceKind.fromString(latestRow.type).isServer,
+           let userId = merged["userId"],
+           !userId.isEmpty,
+           latestRow.remoteUserId != userId {
+            repository.update(latestRow.copyWith(remoteUserId: userId))
+        }
+
+        let sessionKey = Self.sourceSessionKey(for: sourceId)
+        if let data = try? JSONSerialization.data(withJSONObject: merged, options: [.sortedKeys]),
+           let json = String(data: data, encoding: .utf8) {
+            let store = settings.store
+            Task {
+                await store.setValue(sessionKey, json)
+            }
+        }
     }
 
     // MARK: - Reauth & Cache invalidation
@@ -582,12 +696,43 @@ public final class SourcesState {
         case .nfs:
             return NfsSource(config: config, bridge: fileBridge, log: log)
         case .emby, .jellyfin:
-            return JellyfinEmbySource(config: config, transport: httpTransport, log: log)
+            return JellyfinEmbySource(config: config, transport: serverTransport(for: config), log: log)
         case .plex:
-            return PlexSource(config: config, transport: httpTransport, log: log)
+            return PlexSource(config: config, transport: serverTransport(for: config), log: log)
         case .remoteFiles:
             return LocalSource(config: config)
         }
+    }
+
+    private func serverTransport(for config: SourceConfig) -> any HTTPTransport {
+        guard let clients = mediaServerClients else {
+            return httpTransport
+        }
+        syncProxySnapshot()
+        let userAgent = LexinemaHTTP.userAgent(for: config.extra)
+        let sourceProxyMode = SourceProxyMode.fromWire(config.extra["proxyMode"])
+        let proxyOverride: (@Sendable () -> ProxySettings?)?
+        if sourceProxyMode == .follow {
+            proxyOverride = nil
+        } else {
+            let box = proxyStateBox
+            proxyOverride = {
+                let snap = box.get()
+                return ProxyService.effectiveProxy(
+                    mode: snap.mode,
+                    sourceOverride: sourceProxyMode,
+                    systemProxy: snap.systemProxy,
+                    host: snap.host,
+                    port: snap.port,
+                    username: snap.username
+                )
+            }
+        }
+        return clients.create(
+            subsystem: AppLog.source(config.kind.wire),
+            proxyOverride: proxyOverride,
+            userAgentOverride: userAgent
+        )
     }
 
     private func writeSourcePrefKeys(for config: SourceConfig) async {
@@ -682,5 +827,34 @@ public final class SourcesState {
             sortOrder: sortOrder,
             connectionsJson: connectionsJson
         )
+    }
+}
+
+private struct SourcesProxySnapshot: Sendable {
+    var mode: ProxyMode
+    var systemProxy: ProxySettings
+    var host: String
+    var port: Int
+    var username: String
+}
+
+private final class SourcesProxyStateBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var snapshot: SourcesProxySnapshot
+
+    init(_ snapshot: SourcesProxySnapshot) {
+        self.snapshot = snapshot
+    }
+
+    func get() -> SourcesProxySnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshot
+    }
+
+    func set(_ newValue: SourcesProxySnapshot) {
+        lock.lock()
+        defer { lock.unlock() }
+        snapshot = newValue
     }
 }

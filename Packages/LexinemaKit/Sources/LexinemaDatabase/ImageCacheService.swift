@@ -12,6 +12,8 @@ import LexinemaCore
 public final class ImageCacheService: @unchecked Sendable {
     public static let dirName = "lexinemaImageCache"
     public static let defaultMaxBytes = SettingsStore.defaultImageCacheMaxBytes
+    /// Number of dirty read-hit timestamps buffered before a batched DB transaction flush.
+    public static let dirtyTouchFlushThreshold = 32
 
     public let supportDir: URL
     public let settings: SettingsStore?
@@ -21,6 +23,9 @@ public final class ImageCacheService: @unchecked Sendable {
     private let log: DbLog?
     private let lock = NSLock()
     private var databaseHandle: ImageCacheDatabase?
+    private var metaByKey: [String: ImageCacheMeta] = [:]
+    private var cachedTotalBytes: Int = 0
+    private var dirtyTouches: [Int: Int] = [:]
 
     public init(
         supportDir: URL,
@@ -51,8 +56,11 @@ public final class ImageCacheService: @unchecked Sendable {
     /// The open cache database (must call `open()` first).
     public var database: ImageCacheDatabase {
         get throws {
-            guard let databaseHandle else { throw ImageCacheError.notOpened }
-            return databaseHandle
+            lock.lock()
+            let handle = databaseHandle
+            lock.unlock()
+            guard let handle else { throw ImageCacheError.notOpened }
+            return handle
         }
     }
 
@@ -65,28 +73,118 @@ public final class ImageCacheService: @unchecked Sendable {
             supportDir.appendingPathComponent(ImageCacheDatabase.dbFileName).path,
             log: log
         )
+        let rows = db.allMetaRows()
+        var index: [String: ImageCacheMeta] = [:]
+        index.reserveCapacity(rows.count)
+        var total = 0
+        for row in rows {
+            if let existing = index[row.key] {
+                if row.touched >= existing.touched {
+                    total -= existing.length
+                    index[row.key] = row
+                    total += row.length
+                }
+            } else {
+                index[row.key] = row
+                total += row.length
+            }
+        }
+        db.touchOverlay = { [weak self] in
+            guard let self else { return [:] }
+            self.lock.lock()
+            let snapshot = self.dirtyTouches
+            self.lock.unlock()
+            return snapshot
+        }
         lock.lock()
         databaseHandle = db
+        metaByKey = index
+        cachedTotalBytes = max(0, total)
+        dirtyTouches.removeAll()
         lock.unlock()
     }
 
-    public var count: Int { (try? database.count()) ?? 0 }
-    public var totalBytes: Int { (try? database.totalBytes()) ?? 0 }
+    public var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return databaseHandle == nil ? 0 : metaByKey.count
+    }
+
+    public var totalBytes: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return databaseHandle == nil ? 0 : cachedTotalBytes
+    }
 
     /// Read and touch (`touched` = the original's last access time).
+    ///
+    /// Hot path uses the in-memory index with zero SQLite queries; read-hit
+    /// timestamps are debounced and flushed in a single transaction once
+    /// `dirtyTouchFlushThreshold` is reached, or on `flushTouches()`/`close()`.
     public func get(_ key: String, touch: Bool = true) throws -> URL? {
-        let db = try database
-        guard let object = db.find(key) else { return nil }
-        let file = supportDir.appendingPathComponent(object.relativePath)
-        if !FileManager.default.fileExists(atPath: file.path) {
-            // Row without a file: drop the row, like the original.
-            db.remove(key)
+        lock.lock()
+        guard let db = databaseHandle else {
+            lock.unlock()
+            throw ImageCacheError.notOpened
+        }
+        guard let meta = metaByKey[key] else {
+            lock.unlock()
             return nil
         }
+        lock.unlock()
+
+        let file = supportDir.appendingPathComponent(meta.relativePath)
+        if !FileManager.default.fileExists(atPath: file.path) {
+            // Row without a file: drop from memory index and DB, like the original.
+            lock.lock()
+            if let current = metaByKey[key], current.id == meta.id {
+                metaByKey.removeValue(forKey: key)
+                cachedTotalBytes = max(0, cachedTotalBytes - current.length)
+                dirtyTouches.removeValue(forKey: current.id)
+            }
+            lock.unlock()
+            db.removeByIds([meta.id])
+            return nil
+        }
+
         if touch {
-            db.touch(key, touchedMs: Int(clock().timeIntervalSince1970 * 1000))
+            let nowMs = Int(clock().timeIntervalSince1970 * 1000)
+            var shouldFlush = false
+            lock.lock()
+            if var current = metaByKey[key], current.id == meta.id {
+                current.touched = nowMs
+                metaByKey[key] = current
+                dirtyTouches[meta.id] = nowMs
+                shouldFlush = dirtyTouches.count >= Self.dirtyTouchFlushThreshold
+            }
+            lock.unlock()
+            if shouldFlush {
+                flushTouches()
+            }
         }
         return file
+    }
+
+    /// Flush buffered read-hit `touched` timestamps in a single transaction.
+    public func flushTouches() {
+        lock.lock()
+        guard let db = databaseHandle, !dirtyTouches.isEmpty else {
+            lock.unlock()
+            return
+        }
+        let snapshot = dirtyTouches
+        lock.unlock()
+
+        let updates = snapshot.map { (id: $0.key, touched: $0.value) }
+        db.touchBatch(updates)
+
+        lock.lock()
+        for (id, flushedTimestamp) in snapshot {
+            if dirtyTouches[id] == flushedTimestamp {
+                dirtyTouches.removeValue(forKey: id)
+            }
+        }
+        lock.unlock()
     }
 
     /// Store one image; returns the written file URL.
@@ -110,34 +208,70 @@ public final class ImageCacheService: @unchecked Sendable {
         try bytes.write(to: file, options: .atomic)
 
         let relativePath = "\(Self.dirName)/\(name)"
-        if let existing = db.find(key) {
+        lock.lock()
+        let previous = metaByKey[key]
+        lock.unlock()
+        if let existing = previous {
             // Key reuse: remove the old file so no orphan remains.
-            let previous = supportDir.appendingPathComponent(existing.relativePath)
-            if previous.path != file.path, FileManager.default.fileExists(atPath: previous.path) {
-                try? FileManager.default.removeItem(at: previous)
+            let previousURL = supportDir.appendingPathComponent(existing.relativePath)
+            if previousURL.path != file.path, FileManager.default.fileExists(atPath: previousURL.path) {
+                try? FileManager.default.removeItem(at: previousURL)
             }
         }
-        db.upsert(ImageCacheObject(
+        let nowMs = Int(clock().timeIntervalSince1970 * 1000)
+        let newId = db.upsertReturningId(ImageCacheObject(
             url: url,
             key: key,
             relativePath: relativePath,
             eTag: eTag,
             validTill: validTillMs,
-            touched: Int(clock().timeIntervalSince1970 * 1000),
+            touched: nowMs,
             length: bytes.count
         ))
+        if let newId {
+            lock.lock()
+            let old = metaByKey.updateValue(
+                ImageCacheMeta(
+                    id: newId,
+                    key: key,
+                    relativePath: relativePath,
+                    validTill: validTillMs,
+                    touched: nowMs,
+                    length: bytes.count
+                ),
+                forKey: key
+            )
+            if let old {
+                cachedTotalBytes = max(0, cachedTotalBytes - old.length + bytes.count)
+                if old.id != newId {
+                    dirtyTouches.removeValue(forKey: old.id)
+                }
+            } else {
+                cachedTotalBytes += bytes.count
+            }
+            dirtyTouches.removeValue(forKey: newId)
+            lock.unlock()
+        }
         try prune()
         return file
     }
 
     public func remove(_ key: String) throws {
         let db = try database
-        guard let object = db.find(key) else { return }
-        let file = supportDir.appendingPathComponent(object.relativePath)
+        lock.lock()
+        let removed = metaByKey.removeValue(forKey: key)
+        if let removed {
+            cachedTotalBytes = max(0, cachedTotalBytes - removed.length)
+            dirtyTouches.removeValue(forKey: removed.id)
+        }
+        lock.unlock()
+
+        guard let meta = removed else { return }
+        let file = supportDir.appendingPathComponent(meta.relativePath)
         if FileManager.default.fileExists(atPath: file.path) {
             try? FileManager.default.removeItem(at: file)
         }
-        db.remove(key)
+        db.removeByIds([meta.id])
     }
 
     /// Evict least-recently-touched objects over the limit; returns the count removed.
@@ -145,13 +279,24 @@ public final class ImageCacheService: @unchecked Sendable {
     public func prune(maxBytes: Int? = nil) throws -> Int {
         let db = try database
         let limit = maxBytes ?? effectiveMaxBytes
-        var total = db.totalBytes()
-        // Short-circuit when under the limit (avoids a full scan + sort).
-        if total <= limit { return 0 }
-        var removed = 0
-        for object in db.oldestFirst() {
+
+        lock.lock()
+        if cachedTotalBytes <= limit {
+            lock.unlock()
+            return 0
+        }
+        let sorted = metaByKey.values.sorted {
+            if $0.touched != $1.touched { return $0.touched < $1.touched }
+            return $0.id < $1.id
+        }
+        var total = cachedTotalBytes
+        lock.unlock()
+
+        var evictedIds: [Int] = []
+        var evictedEntries: [ImageCacheMeta] = []
+        for meta in sorted {
             if total <= limit { break }
-            let file = supportDir.appendingPathComponent(object.relativePath)
+            let file = supportDir.appendingPathComponent(meta.relativePath)
             if FileManager.default.fileExists(atPath: file.path) {
                 do {
                     try FileManager.default.removeItem(at: file)
@@ -159,30 +304,53 @@ public final class ImageCacheService: @unchecked Sendable {
                     continue
                 }
             }
-            db.remove(object.key ?? "")
-            total -= object.length ?? 0
-            removed += 1
+            evictedIds.append(meta.id)
+            evictedEntries.append(meta)
+            total -= meta.length
         }
-        return removed
+
+        guard !evictedIds.isEmpty else { return 0 }
+        lock.lock()
+        for meta in evictedEntries {
+            if let current = metaByKey[meta.key], current.id == meta.id {
+                metaByKey.removeValue(forKey: meta.key)
+                cachedTotalBytes = max(0, cachedTotalBytes - current.length)
+                dirtyTouches.removeValue(forKey: current.id)
+            }
+        }
+        lock.unlock()
+        db.removeByIds(evictedIds)
+        return evictedIds.count
     }
 
     /// Clear the whole cache (Settings "Clear image cache").
     public func clear() throws {
         let db = try database
-        for object in db.objects() {
-            let file = supportDir.appendingPathComponent(object.relativePath)
-            if FileManager.default.fileExists(atPath: file.path) {
-                try? FileManager.default.removeItem(at: file)
+        lock.lock()
+        metaByKey.removeAll()
+        dirtyTouches.removeAll()
+        cachedTotalBytes = 0
+        lock.unlock()
+
+        db.removeAll()
+        let dir = directory
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) {
+            for name in names {
+                try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
             }
-            db.remove(object.key ?? "")
         }
     }
 
     public func close() {
+        flushTouches()
         lock.lock()
-        databaseHandle?.close()
+        let db = databaseHandle
         databaseHandle = nil
+        metaByKey.removeAll()
+        dirtyTouches.removeAll()
+        cachedTotalBytes = 0
         lock.unlock()
+        db?.close()
     }
 
     // MARK: - Extension sniffing

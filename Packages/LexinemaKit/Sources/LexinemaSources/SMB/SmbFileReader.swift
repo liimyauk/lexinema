@@ -28,13 +28,14 @@ public final class SmbFileReader: RemoteFileReader, Sendable {
     public func read(offset: Int64, length: Int) async throws -> Data {
         guard length > 0, offset >= 0 else { return Data() }
         var out = Data()
+        out.reserveCapacity(length)
         var position = UInt64(offset)
         var remaining = length
         while remaining > 0 {
             let count = min(remaining, chunkSize)
-            let result = try await client.read(fileId: fileId, offset: position, length: UInt32(count))
+            let result = try await client.readData(fileId: fileId, offset: position, length: UInt32(count))
             if result.data.isEmpty { break }
-            out.append(contentsOf: result.data)
+            out.append(result.data)
             position += UInt64(result.data.count)
             remaining -= result.data.count
             if result.dataRemaining == 0 && result.data.count < count {

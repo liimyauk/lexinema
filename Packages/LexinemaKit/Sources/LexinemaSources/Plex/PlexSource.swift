@@ -64,7 +64,7 @@ public actor PlexSource: MediaSource {
         }
         let transport = await api.currentTransport()
         if !stored.isEmpty {
-            if let alive = await probePlexAddresses(stored, transport: transport, token: token) {
+            if let alive = await probePlexAddressesConcurrently(stored, transport: transport, token: token) {
                 resolvedServerBase = alive
                 return alive
             }
@@ -75,7 +75,7 @@ public actor PlexSource: MediaSource {
         for server in resources where server.isServer {
             let fresh = planFromResources(server.connections.map(\.uri), preferred: plan.preferred)
             if fresh.candidates.isEmpty { continue }
-            if let alive = await probePlexAddresses(fresh.ordered, transport: transport, token: token) {
+            if let alive = await probePlexAddressesConcurrently(fresh.ordered, transport: transport, token: token) {
                 if let serverToken = server.accessToken, !serverToken.isEmpty {
                     token = serverToken
                 }

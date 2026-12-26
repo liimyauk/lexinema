@@ -102,20 +102,24 @@ public extension HTTPTransport {
 public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
     private let session: URLSession
     private let ownsSession: Bool
+    public let userAgent: String
 
-    public init(session: URLSession) {
+    public init(session: URLSession, userAgent: String = LexinemaHTTP.defaultUserAgent) {
         self.session = session
         self.ownsSession = false
+        self.userAgent = userAgent
     }
 
-    public init(configuration: URLSessionConfiguration) {
+    public init(configuration: URLSessionConfiguration, userAgent: String = LexinemaHTTP.defaultUserAgent) {
         self.session = URLSession(configuration: configuration)
         self.ownsSession = true
+        self.userAgent = userAgent
     }
 
     public convenience init(
         proxy: ProxySettings? = nil,
-        timeout: TimeInterval = 20
+        timeout: TimeInterval = 20,
+        userAgent: String = LexinemaHTTP.defaultUserAgent
     ) {
         let base = URLSessionConfiguration.default
         let config: URLSessionConfiguration
@@ -125,17 +129,22 @@ public final class URLSessionHTTPTransport: HTTPTransport, @unchecked Sendable {
             config = (base.copy() as? URLSessionConfiguration) ?? base
             config.timeoutIntervalForRequest = timeout
         }
-        self.init(configuration: config)
+        self.init(configuration: config, userAgent: userAgent)
     }
 
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
-        let (data, response) = try await session.data(for: request.toURLRequest())
+        var urlRequest = request.toURLRequest()
+        let hasExplicitUserAgent = request.headers.keys.contains { $0.lowercased() == "user-agent" }
+        if !hasExplicitUserAgent && !userAgent.isEmpty {
+            urlRequest.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        let (data, response) = try await session.data(for: urlRequest)
         return HTTPResponse.from(data: data, response: response)
     }
 
     deinit {
         if ownsSession {
-            session.invalidateAndCancel()
+            session.finishTasksAndInvalidate()
         }
     }
 }

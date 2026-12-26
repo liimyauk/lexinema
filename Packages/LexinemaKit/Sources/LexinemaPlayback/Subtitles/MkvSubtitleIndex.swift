@@ -116,8 +116,14 @@ public final class MkvSubtitleIndex: Sendable {
     /// Opens a local MKV file and enumerates all text subtitle tracks.
     public static func open(path: String) async throws -> MkvSubtitleIndex {
         let reader = try FileRandomAccessReader(path: path)
-        let tracks = try await parseTracksFromReader(reader)
-        return MkvSubtitleIndex(path: path, tracks: tracks, readerFactory: { try FileRandomAccessReader(path: path) })
+        do {
+            let tracks = try await parseTracksFromReader(reader)
+            await reader.close()
+            return MkvSubtitleIndex(path: path, tracks: tracks, readerFactory: { try FileRandomAccessReader(path: path) })
+        } catch {
+            await reader.close()
+            throw error
+        }
     }
 
     /// Opens an abstract `RandomAccessReader` and enumerates all text subtitle tracks.
@@ -140,37 +146,113 @@ public final class MkvSubtitleIndex: Sendable {
             throw MkvSubtitleIndexError("no reader available for sampling")
         }
         let rawReader = try readerFactory()
-        let reader = BufferedEBMLReader(reader: rawReader)
         let closeWhenDone = path != nil
-        defer {
+        do {
+            let reader = BufferedEBMLReader(reader: rawReader)
+            let firstId = try await reader.readId()
+            guard firstId == EBML.ebmlHeader else {
+                throw MkvSubtitleIndexError("not a matroska file")
+            }
+            let headerSize = try await reader.readSize()
+            reader.skip(headerSize)
+
+            var cues: [SubtitleCue] = []
+            while !reader.isEOF {
+                let el = try await reader.readId()
+                if el < 0 { break }
+                let size = try await reader.readSize()
+                if el == EBML.cluster {
+                    try await Self.collectCluster(reader: reader, clusterSize: size, track: track, cues: &cues, maxCues: maxCues)
+                    if maxCues > 0 && cues.count >= maxCues { break }
+                    continue
+                }
+                if el == EBML.segment {
+                    continue
+                }
+                reader.skip(size)
+            }
             if closeWhenDone {
-                Task { await rawReader.close() }
+                await rawReader.close()
             }
+            return IndexedSubtitleCues.sampled(track: track, parsed: cues)
+        } catch {
+            if closeWhenDone {
+                await rawReader.close()
+            }
+            throw error
+        }
+    }
+
+    /// Single-pass multi-track cue sampler for unlabeled subtitle language detection.
+    /// Scans Clusters once for all requested `tracks`, stopping early when every track
+    /// reaches `maxCuesPerTrack` (when `> 0`) or `maxScanBytes` (when `> 0`) is scanned.
+    public func sampleCues(
+        tracks: [IndexedSubtitleTrack],
+        maxCuesPerTrack: Int = 12,
+        maxScanBytes: Int = 256 * 1024 * 1024
+    ) async -> [Int: [SubtitleCue]] {
+        guard !tracks.isEmpty, let readerFactory else { return [:] }
+        var targetTracks: [Int: IndexedSubtitleTrack] = Dictionary(minimumCapacity: tracks.count)
+        for track in tracks {
+            let blockId = Self.blockTrackId(for: track.trackNumber)
+            if targetTracks[blockId] == nil {
+                targetTracks[blockId] = track
+            }
+        }
+        guard !targetTracks.isEmpty else { return [:] }
+
+        let rawReader: any RandomAccessReader
+        do {
+            rawReader = try readerFactory()
+        } catch {
+            return [:]
+        }
+        let closeWhenDone = path != nil
+        var result: [Int: [SubtitleCue]] = [:]
+
+        do {
+            let reader = BufferedEBMLReader(reader: rawReader)
+            let firstId = try await reader.readId()
+            guard firstId == EBML.ebmlHeader else {
+                if closeWhenDone { await rawReader.close() }
+                return [:]
+            }
+            let headerSize = try await reader.readSize()
+            reader.skip(headerSize)
+
+            let scanStart = reader.position
+            while !reader.isEOF && !targetTracks.isEmpty {
+                if maxScanBytes > 0 && (reader.position - scanStart) >= maxScanBytes {
+                    break
+                }
+                let el = try await reader.readId()
+                if el < 0 { break }
+                let size = try await reader.readSize()
+                if el == EBML.cluster {
+                    try await Self.collectClusterMulti(
+                        reader: reader,
+                        clusterSize: size,
+                        targetTracks: &targetTracks,
+                        cuesByTrack: &result,
+                        maxCuesPerTrack: maxCuesPerTrack,
+                        scanStart: scanStart,
+                        maxScanBytes: maxScanBytes
+                    )
+                    continue
+                }
+                if el == EBML.segment {
+                    continue
+                }
+                reader.skip(size)
+            }
+        } catch {
+            // Return whatever partial samples were collected before the read error.
         }
 
-        let firstId = try await reader.readId()
-        guard firstId == EBML.ebmlHeader else {
-            throw MkvSubtitleIndexError("not a matroska file")
+        if closeWhenDone {
+            await rawReader.close()
         }
-        let headerSize = try await reader.readSize()
-        reader.skip(headerSize)
-
-        var cues: [SubtitleCue] = []
-        while !reader.isEOF {
-            let el = try await reader.readId()
-            if el < 0 { break }
-            let size = try await reader.readSize()
-            if el == EBML.cluster {
-                try await Self.collectCluster(reader: reader, clusterSize: size, track: track, cues: &cues, maxCues: maxCues)
-                if maxCues > 0 && cues.count >= maxCues { break }
-                continue
-            }
-            if el == EBML.segment {
-                continue
-            }
-            reader.skip(size)
-        }
-        return IndexedSubtitleCues.sampled(track: track, parsed: cues)
+        return result
     }
 
     // MARK: - Track Parsing
@@ -321,23 +403,59 @@ public final class MkvSubtitleIndex: Sendable {
         cues: inout [SubtitleCue],
         maxCues: Int
     ) async throws {
+        var targets: [Int: IndexedSubtitleTrack] = [blockTrackId(for: track.trackNumber): track]
+        var byTrack: [Int: [SubtitleCue]] = [track.trackNumber: cues]
+        cues = []
+        try await collectClusterMulti(
+            reader: reader,
+            clusterSize: clusterSize,
+            targetTracks: &targets,
+            cuesByTrack: &byTrack,
+            maxCuesPerTrack: maxCues,
+            scanStart: 0,
+            maxScanBytes: 0
+        )
+        cues = byTrack[track.trackNumber] ?? []
+    }
+
+    private static func collectClusterMulti(
+        reader: BufferedEBMLReader,
+        clusterSize: Int,
+        targetTracks: inout [Int: IndexedSubtitleTrack],
+        cuesByTrack: inout [Int: [SubtitleCue]],
+        maxCuesPerTrack: Int,
+        scanStart: Int,
+        maxScanBytes: Int
+    ) async throws {
         let end = clusterSize < 0 ? -1 : reader.position + clusterSize
         var clusterBaseMs = 0
-        while !reader.isEOF && (end < 0 || reader.position < end) {
+        while !reader.isEOF && (end < 0 || reader.position < end) && !targetTracks.isEmpty {
+            if maxScanBytes > 0 && (reader.position - scanStart) >= maxScanBytes {
+                return
+            }
             let el = try await reader.readId()
             if el < 0 { break }
             let size = try await reader.readSize()
             if el == EBML.simpleBlock {
-                if let cue = try await parseBlock(reader: reader, blockSize: size, track: track, clusterBaseMs: clusterBaseMs, isSimple: true) {
-                    cues.append(cue)
-                    if maxCues > 0 && cues.count >= maxCues { return }
+                if let hit = try await parseBlock(
+                    reader: reader,
+                    blockSize: size,
+                    targetTracks: targetTracks,
+                    clusterBaseMs: clusterBaseMs,
+                    isSimple: true
+                ) {
+                    recordCue(hit, targetTracks: &targetTracks, cuesByTrack: &cuesByTrack, maxCuesPerTrack: maxCuesPerTrack)
                 }
                 continue
             }
             if el == EBML.blockGroup {
-                if let cue = try await parseBlockGroup(reader: reader, groupSize: size, track: track, clusterBaseMs: clusterBaseMs) {
-                    cues.append(cue)
-                    if maxCues > 0 && cues.count >= maxCues { return }
+                if let hit = try await parseBlockGroup(
+                    reader: reader,
+                    groupSize: size,
+                    targetTracks: targetTracks,
+                    clusterBaseMs: clusterBaseMs
+                ) {
+                    recordCue(hit, targetTracks: &targetTracks, cuesByTrack: &cuesByTrack, maxCuesPerTrack: maxCuesPerTrack)
                 }
                 continue
             }
@@ -349,34 +467,52 @@ public final class MkvSubtitleIndex: Sendable {
         }
     }
 
+    private static func recordCue(
+        _ hit: (blockId: Int, trackNumber: Int, cue: SubtitleCue),
+        targetTracks: inout [Int: IndexedSubtitleTrack],
+        cuesByTrack: inout [Int: [SubtitleCue]],
+        maxCuesPerTrack: Int
+    ) {
+        cuesByTrack[hit.trackNumber, default: []].append(hit.cue)
+        if maxCuesPerTrack > 0, let count = cuesByTrack[hit.trackNumber]?.count, count >= maxCuesPerTrack {
+            targetTracks.removeValue(forKey: hit.blockId)
+        }
+    }
+
     private static func parseBlockGroup(
         reader: BufferedEBMLReader,
         groupSize: Int,
-        track: IndexedSubtitleTrack,
+        targetTracks: [Int: IndexedSubtitleTrack],
         clusterBaseMs: Int
-    ) async throws -> SubtitleCue? {
+    ) async throws -> (blockId: Int, trackNumber: Int, cue: SubtitleCue)? {
         let end = reader.position + max(0, groupSize)
-        var cue: SubtitleCue?
+        var hit: (blockId: Int, trackNumber: Int, cue: SubtitleCue)?
         while reader.position < end {
             let el = try await reader.readId()
             if el < 0 { break }
             let size = try await reader.readSize()
             if el == EBML.block {
-                cue = try await parseBlock(reader: reader, blockSize: size, track: track, clusterBaseMs: clusterBaseMs, isSimple: false)
+                hit = try await parseBlock(
+                    reader: reader,
+                    blockSize: size,
+                    targetTracks: targetTracks,
+                    clusterBaseMs: clusterBaseMs,
+                    isSimple: false
+                )
                 continue
             }
             reader.skip(size)
         }
-        return cue
+        return hit
     }
 
     private static func parseBlock(
         reader: BufferedEBMLReader,
         blockSize: Int,
-        track: IndexedSubtitleTrack,
+        targetTracks: [Int: IndexedSubtitleTrack],
         clusterBaseMs: Int,
         isSimple: Bool
-    ) async throws -> SubtitleCue? {
+    ) async throws -> (blockId: Int, trackNumber: Int, cue: SubtitleCue)? {
         guard blockSize > 0 else { return nil }
         let blockStart = reader.position
         let trackId = try await reader.readId()
@@ -385,12 +521,15 @@ public final class MkvSubtitleIndex: Sendable {
             if remaining > 0 { reader.skip(remaining) }
             return nil
         }
-        if trackId != blockTrackId(for: track.trackNumber) || remaining < 3 {
+        guard let track = targetTracks[trackId], remaining >= 3 else {
             if remaining > 0 { reader.skip(remaining) }
             return nil
         }
         let body = try await reader.readBytes(count: remaining)
-        return blockBodyToCue(body: body, track: track, clusterBaseMs: clusterBaseMs, allowKeyframeFlag: isSimple)
+        guard let cue = blockBodyToCue(body: body, track: track, clusterBaseMs: clusterBaseMs, allowKeyframeFlag: isSimple) else {
+            return nil
+        }
+        return (trackId, track.trackNumber, cue)
     }
 
     private static func blockBodyToCue(
@@ -400,34 +539,46 @@ public final class MkvSubtitleIndex: Sendable {
         allowKeyframeFlag: Bool
     ) -> SubtitleCue? {
         guard body.count >= 3 else { return nil }
-        let bytes = [UInt8](body)
-        let rawRel = (Int(bytes[0]) << 8) | Int(bytes[1])
+        let start = body.startIndex
+        let b0 = body[start]
+        let b1 = body[body.index(after: start)]
+        let flags = body[body.index(start, offsetBy: 2)]
+        let rawRel = (Int(b0) << 8) | Int(b1)
         let relMs = rawRel >= 0x8000 ? rawRel - 0x10000 : rawRel
-        let flags = bytes[2]
         if !allowKeyframeFlag && (flags & 0x80) != 0 { return nil }
         if (flags & 0x06) != 0 { return nil } // lacing skipped
 
         let startMs = max(0, clusterBaseMs + relMs)
-        let textData = Data(bytes[3...])
-        let text = String(decoding: textData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let textSlice = body[body.index(start, offsetBy: 3)...]
+        let text = String(decoding: textSlice, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
 
         if track.codecId == IndexedSubtitleTrack.assCodec || track.codecId == IndexedSubtitleTrack.ssaCodec {
-            let fields = text.components(separatedBy: ",")
-            guard fields.count >= 8 else { return nil }
-            let dialogue = "Dialogue: 0,\(assTime(startMs)),\(assTime(startMs + 2000)),\(fields.dropFirst().joined(separator: ","))"
-            return SubtitleParsers.parseAss(dialogue).first
+            guard let dialogueText = extractAssBlockDialogueText(text) else { return nil }
+            let cleaned = SubtitleParsers.stripAssDialogueText(dialogueText)
+            guard !cleaned.isEmpty else { return nil }
+            return SubtitleCue(startMs: startMs, endMs: startMs + 2000, text: cleaned)
         }
 
         return SubtitleCue(startMs: startMs, endMs: startMs + 2500, text: text)
     }
 
-    private static func assTime(_ ms: Int) -> String {
-        let h = ms / 3_600_000
-        let m = (ms % 3_600_000) / 60_000
-        let s = (ms % 60_000) / 1000
-        let cs = (ms % 1000) / 10
-        return String(format: "%d:%02d:%02d.%02d", h, m, s, cs)
+    /// Matroska ASS/SSA block payload format:
+    /// `ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text` (8+ comma-separated
+    /// fields where `Text` begins immediately after the 7th comma and may itself contain commas).
+    private static func extractAssBlockDialogueText(_ payload: String) -> String? {
+        var commas = 0
+        var i = payload.startIndex
+        while i < payload.endIndex {
+            if payload[i] == "," {
+                commas += 1
+                if commas == 7 {
+                    return String(payload[payload.index(after: i)...])
+                }
+            }
+            i = payload.index(after: i)
+        }
+        return nil
     }
 
     private static func blockTrackId(for trackNumber: Int) -> Int {
@@ -442,7 +593,7 @@ public final class MkvSubtitleIndex: Sendable {
 
 /// Buffered EBML reader with O(1) skips over media payloads.
 private final class BufferedEBMLReader {
-    private static let bufferSize = 64 * 1024
+    private static let bufferSize = 512 * 1024
 
     private let reader: any RandomAccessReader
     private var buffer = Data()
@@ -463,7 +614,8 @@ private final class BufferedEBMLReader {
 
         if bufPos > 0 {
             if available > 0 {
-                buffer = Data(buffer[bufPos...])
+                let start = buffer.startIndex
+                buffer.removeSubrange(start..<(start + bufPos))
             } else {
                 buffer.removeAll(keepingCapacity: true)
             }

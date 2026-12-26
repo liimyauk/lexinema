@@ -71,7 +71,6 @@ public final class AppState {
     @ObservationIgnored private let usesDefaultSupportDirectory: Bool
     @ObservationIgnored public let log: AppLog
     @ObservationIgnored public let database: LexinemaDatabase
-    @ObservationIgnored public let imageCacheDatabase: ImageCacheDatabase
     @ObservationIgnored public let imageCache: ImageCacheService
     @ObservationIgnored public let secureStore: SecureStore
     @ObservationIgnored public let settingsStore: SettingsStore
@@ -141,10 +140,6 @@ public final class AppState {
         let db = try LexinemaDatabase.open(dbPath)
         self.database = db
 
-        let imageDbPath = supportDir.appendingPathComponent("lexinemaImageCache.db").path
-        let imgDb = try ImageCacheDatabase.open(imageDbPath)
-        self.imageCacheDatabase = imgDb
-
         let resolvedSecrets = SecureStore(backend: keychainBackend ?? SecurityFrameworkKeychainBackend())
         self.secureStore = resolvedSecrets
 
@@ -190,9 +185,10 @@ public final class AppState {
         let cache = PlaybackCache(log: appLog)
         self.playbackCache = cache
 
+        let proxyBox = ProxySnapshotBox(resolvedSettings.effectiveProxy())
         let clients = MediaServerClients(
-            proxy: resolvedSettings.systemProxy,
-            proxyResolver: { nil },
+            proxy: resolvedSettings.effectiveProxy(),
+            proxyResolver: { proxyBox.get() },
             log: appLog
         )
         self.mediaServerClients = clients
@@ -236,7 +232,7 @@ public final class AppState {
         let revealService = RevealInFileManager(log: appLog)
 
         // Fine-grained domain state objects
-        self.sources = SourcesState(
+        let sourcesState = SourcesState(
             repository: sourcesRepo,
             secrets: resolvedSecrets,
             settings: resolvedSettings,
@@ -244,8 +240,10 @@ public final class AppState {
             catalogService: catalog,
             fileBridge: bridge,
             httpTransport: resolvedTransport,
+            mediaServerClients: httpTransport == nil ? clients : nil,
             log: appLog
         )
+        self.sources = sourcesState
         self.playbackQueue = PlaybackQueueState(windowHost: resolvedHost)
         self.library = LibraryState(
             media: mediaRepo,
@@ -262,6 +260,10 @@ public final class AppState {
         // Wire reactive cross-cutting callbacks
         resolvedSettings.onLanguageChanged = { [weak resolvedHost] _ in
             resolvedHost?.syncTitles()
+        }
+        resolvedSettings.onProxyChanged = { [weak sourcesState] effective in
+            proxyBox.set(effective)
+            sourcesState?.syncProxySnapshot()
         }
         resolvedSettings.onPlaybackCachePolicyChanged = { [weak self] mode, _ in
             guard let self else { return }
@@ -294,7 +296,6 @@ public final class AppState {
         }
         await settingsStore.load()
         settings.hydrateFromStore()
-        await settings.loadSecrets()
         settings.refreshSystemProxy()
 
         if !settings.tmdbApiKey.isEmpty {
@@ -315,28 +316,62 @@ public final class AppState {
         )
         log.info("lexinema.net", settings.systemProxy.describe())
 
-        do {
-            try imageCache.open()
-        } catch {
-            lastBootstrapError = "\(error)"
-            log.warn("lexinema.media", "Image cache open failed: \(error)")
+        // Parallelize independent cold-start subsystems.
+        let imageCacheService = imageCache
+        let identityStore = deviceIdentity
+        let telemetryService = telemetry
+        let updateService = updates
+        let bridge = fileBridge
+        let cache = playbackCache
+        let supportDir = supportDirectory
+        let shouldConfigureCache = settings.cacheMode != .off
+
+        async let secretsTask: Void = settings.loadSecrets()
+        async let sourcesTask: Void = sources.load()
+        async let libraryTask: Void = library.refreshLocalLibraryAndWait()
+        async let imageCacheTask: String? = Task.detached(priority: .userInitiated) {
+            do {
+                try imageCacheService.open()
+                return nil
+            } catch {
+                return "\(error)"
+            }
+        }.value
+        async let identityTask: String = identityStore.ensure()
+        async let telemetryTask: Void = telemetryService.initialize()
+        async let updatesTask: Void = updateService.initialize()
+        async let bridgeTask: String? = {
+            do {
+                try await bridge.start()
+                return nil
+            } catch {
+                return "\(error)"
+            }
+        }()
+        async let playbackCacheTask: Void = {
+            if shouldConfigureCache {
+                _ = await cache.configure(supportDir: supportDir)
+            }
+        }()
+
+        let (_, _, _, imageCacheError, _, _, _, bridgeError, _) = await (
+            secretsTask,
+            sourcesTask,
+            libraryTask,
+            imageCacheTask,
+            identityTask,
+            telemetryTask,
+            updatesTask,
+            bridgeTask,
+            playbackCacheTask
+        )
+
+        if let imageCacheError {
+            lastBootstrapError = imageCacheError
+            log.warn("lexinema.media", "Image cache open failed: \(imageCacheError)")
         }
-
-        _ = await deviceIdentity.ensure()
-        await telemetry.initialize()
-        await updates.initialize()
-
-        await sources.load()
-        library.refreshLocalLibrary()
-
-        do {
-            try await fileBridge.start()
-        } catch {
-            log.warn("lexinema.media", "FileBridge start failed: \(error)")
-        }
-
-        if settings.cacheMode != .off {
-            _ = await playbackCache.configure(supportDir: supportDirectory)
+        if let bridgeError {
+            log.warn("lexinema.media", "FileBridge start failed: \(bridgeError)")
         }
 
         isBootstrapped = true
@@ -438,7 +473,7 @@ public final class AppState {
     // MARK: - Storage & maintenance actions
 
     public func storageUsageSummary() async -> StorageUsageSummary {
-        let imageBytes = imageCacheDatabase.totalBytes()
+        let imageBytes = imageCache.totalBytes
         let playbackBytes = await playbackCache.totalBytes()
         let translationBytes = learningCache.translationBytes()
         let dictCount = learningCache.dictionaryCount()
@@ -507,4 +542,25 @@ public final class AppState {
 private struct NoopServerSegmentsFetcher: ServerSegmentsFetcher {
     func fetch(sourceId: String, itemId: String) async throws -> [MediaSegment] { [] }
     func identity(sourceId: String, itemId: String) async throws -> MediaSegmentLookupIdentity? { nil }
+}
+
+private final class ProxySnapshotBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: ProxySettings
+
+    init(_ value: ProxySettings) {
+        self.value = value
+    }
+
+    func get() -> ProxySettings {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: ProxySettings) {
+        lock.lock()
+        defer { lock.unlock() }
+        value = newValue
+    }
 }

@@ -104,11 +104,21 @@ public struct StreamTarget: Sendable, Equatable, Hashable {
     public var localPath: String?
     public var url: String?
     public var headers: [String: String]
+    public var cacheIdentity: String?
+    public var knownLength: Int64?
 
-    public init(localPath: String? = nil, url: String? = nil, headers: [String: String] = [:]) {
+    public init(
+        localPath: String? = nil,
+        url: String? = nil,
+        headers: [String: String] = [:],
+        cacheIdentity: String? = nil,
+        knownLength: Int64? = nil
+    ) {
         self.localPath = localPath
         self.url = url
         self.headers = headers
+        self.cacheIdentity = cacheIdentity
+        self.knownLength = knownLength
     }
 
     public var isLocal: Bool { localPath != nil }

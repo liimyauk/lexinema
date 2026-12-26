@@ -124,7 +124,7 @@ public final class UserDefaultsPrefsBackend: PrefsBackend, @unchecked Sendable {
     }
 
     public func sync() async {
-        withLockVoid { defaults.synchronize() }
+        // UserDefaults persists asynchronously via cfprefsd; deprecated synchronize() removed.
     }
 
     private func withLockVoid(_ body: () -> Void) {
@@ -163,7 +163,6 @@ public final class UserDefaultsPrefsBackend: PrefsBackend, @unchecked Sendable {
                 }
             }
             defaults.set(true, forKey: marker)
-            defaults.synchronize()
             return migratedAny
         }
     }
@@ -199,6 +198,10 @@ public final class SettingsStore: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: Any] = [:]
     private var loaded = false
+    private var cachedSubtitleStyle: (raw: String, value: SubtitleStyle)?
+    private var cachedPlayerSubtitleStyle: (raw: String, value: PlayerSubtitleStyle)?
+    private var cachedHomeLayout: (raw: String?, value: HomeLayoutConfig)?
+    private var cachedSearchHistory: (raw: String, value: [String])?
 
     // MARK: Defaults
 
@@ -459,6 +462,10 @@ public final class SettingsStore: @unchecked Sendable {
         withLock {
             values = all
             loaded = true
+            cachedSubtitleStyle = nil
+            cachedPlayerSubtitleStyle = nil
+            cachedHomeLayout = nil
+            cachedSearchHistory = nil
         }
     }
 
@@ -491,6 +498,7 @@ public final class SettingsStore: @unchecked Sendable {
                 } else {
                     values.removeValue(forKey: key)
                 }
+                invalidateCacheLocked(forKey: key)
             }
             return same
         }
@@ -499,9 +507,30 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func removeValue(_ key: String) async {
-        let present: Bool = withLock { values.removeValue(forKey: key) != nil }
+        let present: Bool = withLock {
+            let removed = values.removeValue(forKey: key) != nil
+            if removed {
+                invalidateCacheLocked(forKey: key)
+            }
+            return removed
+        }
         if !present { return }
         await backend.remove(key)
+    }
+
+    private func invalidateCacheLocked(forKey key: String) {
+        switch key {
+        case Self.keySubtitleStyle:
+            cachedSubtitleStyle = nil
+        case Self.keyPlayerSubtitleStyle:
+            cachedPlayerSubtitleStyle = nil
+        case Self.keyHomeLayout:
+            cachedHomeLayout = nil
+        case Self.keySearchHistory:
+            cachedSearchHistory = nil
+        default:
+            break
+        }
     }
 
     /// Scoped lock helper — keeps `NSLock` out of async contexts.
@@ -687,7 +716,17 @@ public final class SettingsStore: @unchecked Sendable {
     public func setSubtitleStyle(_ value: String) async { await setValue(Self.keySubtitleStyle, value) }
 
     /// Learner subtitle style (single JSON string key, fixed key order).
-    public var subtitleStyleValue: SubtitleStyle { SubtitleStyle.decode(subtitleStyle) }
+    public var subtitleStyleValue: SubtitleStyle {
+        withLock {
+            let raw = stringValueUnlocked(Self.keySubtitleStyle, "")
+            if let cached = cachedSubtitleStyle, cached.raw == raw {
+                return cached.value
+            }
+            let decoded = SubtitleStyle.decode(raw)
+            cachedSubtitleStyle = (raw, decoded)
+            return decoded
+        }
+    }
     public func setSubtitleStyleValue(_ value: SubtitleStyle) async {
         await setValue(Self.keySubtitleStyle, value.encode())
     }
@@ -712,7 +751,15 @@ public final class SettingsStore: @unchecked Sendable {
 
     /// Player subtitle style (single JSON key).
     public var playerSubtitleStyleValue: PlayerSubtitleStyle {
-        PlayerSubtitleStyle.decode(playerSubtitleStyle)
+        withLock {
+            let raw = stringValueUnlocked(Self.keyPlayerSubtitleStyle, "")
+            if let cached = cachedPlayerSubtitleStyle, cached.raw == raw {
+                return cached.value
+            }
+            let decoded = PlayerSubtitleStyle.decode(raw)
+            cachedPlayerSubtitleStyle = (raw, decoded)
+            return decoded
+        }
     }
     public func setPlayerSubtitleStyleValue(_ value: PlayerSubtitleStyle) async {
         await setValue(Self.keyPlayerSubtitleStyle, value.encode())
@@ -967,23 +1014,8 @@ public final class SettingsStore: @unchecked Sendable {
     /// Parse both the full ISO form and the Sparkle `+0000` date form.
     static func parseISO8601(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Sparkle: `2026-10-15 01:12:08 +0000`
-        let sparkle = DateFormatter()
-        sparkle.locale = Locale(identifier: "en_US_POSIX")
-        sparkle.timeZone = TimeZone(secondsFromGMT: 0)
-        sparkle.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
-        if let date = sparkle.date(from: trimmed) { return date }
-        // Full ISO-8601 (with fractional seconds) and the plain form.
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: trimmed) { return date }
-        iso.formatOptions = [.withInternetDateTime]
-        if let date = iso.date(from: trimmed) { return date }
-        let plain = DateFormatter()
-        plain.locale = Locale(identifier: "en_US_POSIX")
-        plain.timeZone = TimeZone(secondsFromGMT: 0)
-        plain.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        return plain.date(from: trimmed)
+        guard !trimmed.isEmpty else { return nil }
+        return ISO8601Parser.parse(trimmed)
     }
 
     /// Missing → nil; 0/1, bool and the strings "0"/"1"/"true"/"false" all read back.
@@ -1027,8 +1059,18 @@ public final class SettingsStore: @unchecked Sendable {
 
     /// Home layout preference (outside the 57-key contract).
     public var homeLayout: HomeLayoutConfig {
-        let decoded = HomeLayoutConfig.decode(stringOrNil(Self.keyHomeLayout))
-        if !showServerCarousel, decoded.heroSource != .off {
+        let (decoded, showCarousel) = withLock { () -> (HomeLayoutConfig, Bool) in
+            let raw = stringOrNilUnlocked(Self.keyHomeLayout)
+            let parsed: HomeLayoutConfig
+            if let cached = cachedHomeLayout, cached.raw == raw {
+                parsed = cached.value
+            } else {
+                parsed = HomeLayoutConfig.decode(raw)
+                cachedHomeLayout = (raw, parsed)
+            }
+            return (parsed, boolValueUnlocked(Self.keyShowServerCarousel, true))
+        }
+        if !showCarousel, decoded.heroSource != .off {
             return decoded.copyWith(heroSource: .off)
         }
         return decoded
@@ -1082,18 +1124,28 @@ public final class SettingsStore: @unchecked Sendable {
 
     /// Shared global / per-server search history (max 20, newest first).
     public var searchHistory: [String] {
-        let raw = stringValue(Self.keySearchHistory, "")
-        guard !raw.isEmpty else { return [] }
-        guard let data = raw.data(using: .utf8),
-              let decoded = try? JSONSerialization.jsonObject(with: data),
-              let list = decoded as? [Any] else {
-            return []
+        withLock {
+            let raw = stringValueUnlocked(Self.keySearchHistory, "")
+            if let cached = cachedSearchHistory, cached.raw == raw {
+                return cached.value
+            }
+            let parsed: [String]
+            if raw.isEmpty {
+                parsed = []
+            } else if let data = raw.data(using: .utf8),
+                      let decoded = try? JSONSerialization.jsonObject(with: data),
+                      let list = decoded as? [Any] {
+                parsed = list
+                    .map { "\($0)".trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                    .prefix(Self.maxSearchHistory)
+                    .map { $0 }
+            } else {
+                parsed = []
+            }
+            cachedSearchHistory = (raw, parsed)
+            return parsed
         }
-        return list
-            .map { "\($0)".trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .prefix(Self.maxSearchHistory)
-            .map { $0 }
     }
 
     public func addSearchHistory(_ query: String) async {
@@ -1120,10 +1172,11 @@ public final class SettingsStore: @unchecked Sendable {
 
     /// Dart's `bool` coercion: bools, non-zero numbers, "1"/"true" strings.
     private func boolValue(_ key: String, _ fallback: Bool) -> Bool {
-        lock.lock()
-        let value = values[key]
-        lock.unlock()
-        guard let value else { return fallback }
+        withLock { boolValueUnlocked(key, fallback) }
+    }
+
+    private func boolValueUnlocked(_ key: String, _ fallback: Bool) -> Bool {
+        guard let value = values[key] else { return fallback }
         if let n = value as? NSNumber {
             return isCFBoolean(n) ? n.boolValue : (n.doubleValue != 0)
         }
@@ -1156,24 +1209,76 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     private func stringValue(_ key: String, _ fallback: String) -> String {
-        lock.lock()
-        let value = values[key]
-        lock.unlock()
-        guard let value else { return fallback }
+        withLock { stringValueUnlocked(key, fallback) }
+    }
+
+    private func stringValueUnlocked(_ key: String, _ fallback: String) -> String {
+        guard let value = values[key] else { return fallback }
+        if let string = value as? String { return string }
         return "\(value)"
     }
 
     private func stringOrNil(_ key: String) -> String? {
-        lock.lock()
-        let value = values[key]
-        lock.unlock()
-        guard let value else { return nil }
+        withLock { stringOrNilUnlocked(key) }
+    }
+
+    private func stringOrNilUnlocked(_ key: String) -> String? {
+        guard let value = values[key] else { return nil }
+        if let string = value as? String { return string }
         return "\(value)"
     }
 
     private func nonEmptyString(_ key: String) -> String? {
         let value = stringValue(key, "")
         return value.isEmpty ? nil : value
+    }
+}
+
+/// Thread-safe cached date formatters for `SettingsStore.parseISO8601`.
+private enum ISO8601Parser {
+    private static let lock = NSLock()
+
+    private static let sparkleFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+        return formatter
+    }()
+
+    private nonisolated(unsafe) static let isoFractional: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    private nonisolated(unsafe) static let isoPlain: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private static let plainFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        return formatter
+    }()
+
+    static func parse(_ trimmed: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        if trimmed.contains(" ") {
+            if let date = sparkleFormatter.date(from: trimmed) { return date }
+        }
+        if trimmed.contains(".") {
+            if let date = isoFractional.date(from: trimmed) { return date }
+        }
+        if let date = isoPlain.date(from: trimmed) { return date }
+        if let date = isoFractional.date(from: trimmed) { return date }
+        if let date = sparkleFormatter.date(from: trimmed) { return date }
+        return plainFormatter.date(from: trimmed)
     }
 }
 

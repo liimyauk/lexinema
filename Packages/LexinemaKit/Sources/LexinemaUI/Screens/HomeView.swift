@@ -49,8 +49,11 @@ public struct HomeView: View {
     // Hero favorite optimistic overrides
     @State private var heroFavOverrides: [String: Bool] = [:]
 
-    // Cached local recent items (refreshed outside body to avoid SQLite queries during render)
+    // Cached local recent items (built purely in memory from localLibraryRows)
     @State private var cachedLocalRecentItems: [QueueItem] = []
+
+    // Converged derived feed snapshot (recomputed only when inputs change, never in body)
+    @State private var derivedFeed: HomeDerivedFeed = .empty
 
     // Inline quick search state
     @State private var searchQuery = ""
@@ -112,14 +115,28 @@ public struct HomeView: View {
     }
 
     private func refreshLocalRecentItems() {
-        let media = appState.library.media
-        cachedLocalRecentItems = media.libraryRows(topLevelOnly: true, limit: 30).compactMap { row in
-            guard let entry = media.entryById(row.entryId) else { return nil }
-            let version = row.versionId.flatMap { media.versionById($0) }
-            return ServerItemPlaybackHelper.buildLocalQueueItem(
-                entry: entry,
-                version: version,
-                positionMs: row.positionMs
+        cachedLocalRecentItems = appState.library.localLibraryRows.prefix(30).map { row in
+            let target: StreamTarget
+            if let remoteKey = row.remoteKey, !remoteKey.isEmpty {
+                if remoteKey.hasPrefix("http://") || remoteKey.hasPrefix("https://") {
+                    target = StreamTarget(url: remoteKey)
+                } else {
+                    target = StreamTarget(localPath: remoteKey)
+                }
+            } else {
+                target = StreamTarget(localPath: "")
+            }
+            return QueueItem(
+                key: "entry:\(row.entryId)",
+                title: row.title,
+                target: target,
+                posterUrl: row.posterRef,
+                sourceId: row.sourceId.map { "\($0)" },
+                remoteItemId: row.remoteKey,
+                startPosition: row.positionMs > 0 ? TimeInterval(row.positionMs) / 1000.0 : nil,
+                entryKind: row.kind,
+                year: row.year,
+                overview: row.overview
             )
         }
     }
@@ -128,11 +145,19 @@ public struct HomeView: View {
 
     public var body: some View {
         let hasAnySource = !appState.sources.sources.isEmpty
-            || !appState.library.localMovies.isEmpty
-            || !appState.library.localSeries.isEmpty
+            || !appState.library.localLibraryRows.isEmpty
 
         ZStack(alignment: .top) {
-            if !hasAnySource && lockedSourceId == nil && activeTab == 0 {
+            if !appState.isBootstrapped && activeTab == 0 {
+                // Lightweight placeholder prevents onboarding flash during cold launch.
+                VStack(alignment: .leading, spacing: 26) {
+                    Spacer().frame(height: 68)
+                    LoadingSkeletonRow(count: 6, cardWidth: CGFloat(layout.density.posterWidth))
+                    LoadingSkeletonRow(count: 6, cardWidth: CGFloat(layout.density.posterWidth))
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if !hasAnySource && lockedSourceId == nil && activeTab == 0 {
                 onboardingEmptyState
             } else if activeTab == 2 {
                 inlineSearchView
@@ -149,11 +174,30 @@ public struct HomeView: View {
             HomeLayoutSheet(appState: appState)
                 .environment(\.lexTheme, theme)
         }
+        .onAppear {
+            refreshLocalRecentItems()
+            rebuildDerivedFeed()
+        }
         .task(id: "\(effectiveScope)|\(allServerConfigs.map(\.id).joined(separator: ","))") {
+            rebuildDerivedFeed()
             await loadAll(force: false)
+        }
+        .onChange(of: appState.library.librarySnapshotVersion) { _, _ in
+            refreshLocalRecentItems()
+            rebuildDerivedFeed()
         }
         .onChange(of: localLibrarySignature) { _, _ in
             refreshLocalRecentItems()
+            rebuildDerivedFeed()
+        }
+        .onChange(of: layout) { _, _ in
+            rebuildDerivedFeed()
+        }
+        .onChange(of: appState.settings.language) { _, _ in
+            rebuildDerivedFeed()
+        }
+        .onChange(of: heroFavOverrides) { _, _ in
+            rebuildDerivedFeed()
         }
         .onChange(of: searchTrigger) { _, _ in
             withAnimation(LexMotion.fast) { activeTab = 2 }
@@ -166,52 +210,56 @@ public struct HomeView: View {
     // MARK: - Floating 2-part Glass Top Bar
 
     private var floatingTopBar: some View {
-        HStack(spacing: 12) {
-            // Left: scope switcher (or locked server badge)
-            SwiftUIGlassSurface(
-                cornerRadius: theme.pillRadius,
-                material: .regular,
-                padding: EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6),
-                showShadow: true
-            ) {
-                HStack(spacing: 4) {
-                    if let lockedSourceId {
-                        if let onCloseBranch {
-                            Button(action: onCloseBranch) {
-                                Image(systemName: "chevron.left")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(theme.palette.textSecondary)
-                                    .frame(width: 28, height: 28)
-                                    .contentShape(Circle())
+        let showLeftCapsule = lockedSourceId != nil || layout.showScopeBar
+
+        return HStack(spacing: showLeftCapsule ? 12 : 0) {
+            if showLeftCapsule {
+                // Left: scope switcher (when enabled) or locked server badge
+                SwiftUIGlassSurface(
+                    cornerRadius: theme.pillRadius,
+                    material: .regular,
+                    padding: EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6),
+                    showShadow: true
+                ) {
+                    HStack(spacing: 4) {
+                        if let lockedSourceId {
+                            if let onCloseBranch {
+                                Button(action: onCloseBranch) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(theme.palette.textSecondary)
+                                        .frame(width: 28, height: 28)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(S.back)
                             }
-                            .buttonStyle(.plain)
-                            .help(S.back)
-                        }
-                        if let cfg = allServerConfigs.first(where: { $0.id == lockedSourceId })
-                            ?? appState.sources.serverSources.first(where: { $0.id == lockedSourceId }) {
-                            HStack(spacing: 6) {
-                                SourceKindIcon(kind: cfg.kind, size: 13)
-                                Text(cfg.name)
-                                    .font(LexType.footnote.weight(.semibold))
-                                    .foregroundStyle(theme.palette.textPrimary)
-                                    .lineLimit(1)
+                            if let cfg = allServerConfigs.first(where: { $0.id == lockedSourceId })
+                                ?? appState.sources.serverSources.first(where: { $0.id == lockedSourceId }) {
+                                HStack(spacing: 6) {
+                                    SourceKindIcon(kind: cfg.kind, size: 13)
+                                    Text(cfg.name)
+                                        .font(LexType.footnote.weight(.semibold))
+                                        .foregroundStyle(theme.palette.textPrimary)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 8)
+                                .frame(height: 28)
                             }
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                        }
-                    } else {
-                        scopeChip(title: S.tabAll, value: "all", icon: nil)
-                        ForEach(allServerConfigs.prefix(4), id: \.id) { cfg in
-                            scopeChip(title: cfg.name, value: cfg.id, icon: cfg.kind)
-                        }
-                        if !appState.library.localMovies.isEmpty || !appState.library.localSeries.isEmpty {
-                            scopeChip(title: isZh ? "本地" : "Local", value: "local", icon: .local)
+                        } else {
+                            scopeChip(title: S.tabAll, value: "all", icon: nil)
+                            ForEach(allServerConfigs.prefix(4), id: \.id) { cfg in
+                                scopeChip(title: cfg.name, value: cfg.id, icon: cfg.kind)
+                            }
+                            if !appState.library.localLibraryRows.isEmpty {
+                                scopeChip(title: isZh ? "本地" : "Local", value: "local", icon: .local)
+                            }
                         }
                     }
                 }
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 0)
 
             // Right: fixed-width ⌘K search capsule + status + customize + refresh
             HStack(spacing: 8) {
@@ -356,8 +404,8 @@ public struct HomeView: View {
     // MARK: - Home Feed ScrollView
 
     private var homeFeedScrollView: some View {
-        let heroCandidates = buildHeroCandidates()
-        let heroSlides = heroCandidates.map(makeHeroSlide)
+        let heroCandidates = derivedFeed.heroCandidates
+        let heroSlides = derivedFeed.heroSlides
 
         return ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(alignment: .leading, spacing: 26) {
@@ -465,7 +513,7 @@ public struct HomeView: View {
 
     @ViewBuilder
     private var librariesSection: some View {
-        let libs = scopedLibraries()
+        let libs = derivedFeed.scopedLibraries
         if !libs.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 SectionHeaderRow(title: S.myMedia)
@@ -526,19 +574,10 @@ public struct HomeView: View {
 
     @ViewBuilder
     private var upNextSection: some View {
-        let remoteResume = scopedItems(from: resumeBySource)
-        let remoteNextUp = scopedItems(from: nextUpBySource)
-        let localWatching = (effectiveScope == "all" || effectiveScope == "local") ? appState.library.localWatching : []
         let cardWidth = CGFloat(layout.density.landscapeWidth)
 
         if layout.mergeUpNext {
-            let entries = mergeUpNextItems(
-                remoteResume: remoteResume,
-                remoteNextUp: remoteNextUp,
-                localWatching: localWatching,
-                showSourceBadge: showSourceBadge,
-                isZh: isZh
-            )
+            let entries = derivedFeed.upNextMerged
             if !entries.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionHeaderRow(title: isZh ? "待看" : "Up Next")
@@ -546,18 +585,8 @@ public struct HomeView: View {
                 }
             }
         } else {
-            let resumeEntries = buildResumeOnly(
-                remoteResume: remoteResume,
-                localWatching: localWatching,
-                showSourceBadge: showSourceBadge,
-                isZh: isZh
-            )
-            let nextEntries = buildNextUpOnly(
-                remoteResume: remoteResume,
-                remoteNextUp: remoteNextUp,
-                showSourceBadge: showSourceBadge,
-                isZh: isZh
-            )
+            let resumeEntries = derivedFeed.resumeOnly
+            let nextEntries = derivedFeed.nextUpOnly
             if !resumeEntries.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     SectionHeaderRow(title: S.tabContinue)
@@ -612,28 +641,12 @@ public struct HomeView: View {
                 },
                 onToggleFavorite: entry.remote.map { remote in
                     {
-                        Task {
-                            if await ServerItemPlaybackHelper.toggleFavorite(
-                                appState: appState,
-                                sourceId: remote.sourceId,
-                                item: remote.item
-                            ) != nil {
-                                await loadAll(force: true)
-                            }
-                        }
+                        toggleItemFavoriteOptimistically(sourceId: remote.sourceId, item: remote.item)
                     }
                 },
                 onTogglePlayed: entry.remote.map { remote in
                     {
-                        Task {
-                            if await ServerItemPlaybackHelper.togglePlayed(
-                                appState: appState,
-                                sourceId: remote.sourceId,
-                                item: remote.item
-                            ) != nil {
-                                await loadAll(force: true)
-                            }
-                        }
+                        toggleItemPlayedOptimistically(sourceId: remote.sourceId, item: remote.item)
                     }
                 }
             )
@@ -643,17 +656,9 @@ public struct HomeView: View {
     @ViewBuilder
     private var latestSection: some View {
         let posterWidth = CGFloat(layout.density.posterWidth)
-        if layout.groupLatestByLibrary && !latestByLib.isEmpty {
-            ForEach(scopedLibraries()) { entry in
-                if let items = latestByLib[entry.sourceId]?[entry.view.id], !items.isEmpty {
-                    let scoped = items.map {
-                        ScopedCatalogItem(
-                            sourceId: entry.sourceId,
-                            sourceName: entry.sourceName,
-                            sourceKind: entry.sourceKind,
-                            item: $0
-                        )
-                    }
+        if layout.groupLatestByLibrary && !derivedFeed.latestByLibrary.isEmpty {
+            ForEach(derivedFeed.scopedLibraries) { entry in
+                if let scoped = derivedFeed.latestByLibrary[entry.uniqueKey], !scoped.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
                         SectionHeaderRow(
                             title: showSourceBadge ? "\(entry.view.name) · \(entry.sourceName)" : entry.view.name,
@@ -667,7 +672,7 @@ public struct HomeView: View {
                 }
             }
         } else {
-            let flat = scopedItems(from: latestBySource)
+            let flat = derivedFeed.latestFlat
             if !flat.isEmpty {
                 let firstSourceId = flat.first?.sourceId ?? ""
                 VStack(alignment: .leading, spacing: 10) {
@@ -712,7 +717,7 @@ public struct HomeView: View {
 
     @ViewBuilder
     private var collectionsSection: some View {
-        let collections = scopedItems(from: collectionsBySource)
+        let collections = derivedFeed.collections
         if !collections.isEmpty {
             let posterWidth = CGFloat(layout.density.posterWidth)
             VStack(alignment: .leading, spacing: 10) {
@@ -733,7 +738,7 @@ public struct HomeView: View {
 
     @ViewBuilder
     private var randomPicksSection: some View {
-        let picks = scopedItems(from: randomBySource)
+        let picks = derivedFeed.randomPicks
         if !picks.isEmpty {
             let posterWidth = CGFloat(layout.density.posterWidth)
             VStack(alignment: .leading, spacing: 10) {
@@ -809,7 +814,7 @@ public struct HomeView: View {
 
     @ViewBuilder
     private var topRatedSection: some View {
-        let top = sortTopRatedItems(scopedItems(from: topRatedBySource))
+        let top = derivedFeed.topRated
         if !top.isEmpty {
             let posterWidth = CGFloat(layout.density.posterWidth)
             VStack(alignment: .leading, spacing: 10) {
@@ -830,7 +835,7 @@ public struct HomeView: View {
 
     @ViewBuilder
     private var favoritesSection: some View {
-        let remoteFavs = scopedItems(from: favoritesBySource)
+        let remoteFavs = derivedFeed.favorites
         if !remoteFavs.isEmpty {
             let posterWidth = CGFloat(layout.density.posterWidth)
             VStack(alignment: .leading, spacing: 10) {
@@ -880,26 +885,10 @@ public struct HomeView: View {
                     }
                 },
                 onToggleFavorite: {
-                    Task {
-                        if await ServerItemPlaybackHelper.toggleFavorite(
-                            appState: appState,
-                            sourceId: scoped.sourceId,
-                            item: scoped.item
-                        ) != nil {
-                            await loadAll(force: true)
-                        }
-                    }
+                    toggleItemFavoriteOptimistically(sourceId: scoped.sourceId, item: scoped.item)
                 },
                 onTogglePlayed: {
-                    Task {
-                        if await ServerItemPlaybackHelper.togglePlayed(
-                            appState: appState,
-                            sourceId: scoped.sourceId,
-                            item: scoped.item
-                        ) != nil {
-                            await loadAll(force: true)
-                        }
-                    }
+                    toggleItemPlayedOptimistically(sourceId: scoped.sourceId, item: scoped.item)
                 }
             )
         }
@@ -1103,6 +1092,23 @@ public struct HomeView: View {
 
     // MARK: - Data loading
 
+    private struct ServerLoadResult: Sendable {
+        let sourceId: String
+        let sourceName: String
+        let isPlex: Bool
+        let views: [CatalogView]
+        let resume: [CatalogItem]
+        let nextUp: [CatalogItem]
+        let latest: [CatalogItem]
+        let perLib: [String: [CatalogItem]]
+        let favorites: [CatalogItem]
+        let collections: [CatalogItem]
+        let random: [CatalogItem]
+        let topRated: [CatalogItem]
+        let recentlyPlayed: [CatalogItem]
+        let failure: (name: String, message: String, needsReauth: Bool)?
+    }
+
     private func loadAll(force: Bool) async {
         loadSeq += 1
         let seq = loadSeq
@@ -1112,107 +1118,297 @@ public struct HomeView: View {
             failedSources.removeAll()
             loadedOnce = true
             isLoading = false
+            rebuildDerivedFeed()
             return
         }
 
         isLoading = true
+        let currentLayout = layout
+        let needHero = currentLayout.heroSource != .off
+        let needUpNext = currentLayout.isSectionVisible(.upNext)
+            || currentLayout.heroSource == .upNext
+            || currentLayout.heroSource == .featured
+        let needLatest = currentLayout.isSectionVisible(.latest)
+            || needHero
+        let needPerLib = currentLayout.isSectionVisible(.libraries)
+            || (currentLayout.isSectionVisible(.latest) && currentLayout.groupLatestByLibrary)
+        let needCollections = currentLayout.isSectionVisible(.collections)
+        let needRandom = currentLayout.isSectionVisible(.randomPicks)
+            || currentLayout.heroSource == .random
+        let needTopRated = currentLayout.isSectionVisible(.topRatedUnwatched)
+        let needFavorites = currentLayout.isSectionVisible(.favorites)
+            || currentLayout.isSectionVisible(.becauseYouWatched)
+        let needRecentlyPlayed = currentLayout.isSectionVisible(.becauseYouWatched)
+
+        let appState = self.appState
+        let catalog = appState.catalogService
+
         if force {
-            for cfg in servers {
-                await appState.sources.invalidateCatalog(sourceId: cfg.id)
+            await withTaskGroup(of: Void.self) { group in
+                for cfg in servers {
+                    group.addTask {
+                        await appState.sources.invalidateCatalog(sourceId: cfg.id)
+                    }
+                }
             }
         }
 
         var nextFailures: [String: (name: String, message: String, needsReauth: Bool)] = [:]
 
-        for cfg in servers {
-            guard seq == loadSeq else { return }
-            if cfg.kind == .plex {
-                do {
-                    guard let plex = await ServerItemPlaybackHelper.plexSource(appState: appState, sourceId: cfg.id) else {
-                        continue
-                    }
-                    let views = try await plex.catalogViews()
-                    let resume = (try? await plex.catalogResume(limit: 20)) ?? []
-                    let nextUp = (try? await plex.nextUpItems(limit: 20)) ?? []
-                    let latest = (try? await plex.catalogLatest(limit: 20)) ?? []
+        await withTaskGroup(of: ServerLoadResult?.self) { group in
+            for cfg in servers {
+                group.addTask {
+                    if cfg.kind == .plex {
+                        do {
+                            guard let plex = await ServerItemPlaybackHelper.plexSource(appState: appState, sourceId: cfg.id) else {
+                                return nil
+                            }
+                            async let viewsTask = catalog.views(for: plex, force: force)
+                            async let resumeTask: [CatalogItem] = needUpNext
+                                ? ((try? await catalog.resume(for: plex, limit: 20, force: force)) ?? [])
+                                : []
+                            async let nextUpTask: [CatalogItem] = needUpNext
+                                ? ((try? await catalog.nextUp(for: plex, limit: 20, force: force)) ?? [])
+                                : []
+                            async let latestTask: [CatalogItem] = needLatest
+                                ? ((try? await catalog.latest(for: plex, limit: 20, force: force)) ?? [])
+                                : []
 
-                    guard seq == loadSeq else { return }
-                    appState.sources.setOnlineState(cfg.id, online: true)
-                    appState.sources.updateServerViews(sourceId: cfg.id, views: views)
-                    viewsBySource[cfg.id] = views
-                    resumeBySource[cfg.id] = resume
-                    nextUpBySource[cfg.id] = nextUp
-                    latestBySource[cfg.id] = latest
-                    favoritesBySource[cfg.id] = []
-                    collectionsBySource[cfg.id] = []
-                    randomBySource[cfg.id] = []
-                    topRatedBySource[cfg.id] = []
-                    recentlyPlayedBySource[cfg.id] = []
+                            let views = try await viewsTask
+                            let resume = await resumeTask
+                            let nextUp = await nextUpTask
+                            let latest = await latestTask
 
-                    var perLib: [String: [CatalogItem]] = [:]
-                    for view in views.prefix(8) {
-                        if let items = try? await plex.catalogLatestForView(viewId: view.id, limit: 16),
-                           !items.isEmpty {
-                            perLib[view.id] = items
+                            var perLib: [String: [CatalogItem]] = [:]
+                            if needPerLib {
+                                let targetViews = Array(views.prefix(8))
+                                let maxConcurrent = 4
+                                await withTaskGroup(of: (String, [CatalogItem])?.self) { libGroup in
+                                    var nextIdx = 0
+                                    for _ in 0..<min(maxConcurrent, targetViews.count) {
+                                        let v = targetViews[nextIdx]
+                                        nextIdx += 1
+                                        libGroup.addTask {
+                                            guard let items = try? await catalog.latestForView(for: plex, viewId: v.id, limit: 16, force: force),
+                                                  !items.isEmpty else {
+                                                return nil
+                                            }
+                                            return (v.id, items)
+                                        }
+                                    }
+                                    while let done = await libGroup.next() {
+                                        if let (vid, items) = done {
+                                            perLib[vid] = items
+                                        }
+                                        if nextIdx < targetViews.count {
+                                            let v = targetViews[nextIdx]
+                                            nextIdx += 1
+                                            libGroup.addTask {
+                                                guard let items = try? await catalog.latestForView(for: plex, viewId: v.id, limit: 16, force: force),
+                                                      !items.isEmpty else {
+                                                    return nil
+                                                }
+                                                return (v.id, items)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            return ServerLoadResult(
+                                sourceId: cfg.id,
+                                sourceName: cfg.name,
+                                isPlex: true,
+                                views: views,
+                                resume: resume,
+                                nextUp: nextUp,
+                                latest: latest,
+                                perLib: perLib,
+                                favorites: [],
+                                collections: [],
+                                random: [],
+                                topRated: [],
+                                recentlyPlayed: [],
+                                failure: nil
+                            )
+                        } catch {
+                            let message = "\(error)"
+                            await MainActor.run {
+                                appState.sources.setOnlineState(cfg.id, online: false, error: message)
+                            }
+                            return ServerLoadResult(
+                                sourceId: cfg.id,
+                                sourceName: cfg.name,
+                                isPlex: true,
+                                views: [],
+                                resume: [],
+                                nextUp: [],
+                                latest: [],
+                                perLib: [:],
+                                favorites: [],
+                                collections: [],
+                                random: [],
+                                topRated: [],
+                                recentlyPlayed: [],
+                                failure: (cfg.name, S.cannotConnectSourceHint, false)
+                            )
                         }
                     }
-                    latestByLib[cfg.id] = perLib
-                } catch {
-                    let message = "\(error)"
-                    appState.sources.setOnlineState(cfg.id, online: false, error: message)
-                    nextFailures[cfg.id] = (cfg.name, S.cannotConnectSourceHint, false)
-                }
-                continue
-            }
-            do {
-                guard let src = try await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id) else {
-                    continue
-                }
-                let catalog = appState.catalogService
-                async let viewsTask = catalog.views(for: src, force: force)
-                async let resumeTask = catalog.resume(for: src, limit: 20, force: force)
-                async let nextUpTask = catalog.nextUp(for: src, limit: 20, force: force)
-                async let latestTask = catalog.latest(for: src, limit: 20, force: force)
-                async let favsTask = catalog.favorites(for: src, force: force)
-                async let collectionsTask = catalog.collections(for: src, limit: 20, force: force)
-                async let randomTask = catalog.randomPicks(for: src, limit: 16, force: force)
-                async let topTask = catalog.topRatedUnwatched(for: src, limit: 16, force: force)
-                async let playedTask = catalog.recentlyPlayed(for: src, limit: 8, force: force)
 
-                let views = (try? await viewsTask) ?? []
-                let resume = (try? await resumeTask) ?? []
-                let nextUp = (try? await nextUpTask) ?? []
-                let latest = (try? await latestTask) ?? []
-                let favs = (try? await favsTask) ?? []
-                let collections = (try? await collectionsTask) ?? []
-                let random = (try? await randomTask) ?? []
-                let top = (try? await topTask) ?? []
-                let played = (try? await playedTask) ?? []
+                    do {
+                        guard let src = try await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id) else {
+                            return nil
+                        }
+                        async let viewsTask = catalog.views(for: src, force: force)
+                        async let resumeTask: [CatalogItem] = (needUpNext || needHero || needRecentlyPlayed)
+                            ? ((try? await catalog.resume(for: src, limit: 20, force: force)) ?? [])
+                            : []
+                        async let nextUpTask: [CatalogItem] = needUpNext
+                            ? ((try? await catalog.nextUp(for: src, limit: 20, force: force)) ?? [])
+                            : []
+                        async let latestTask: [CatalogItem] = needLatest
+                            ? ((try? await catalog.latest(for: src, limit: 20, force: force)) ?? [])
+                            : []
+                        async let favsTask: [CatalogItem] = needFavorites
+                            ? ((try? await catalog.favorites(for: src, force: force)) ?? [])
+                            : []
+                        async let collectionsTask: [CatalogItem] = needCollections
+                            ? ((try? await catalog.collections(for: src, limit: 20, force: force)) ?? [])
+                            : []
+                        async let randomTask: [CatalogItem] = needRandom
+                            ? ((try? await catalog.randomPicks(for: src, limit: 16, force: force)) ?? [])
+                            : []
+                        async let topTask: [CatalogItem] = needTopRated
+                            ? ((try? await catalog.topRatedUnwatched(for: src, limit: 16, force: force)) ?? [])
+                            : []
+                        async let playedTask: [CatalogItem] = needRecentlyPlayed
+                            ? ((try? await catalog.recentlyPlayed(for: src, limit: 8, force: force)) ?? [])
+                            : []
 
-                guard seq == loadSeq else { return }
-                appState.sources.updateServerViews(sourceId: cfg.id, views: views)
-                viewsBySource[cfg.id] = views
-                resumeBySource[cfg.id] = resume
-                nextUpBySource[cfg.id] = nextUp
-                latestBySource[cfg.id] = latest
-                favoritesBySource[cfg.id] = favs
-                collectionsBySource[cfg.id] = collections
-                randomBySource[cfg.id] = random
-                topRatedBySource[cfg.id] = top
-                recentlyPlayedBySource[cfg.id] = played
+                        let views = (try? await viewsTask) ?? []
+                        let resume = await resumeTask
+                        let nextUp = await nextUpTask
+                        let latest = await latestTask
+                        let favs = await favsTask
+                        let collections = await collectionsTask
+                        let random = await randomTask
+                        let top = await topTask
+                        let played = await playedTask
 
-                var perLib: [String: [CatalogItem]] = [:]
-                for view in views.prefix(8) {
-                    if let items = try? await catalog.latestForView(for: src, viewId: view.id, limit: 16, force: force),
-                       !items.isEmpty {
-                        perLib[view.id] = items
+                        var perLib: [String: [CatalogItem]] = [:]
+                        if needPerLib {
+                            let targetViews = Array(views.prefix(8))
+                            let maxConcurrent = 4
+                            await withTaskGroup(of: (String, [CatalogItem])?.self) { libGroup in
+                                var nextIdx = 0
+                                for _ in 0..<min(maxConcurrent, targetViews.count) {
+                                    let v = targetViews[nextIdx]
+                                    nextIdx += 1
+                                    libGroup.addTask {
+                                        guard let items = try? await catalog.latestForView(for: src, viewId: v.id, limit: 16, force: force),
+                                              !items.isEmpty else {
+                                            return nil
+                                        }
+                                        return (v.id, items)
+                                    }
+                                }
+                                while let done = await libGroup.next() {
+                                    if let (vid, items) = done {
+                                        perLib[vid] = items
+                                    }
+                                    if nextIdx < targetViews.count {
+                                        let v = targetViews[nextIdx]
+                                        nextIdx += 1
+                                        libGroup.addTask {
+                                            guard let items = try? await catalog.latestForView(for: src, viewId: v.id, limit: 16, force: force),
+                                                  !items.isEmpty else {
+                                                return nil
+                                            }
+                                            return (v.id, items)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        return ServerLoadResult(
+                            sourceId: cfg.id,
+                            sourceName: cfg.name,
+                            isPlex: false,
+                            views: views,
+                            resume: resume,
+                            nextUp: nextUp,
+                            latest: latest,
+                            perLib: perLib,
+                            favorites: favs,
+                            collections: collections,
+                            random: random,
+                            topRated: top,
+                            recentlyPlayed: played,
+                            failure: nil
+                        )
+                    } catch let authErr as JellyfinAuthException {
+                        return ServerLoadResult(
+                            sourceId: cfg.id,
+                            sourceName: cfg.name,
+                            isPlex: false,
+                            views: [],
+                            resume: [],
+                            nextUp: [],
+                            latest: [],
+                            perLib: [:],
+                            favorites: [],
+                            collections: [],
+                            random: [],
+                            topRated: [],
+                            recentlyPlayed: [],
+                            failure: (cfg.name, authErr.message, true)
+                        )
+                    } catch {
+                        return ServerLoadResult(
+                            sourceId: cfg.id,
+                            sourceName: cfg.name,
+                            isPlex: false,
+                            views: [],
+                            resume: [],
+                            nextUp: [],
+                            latest: [],
+                            perLib: [:],
+                            favorites: [],
+                            collections: [],
+                            random: [],
+                            topRated: [],
+                            recentlyPlayed: [],
+                            failure: (cfg.name, S.cannotConnectSourceHint, false)
+                        )
                     }
                 }
-                latestByLib[cfg.id] = perLib
-            } catch let authErr as JellyfinAuthException {
-                nextFailures[cfg.id] = (cfg.name, authErr.message, true)
-            } catch {
-                nextFailures[cfg.id] = (cfg.name, S.cannotConnectSourceHint, false)
+            }
+
+            // Progressively apply each finished server batch so fast servers render immediately.
+            for await maybeResult in group {
+                guard seq == loadSeq, let res = maybeResult else { continue }
+                if let failure = res.failure {
+                    nextFailures[res.sourceId] = failure
+                    failedSources[res.sourceId] = failure
+                    continue
+                }
+                if res.isPlex {
+                    appState.sources.setOnlineState(res.sourceId, online: true)
+                }
+                appState.sources.updateServerViews(sourceId: res.sourceId, views: res.views)
+                viewsBySource[res.sourceId] = res.views
+                resumeBySource[res.sourceId] = res.resume
+                nextUpBySource[res.sourceId] = res.nextUp
+                latestBySource[res.sourceId] = res.latest
+                latestByLib[res.sourceId] = res.perLib
+                favoritesBySource[res.sourceId] = res.favorites
+                collectionsBySource[res.sourceId] = res.collections
+                randomBySource[res.sourceId] = res.random
+                topRatedBySource[res.sourceId] = res.topRated
+                recentlyPlayedBySource[res.sourceId] = res.recentlyPlayed
+                failedSources.removeValue(forKey: res.sourceId)
+                rebuildDerivedFeed()
             }
         }
 
@@ -1220,20 +1416,37 @@ public struct HomeView: View {
         failedSources = nextFailures
         loadedOnce = true
         isLoading = false
+        rebuildDerivedFeed()
 
-        await refreshSimilarSeeds()
+        if currentLayout.isSectionVisible(.becauseYouWatched) {
+            await refreshSimilarSeeds()
+        }
     }
 
     private func shuffleRandom() async {
         guard !refreshingRandom else { return }
         refreshingRandom = true
         defer { refreshingRandom = false }
-        for cfg in activeServerConfigs {
-            if let src = await ServerItemPlaybackHelper.jellyfinSource(appState: appState, sourceId: cfg.id),
-               let picks = try? await appState.catalogService.randomPicks(for: src, limit: 16, force: true) {
-                randomBySource[cfg.id] = picks
+        let servers = activeServerConfigs
+        let appState = self.appState
+        let catalog = appState.catalogService
+        await withTaskGroup(of: (String, [CatalogItem])?.self) { group in
+            for cfg in servers where cfg.kind != .plex {
+                group.addTask {
+                    guard let src = await ServerItemPlaybackHelper.jellyfinSource(appState: appState, sourceId: cfg.id),
+                          let picks = try? await catalog.randomPicks(for: src, limit: 16, force: true) else {
+                        return nil
+                    }
+                    return (cfg.id, picks)
+                }
+            }
+            for await hit in group {
+                if let (id, picks) = hit {
+                    randomBySource[id] = picks
+                }
             }
         }
+        rebuildDerivedFeed()
     }
 
     private func refreshSimilarSeeds() async {
@@ -1313,18 +1526,33 @@ public struct HomeView: View {
             return
         }
         searchingRemote = true
+        let appState = self.appState
+        let catalog = appState.catalogService
         var results: [String: (name: String, items: [CatalogItem])] = [:]
-        for cfg in servers {
-            if cfg.kind == .plex {
-                if let plex = await ServerItemPlaybackHelper.plexSource(appState: appState, sourceId: cfg.id),
-                   let hits = try? await plex.catalogSearch(term: query),
-                   !hits.isEmpty {
-                    results[cfg.id] = (cfg.name, hits)
+        await withTaskGroup(of: (String, String, [CatalogItem])?.self) { group in
+            for cfg in servers {
+                group.addTask {
+                    if cfg.kind == .plex {
+                        guard let plex = await ServerItemPlaybackHelper.plexSource(appState: appState, sourceId: cfg.id),
+                              let hits = try? await plex.catalogSearch(term: query),
+                              !hits.isEmpty else {
+                            return nil
+                        }
+                        return (cfg.id, cfg.name, hits)
+                    } else {
+                        guard let src = try? await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id),
+                              let hits = try? await catalog.search(for: src, term: query),
+                              !hits.isEmpty else {
+                            return nil
+                        }
+                        return (cfg.id, cfg.name, hits)
+                    }
                 }
-            } else if let src = try? await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id),
-                      let hits = try? await appState.catalogService.search(for: src, term: query),
-                      !hits.isEmpty {
-                results[cfg.id] = (cfg.name, hits)
+            }
+            for await hit in group {
+                if let (id, name, items) = hit {
+                    results[id] = (name, items)
+                }
             }
         }
         guard seq == searchSeq else { return }
@@ -1332,7 +1560,196 @@ public struct HomeView: View {
         searchingRemote = false
     }
 
+    // MARK: - Optimistic In-Place Item Mutations
+
+    private func toggleItemFavoriteOptimistically(sourceId: String, item: CatalogItem) {
+        let key = "\(sourceId):\(item.id)"
+        let previous = heroFavOverrides[key] ?? item.favorite
+        let target = !previous
+        heroFavOverrides[key] = target
+        mutateCatalogItem(sourceId: sourceId, itemId: item.id) { $0.favorite = target }
+        rebuildDerivedFeed()
+
+        Task {
+            let confirmed = await ServerItemPlaybackHelper.toggleFavorite(
+                appState: appState,
+                sourceId: sourceId,
+                item: item,
+                desiredFavorite: target
+            )
+            let finalValue = confirmed ?? previous
+            heroFavOverrides[key] = finalValue
+            mutateCatalogItem(sourceId: sourceId, itemId: item.id) { $0.favorite = finalValue }
+            if confirmed == true, let cfg = activeServerConfigs.first(where: { $0.id == sourceId }) {
+                var favs = favoritesBySource[sourceId] ?? []
+                if !favs.contains(where: { $0.id == item.id }) {
+                    var copy = item
+                    copy.favorite = true
+                    favs.insert(copy, at: 0)
+                    favoritesBySource[sourceId] = favs
+                }
+                _ = cfg
+            } else if confirmed == false {
+                favoritesBySource[sourceId]?.removeAll { $0.id == item.id }
+            }
+            rebuildDerivedFeed()
+        }
+    }
+
+    private func toggleItemPlayedOptimistically(sourceId: String, item: CatalogItem) {
+        let previous = item.played
+        let target = !previous
+        mutateCatalogItem(sourceId: sourceId, itemId: item.id) { $0.played = target }
+        rebuildDerivedFeed()
+
+        Task {
+            let confirmed = await ServerItemPlaybackHelper.togglePlayed(
+                appState: appState,
+                sourceId: sourceId,
+                item: item,
+                desiredPlayed: target
+            )
+            let finalValue = confirmed ?? previous
+            mutateCatalogItem(sourceId: sourceId, itemId: item.id) { $0.played = finalValue }
+            rebuildDerivedFeed()
+        }
+    }
+
+    private func mutateCatalogItem(sourceId: String, itemId: String, mutate: (inout CatalogItem) -> Void) {
+        func patch(_ map: inout [String: [CatalogItem]]) {
+            guard var list = map[sourceId] else { return }
+            var changed = false
+            for idx in list.indices where list[idx].id == itemId {
+                mutate(&list[idx])
+                changed = true
+            }
+            if changed {
+                map[sourceId] = list
+            }
+        }
+        patch(&resumeBySource)
+        patch(&nextUpBySource)
+        patch(&latestBySource)
+        patch(&favoritesBySource)
+        patch(&collectionsBySource)
+        patch(&randomBySource)
+        patch(&topRatedBySource)
+        patch(&recentlyPlayedBySource)
+
+        if var perLib = latestByLib[sourceId] {
+            var mapChanged = false
+            for (vid, var list) in perLib {
+                var listChanged = false
+                for idx in list.indices where list[idx].id == itemId {
+                    mutate(&list[idx])
+                    listChanged = true
+                }
+                if listChanged {
+                    perLib[vid] = list
+                    mapChanged = true
+                }
+            }
+            if mapChanged {
+                latestByLib[sourceId] = perLib
+            }
+        }
+
+        for idx in similarItems.indices where similarItems[idx].sourceId == sourceId && similarItems[idx].item.id == itemId {
+            let old = similarItems[idx]
+            var updated = old.item
+            mutate(&updated)
+            similarItems[idx] = ScopedCatalogItem(
+                sourceId: old.sourceId,
+                sourceName: old.sourceName,
+                sourceKind: old.sourceKind,
+                item: updated
+            )
+        }
+    }
+
     // MARK: - Aggregation Helpers
+
+    private func rebuildDerivedFeed() {
+        let libs = scopedLibraries()
+        let latestFlat = scopedItems(from: latestBySource)
+        let remoteResume = scopedItems(from: resumeBySource)
+        let remoteNextUp = scopedItems(from: nextUpBySource)
+        let randomPicks = scopedItems(from: randomBySource)
+        let collections = scopedItems(from: collectionsBySource)
+        let topRated = sortTopRatedItems(scopedItems(from: topRatedBySource))
+        let favorites = scopedItems(from: favoritesBySource)
+
+        let localActive = (effectiveScope == "all" || effectiveScope == "local")
+        let localWatching = localActive ? appState.library.localWatching : []
+        let localRecent = localActive ? cachedLocalRecentItems : []
+
+        var latestLibMap: [String: [ScopedCatalogItem]] = [:]
+        for entry in libs {
+            if let items = latestByLib[entry.sourceId]?[entry.view.id], !items.isEmpty {
+                latestLibMap[entry.uniqueKey] = items.map {
+                    ScopedCatalogItem(
+                        sourceId: entry.sourceId,
+                        sourceName: entry.sourceName,
+                        sourceKind: entry.sourceKind,
+                        item: $0
+                    )
+                }
+            }
+        }
+
+        let heroCandidates = buildHeroPool(
+            mode: layout.heroSource,
+            latest: latestFlat,
+            resume: remoteResume,
+            nextUp: remoteNextUp,
+            randomPicks: randomPicks,
+            localResume: localWatching,
+            localRecent: localRecent,
+            limit: 8
+        )
+        let heroSlides = heroCandidates.map(makeHeroSlide)
+
+        let upNextMerged = layout.mergeUpNext
+            ? mergeUpNextItems(
+                remoteResume: remoteResume,
+                remoteNextUp: remoteNextUp,
+                localWatching: localWatching,
+                showSourceBadge: showSourceBadge,
+                isZh: isZh
+            )
+            : []
+        let resumeOnly = layout.mergeUpNext
+            ? []
+            : buildResumeOnly(
+                remoteResume: remoteResume,
+                localWatching: localWatching,
+                showSourceBadge: showSourceBadge,
+                isZh: isZh
+            )
+        let nextUpOnly = layout.mergeUpNext
+            ? []
+            : buildNextUpOnly(
+                remoteResume: remoteResume,
+                remoteNextUp: remoteNextUp,
+                showSourceBadge: showSourceBadge,
+                isZh: isZh
+            )
+
+        derivedFeed = HomeDerivedFeed(
+            heroCandidates: heroCandidates,
+            heroSlides: heroSlides,
+            scopedLibraries: libs,
+            upNextMerged: upNextMerged,
+            resumeOnly: resumeOnly,
+            nextUpOnly: nextUpOnly,
+            latestFlat: latestFlat,
+            latestByLibrary: latestLibMap,
+            collections: collections,
+            randomPicks: randomPicks,
+            topRated: topRated,
+            favorites: favorites
+        )
+    }
 
     private func scopedItems(from map: [String: [CatalogItem]]) -> [ScopedCatalogItem] {
         var out: [ScopedCatalogItem] = []
@@ -1371,20 +1788,6 @@ public struct HomeView: View {
             }
         }
         return out
-    }
-
-    private func buildHeroCandidates() -> [HeroCandidate] {
-        let localActive = (effectiveScope == "all" || effectiveScope == "local")
-        return buildHeroPool(
-            mode: layout.heroSource,
-            latest: scopedItems(from: latestBySource),
-            resume: scopedItems(from: resumeBySource),
-            nextUp: scopedItems(from: nextUpBySource),
-            randomPicks: scopedItems(from: randomBySource),
-            localResume: localActive ? appState.library.localWatching : [],
-            localRecent: localActive ? cachedLocalRecentItems : [],
-            limit: 8
-        )
     }
 
     private func makeHeroSlide(_ candidate: HeroCandidate) -> HeroSpotlightSlide {
@@ -1448,22 +1851,7 @@ public struct HomeView: View {
 
     private func handleHeroFavorite(_ candidate: HeroCandidate) {
         guard case .remote(let scoped) = candidate else { return }
-        let current = heroFavOverrides[scoped.uniqueKey] ?? scoped.item.favorite
-        let target = !current
-        heroFavOverrides[scoped.uniqueKey] = target
-        Task {
-            let confirmed = await ServerItemPlaybackHelper.toggleFavorite(
-                appState: appState,
-                sourceId: scoped.sourceId,
-                item: scoped.item,
-                desiredFavorite: target
-            )
-            if let confirmed {
-                heroFavOverrides[scoped.uniqueKey] = confirmed
-            } else {
-                heroFavOverrides[scoped.uniqueKey] = current
-            }
-        }
+        toggleItemFavoriteOptimistically(sourceId: scoped.sourceId, item: scoped.item)
     }
 
     private func localSearchMatches() -> [QueueItem] {
@@ -1581,16 +1969,11 @@ private struct HomeLibraryCardView: View {
                     endPoint: .bottom
                 )
 
-                // Top-left frosted category badge
+                // Top-left lightweight category badge (no per-card material backdrop blur)
                 VStack {
                     HStack {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                            .environment(\.colorScheme, .dark)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color.black.opacity(0.32))
-                            )
+                            .fill(Color.black.opacity(0.48))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                                     .strokeBorder(.white.opacity(0.22), lineWidth: 0.5)
@@ -1677,6 +2060,36 @@ private struct HomeLibraryCardView: View {
     }
 }
 
+private struct HomeDerivedFeed {
+    let heroCandidates: [HeroCandidate]
+    let heroSlides: [HeroSpotlightSlide]
+    let scopedLibraries: [HomeLibraryEntry]
+    let upNextMerged: [UpNextEntry]
+    let resumeOnly: [UpNextEntry]
+    let nextUpOnly: [UpNextEntry]
+    let latestFlat: [ScopedCatalogItem]
+    let latestByLibrary: [String: [ScopedCatalogItem]]
+    let collections: [ScopedCatalogItem]
+    let randomPicks: [ScopedCatalogItem]
+    let topRated: [ScopedCatalogItem]
+    let favorites: [ScopedCatalogItem]
+
+    static let empty = HomeDerivedFeed(
+        heroCandidates: [],
+        heroSlides: [],
+        scopedLibraries: [],
+        upNextMerged: [],
+        resumeOnly: [],
+        nextUpOnly: [],
+        latestFlat: [],
+        latestByLibrary: [:],
+        collections: [],
+        randomPicks: [],
+        topRated: [],
+        favorites: []
+    )
+}
+
 private struct LocalShelfItem: Identifiable {
     let item: QueueItem
     var id: String { item.key }
@@ -1698,6 +2111,21 @@ private struct HomeLayoutSheet: View {
         )
     }
 
+    private var availableServers: [SourceConfig] {
+        ServerItemPlaybackHelper.homeServerConfigs(from: appState.sources.serverSources)
+    }
+
+    private var homeScopeBinding: Binding<String> {
+        Binding(
+            get: {
+                let raw = appState.settings.homeScope
+                if raw == "all" || raw == "local" { return raw }
+                return availableServers.contains(where: { $0.id == raw }) ? raw : "all"
+            },
+            set: { appState.settings.homeScope = $0 }
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: LexSpace.md) {
             HStack {
@@ -1707,6 +2135,7 @@ private struct HomeLayoutSheet: View {
                 Spacer()
                 Button(isZh ? "恢复默认" : "Reset") {
                     appState.settings.homeLayoutConfig = .defaults
+                    appState.settings.homeScope = "all"
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.accent)
@@ -1716,6 +2145,17 @@ private struct HomeLayoutSheet: View {
 
             Form {
                 Section(isZh ? "外观与展示" : "Display") {
+                    Picker(isZh ? "首页数据源范围" : "Home Source Scope", selection: homeScopeBinding) {
+                        Text(S.tabAll).tag("all")
+                        ForEach(availableServers, id: \.id) { cfg in
+                            Text(cfg.name).tag(cfg.id)
+                        }
+                        Text(isZh ? "本地" : "Local").tag("local")
+                    }
+                    Toggle(
+                        isZh ? "显示左上角来源切换胶囊" : "Show Top-Left Source Bar",
+                        isOn: draft.showScopeBar
+                    )
                     Picker(isZh ? "顶部焦点来源" : "Hero Source", selection: draft.heroSource) {
                         ForEach(HomeHeroSource.allCases, id: \.self) { src in
                             Text(src.label).tag(src)
@@ -1773,7 +2213,7 @@ private struct HomeLayoutSheet: View {
             .formStyle(.grouped)
         }
         .padding(LexSpace.lg)
-        .frame(width: 480, height: 560)
+        .frame(width: 480, height: 620)
         .background(theme.palette.background)
     }
 

@@ -12,6 +12,8 @@ public final class PlaybackQueueState {
     public private(set) var queue: [QueueItem] = []
     public private(set) var currentIndex: Int = -1
     public private(set) var playToken: Int = 0
+    /// Updated by `PlayerViewModel` so shell chrome (e.g. waveform glyph) pauses when idle.
+    public var isActivelyPlaying: Bool = false
 
     /// Hook installed by the Phase 6 Player window to flush playback progress
     /// before app termination.
@@ -125,5 +127,17 @@ public final class PlaybackQueueState {
     public func clear() {
         queue.removeAll()
         currentIndex = -1
+    }
+
+    /// Silently replaces the queue with a full season episode list while keeping the
+    /// currently playing item selected — never bumps `playToken`, zero playback interruption.
+    public func mergeSeasonEpisodesSilently(_ episodes: [QueueItem], keepingCurrentKey currentKey: String) {
+        guard currentItem?.key == currentKey,
+              !episodes.isEmpty,
+              let newIndex = episodes.firstIndex(where: { $0.key == currentKey }) else {
+            return
+        }
+        queue = episodes
+        currentIndex = newIndex
     }
 }

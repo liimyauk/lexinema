@@ -17,6 +17,9 @@ public actor SubtitleTranslator {
     public static let failedToWriteCache = "Failed to write translation cache"
     public static let defaultMaxCacheBytes = 8 * 1024 * 1024
 
+    private static let maxMemoryCacheEntries = 256
+    private static let touchFlushThreshold = 64
+
     private static let userAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36"
 
@@ -28,6 +31,12 @@ public actor SubtitleTranslator {
     private let clock: @Sendable () -> Date
 
     private var inFlight: [String: Task<String, Never>] = [:]
+    private var memoryCache: [String: String] = [:]
+    private var memoryOrder: [String] = []
+    private var memoryHead = 0
+    /// Coalesced LRU `last_access_ms` updates deferred off the cache-hit hot path and
+    /// flushed before eviction (or when reaching `touchFlushThreshold` / explicit flush).
+    private var pendingTouches: [String: Int] = [:]
     private var edgeToken: String?
 
     public init(
@@ -49,10 +58,16 @@ public actor SubtitleTranslator {
     public func translate(_ text: String, to: String = "zh-CN") async -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        let key = Self.cacheKey(text: trimmed, to: to)
+        let key = "\(to)::\(trimmed)"
+
+        if let memHit = memoryCache[key] {
+            recordTouch(key)
+            return memHit
+        }
 
         if let cached = repository.translation(key) {
-            repository.touchTranslation(key, nowMs: nowMs())
+            cacheInMemory(key, value: cached)
+            recordTouch(key)
             return cached
         }
 
@@ -67,6 +82,22 @@ public actor SubtitleTranslator {
         let result = await task.value
         inFlight.removeValue(forKey: key)
         return result
+    }
+
+    /// Flushes deferred LRU `last_access_ms` updates to SQLite in a single transaction.
+    public func flushPendingTouches() {
+        guard !pendingTouches.isEmpty else { return }
+        let touches = pendingTouches
+        pendingTouches.removeAll(keepingCapacity: true)
+        if touches.count == 1, let (key, ms) = touches.first {
+            repository.touchTranslation(key, nowMs: ms)
+            return
+        }
+        try? repository.db.transaction {
+            for (key, ms) in touches {
+                repository.touchTranslation(key, nowMs: ms)
+            }
+        }
     }
 
     public func translateAll(_ texts: [String], to: String = "zh-CN") async -> [String] {
@@ -91,9 +122,40 @@ public actor SubtitleTranslator {
         }
         guard !output.isEmpty else { return "" }
 
+        pendingTouches.removeValue(forKey: key)
         repository.putTranslation(cacheKey: key, translation: output, nowMs: nowMs())
-        _ = repository.evictTranslations(maxBytes: maxCacheBytes)
+        cacheInMemory(key, value: output)
+        flushPendingTouches()
+        let evicted = repository.evictTranslations(maxBytes: maxCacheBytes)
+        if evicted > 0 {
+            memoryCache.removeAll(keepingCapacity: true)
+            memoryOrder.removeAll(keepingCapacity: true)
+            memoryHead = 0
+        }
         return output
+    }
+
+    private func recordTouch(_ key: String) {
+        pendingTouches[key] = nowMs()
+        if pendingTouches.count >= Self.touchFlushThreshold {
+            flushPendingTouches()
+        }
+    }
+
+    private func cacheInMemory(_ key: String, value: String) {
+        guard maxCacheBytes > 0 else { return }
+        if memoryCache.updateValue(value, forKey: key) == nil {
+            memoryOrder.append(key)
+            if memoryCache.count > Self.maxMemoryCacheEntries {
+                let evicted = memoryOrder[memoryHead]
+                memoryHead += 1
+                memoryCache.removeValue(forKey: evicted)
+                if memoryHead >= 64 && memoryHead * 2 >= memoryOrder.count {
+                    memoryOrder.removeFirst(memoryHead)
+                    memoryHead = 0
+                }
+            }
+        }
     }
 
     private func translateViaGoogle(_ text: String, to: String) async -> String {

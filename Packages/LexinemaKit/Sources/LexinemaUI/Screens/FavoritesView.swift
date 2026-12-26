@@ -33,17 +33,7 @@ public struct FavoritesView: View {
 
     private var isZh: Bool { S.currentLanguage == .simplifiedChinese }
 
-    private var localFavorites: [(entry: EntryRow, version: VersionRow?)] {
-        let media = appState.library.media
-        let rows = media.libraryRows(topLevelOnly: false, favorite: true, limit: 200)
-        return rows.compactMap { row in
-            guard let entry = media.entryById(row.entryId) else { return nil }
-            let version = row.versionId.flatMap { media.versionById($0) }
-            return (entry, version)
-        }
-    }
-
-    private var filteredRemote: [ScopedCatalogItem] {
+    private func computeFilteredRemote() -> [ScopedCatalogItem] {
         remoteFavorites.filter { scoped in
             if selectedSourceFilter != "all" && scoped.sourceId != selectedSourceFilter {
                 return false
@@ -52,37 +42,39 @@ public struct FavoritesView: View {
         }
     }
 
-    private var filteredLocal: [(entry: EntryRow, version: VersionRow?)] {
+    private func computeFilteredLocal(from localFavorites: [LibraryEntryRow]) -> [LibraryEntryRow] {
         if selectedSourceFilter != "all" && selectedSourceFilter != "local" {
             return []
         }
-        return localFavorites.filter { item in
-            activeTab.matches(entryKind: item.entry.kind, sourceType: SourceKind.local.wire)
+        return localFavorites.filter { row in
+            activeTab.matches(entryKind: row.kind, sourceType: SourceKind.local.wire)
         }
     }
 
-    private var availableSourceFilters: [(id: String, name: String)] {
+    private func computeSourceFilters(hasLocalFavorites: Bool) -> [(id: String, name: String)] {
         var list: [(id: String, name: String)] = [("all", S.tabAll)]
         let serverIds = Set(remoteFavorites.map(\.sourceId))
         for cfg in appState.sources.serverSources where serverIds.contains(cfg.id) {
             list.append((cfg.id, cfg.name))
         }
-        if !localFavorites.isEmpty {
+        if hasLocalFavorites {
             list.append(("local", isZh ? "本地" : "Local"))
         }
         return list
     }
 
     public var body: some View {
-        let remoteItems = filteredRemote
-        let localItems = filteredLocal
+        let localFavorites = appState.library.localFavoriteRows
+        let remoteItems = computeFilteredRemote()
+        let localItems = computeFilteredLocal(from: localFavorites)
+        let sourceFilters = computeSourceFilters(hasLocalFavorites: !localFavorites.isEmpty)
         let totalCount = remoteItems.count + localItems.count
 
         VStack(spacing: 0) {
             header(count: totalCount)
 
-            if availableSourceFilters.count > 2 {
-                sourceFilterStrip
+            if sourceFilters.count > 2 {
+                sourceFilterStrip(filters: sourceFilters)
             }
 
             if isLoading && remoteItems.isEmpty && localItems.isEmpty {
@@ -133,17 +125,17 @@ public struct FavoritesView: View {
                             )
                         }
 
-                        ForEach(localItems, id: \.entry.id) { item in
-                            let entryId = item.entry.id ?? 0
+                        ForEach(localItems, id: \.entryId) { row in
+                            let entryId = row.entryId
                             CatalogCardView(
-                                title: item.entry.title,
-                                subtitle: item.entry.year.map(String.init),
-                                rating: item.entry.communityRating,
-                                imageURL: item.entry.posterRef,
+                                title: row.title,
+                                subtitle: row.year.map(String.init),
+                                rating: row.rating,
+                                imageURL: row.posterRef,
                                 style: .poster,
                                 isFavorite: true,
                                 sourceBadge: selectedSourceFilter == "all" ? (isZh ? "本地" : "Local") : nil,
-                                localPathForReveal: item.version?.remoteKey,
+                                localPathForReveal: row.remoteKey,
                                 imageCache: appState.imageCache,
                                 posterStore: appState.library.posterStore,
                                 onPlay: {
@@ -184,34 +176,35 @@ public struct FavoritesView: View {
 
             Spacer(minLength: 8)
 
-            GlassSurface(
-                role: .panel,
-                cornerRadius: theme.pillRadius,
-                padding: EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4),
-                showShadow: false
-            ) {
-                HStack(spacing: 2) {
-                    ForEach(FavoriteTab.allCases, id: \.self) { tab in
-                        let selected = (activeTab == tab)
-                        Button {
-                            withAnimation(LexMotion.fast) { activeTab = tab }
-                        } label: {
-                            Text(tab.label)
-                                .font(LexType.footnote.weight(selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? theme.palette.textPrimary : theme.palette.textSecondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background {
-                                    if selected {
-                                        Capsule()
-                                            .fill(theme.isClassic ? theme.palette.tabSelected : Color.primary.opacity(0.14))
-                                    }
+            HStack(spacing: 2) {
+                ForEach(FavoriteTab.allCases, id: \.self) { tab in
+                    let selected = (activeTab == tab)
+                    Button {
+                        withAnimation(LexMotion.fast) { activeTab = tab }
+                    } label: {
+                        Text(tab.label)
+                            .font(LexType.footnote.weight(selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? theme.palette.textPrimary : theme.palette.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background {
+                                if selected {
+                                    Capsule()
+                                        .fill(theme.isClassic ? theme.palette.tabSelected : Color.primary.opacity(0.14))
                                 }
-                        }
-                        .buttonStyle(.plain)
+                            }
                     }
+                    .buttonStyle(.plain)
                 }
             }
+            .padding(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
+            .background(
+                Capsule()
+                    .fill(theme.isClassic ? theme.palette.card : theme.styledSettingsSegment)
+                    .overlay(
+                        Capsule().strokeBorder(theme.isClassic ? theme.palette.divider : theme.glassBorder, lineWidth: 0.6)
+                    )
+            )
 
             Spacer(minLength: 8)
 
@@ -251,10 +244,10 @@ public struct FavoritesView: View {
         .padding(.bottom, 10)
     }
 
-    private var sourceFilterStrip: some View {
+    private func sourceFilterStrip(filters: [(id: String, name: String)]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(availableSourceFilters, id: \.id) { entry in
+                ForEach(filters, id: \.id) { entry in
                     let selected = (selectedSourceFilter == entry.id)
                     Button {
                         selectedSourceFilter = entry.id
@@ -277,26 +270,43 @@ public struct FavoritesView: View {
     private func loadRemoteFavorites(force: Bool) async {
         isLoading = true
         defer { isLoading = false }
+        let servers = appState.sources.serverSources.filter { $0.kind == .emby || $0.kind == .jellyfin }
+        guard !servers.isEmpty else {
+            remoteFavorites = []
+            return
+        }
+
+        let appState = self.appState
+        let catalog = appState.catalogService
         var collected: [ScopedCatalogItem] = []
 
-        for cfg in appState.sources.serverSources where cfg.kind == .emby || cfg.kind == .jellyfin {
-            do {
-                guard let src = try await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id) else {
-                    continue
+        await withTaskGroup(of: [ScopedCatalogItem].self) { group in
+            for cfg in servers {
+                group.addTask {
+                    do {
+                        guard let src = try await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: cfg.id) else {
+                            return []
+                        }
+                        let favs = try await catalog.favorites(for: src, force: force)
+                        return favs.map {
+                            ScopedCatalogItem(
+                                sourceId: cfg.id,
+                                sourceName: cfg.name,
+                                sourceKind: cfg.kind,
+                                item: $0
+                            )
+                        }
+                    } catch {
+                        // Keep other sources available when one server fails.
+                        return []
+                    }
                 }
-                let favs = try await appState.catalogService.favorites(for: src, force: force)
-                collected.append(contentsOf: favs.map {
-                    ScopedCatalogItem(
-                        sourceId: cfg.id,
-                        sourceName: cfg.name,
-                        sourceKind: cfg.kind,
-                        item: $0
-                    )
-                })
-            } catch {
-                // Keep other sources available when one server fails.
+            }
+            for await batch in group {
+                collected.append(contentsOf: batch)
             }
         }
+        guard !Task.isCancelled else { return }
         remoteFavorites = collected
     }
 }

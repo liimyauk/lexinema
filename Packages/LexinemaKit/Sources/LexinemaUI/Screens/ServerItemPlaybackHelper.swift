@@ -83,33 +83,41 @@ public enum ServerItemPlaybackHelper {
     }
 
     /// Build a `QueueItem` from a local SQLite `EntryRow` + `VersionRow`.
+    ///
+    /// `remote_key` is only a file path for file sources. Media-server libraries (Emby /
+    /// Jellyfin / Plex) persist the server item id instead (e.g. `"7584"`), which must never
+    /// reach libmpv as a local path — such items get an empty placeholder target so playback
+    /// resolves a real stream URL on demand (`PlayerViewModel.loadItem` → `resolvePlaybackTarget`).
     public static func buildLocalQueueItem(
         entry: EntryRow,
         version: VersionRow?,
         positionMs: Int = 0,
         seriesName: String? = nil,
         seasonNumber: Int? = nil,
-        episodeNumber: Int? = nil
+        episodeNumber: Int? = nil,
+        sourceKind: SourceKind? = nil,
+        sourceConfigId: String? = nil
     ) -> QueueItem? {
         guard let remoteKey = version?.remoteKey, !remoteKey.isEmpty else { return nil }
-        let target: StreamTarget
-        if remoteKey.hasPrefix("http://") || remoteKey.hasPrefix("https://") {
-            target = StreamTarget(url: remoteKey)
-        } else {
-            target = StreamTarget(localPath: remoteKey)
-        }
+        let target = resolveLocalTarget(remoteKey: remoteKey, sourceKind: sourceKind)
         let key = version?.id.map { "db:\($0)" } ?? "entry:\(entry.id ?? 0)"
         let startPosition: TimeInterval? = positionMs > 0 ? TimeInterval(positionMs) / 1000.0 : nil
+        let resolvedSourceId: String? = {
+            if let sourceKind, sourceKind.isServer, let sourceConfigId, !sourceConfigId.isEmpty {
+                return sourceConfigId
+            }
+            return version.map { "\($0.sourceId)" }
+        }()
         return QueueItem(
             key: key,
             title: entry.title,
             target: target,
             posterUrl: entry.posterRef,
-            sourceId: version.map { "\($0.sourceId)" },
+            sourceId: resolvedSourceId,
             remoteItemId: remoteKey,
             startPosition: startPosition,
             entryKind: entry.kind,
-            sourceType: SourceKind.local.wire,
+            sourceType: (sourceKind ?? .local).wire,
             year: entry.year,
             overview: entry.overview,
             seriesName: seriesName,
@@ -123,7 +131,9 @@ public enum ServerItemPlaybackHelper {
         seriesTitle: String,
         targetEntryId: Int,
         rows: [LibraryEntryRow],
-        resume: Bool = true
+        resume: Bool = true,
+        sourceKind: SourceKind? = nil,
+        sourceConfigId: String? = nil
     ) -> (items: [QueueItem], startIndex: Int) {
         var items: [QueueItem] = []
         var targetIndex = 0
@@ -131,23 +141,27 @@ public enum ServerItemPlaybackHelper {
             guard let remoteKey = row.remoteKey, !remoteKey.isEmpty else { continue }
             let isTarget = (row.entryId == targetEntryId)
             if isTarget { targetIndex = items.count }
-            let target = (remoteKey.hasPrefix("http://") || remoteKey.hasPrefix("https://"))
-                ? StreamTarget(url: remoteKey)
-                : StreamTarget(localPath: remoteKey)
+            let target = resolveLocalTarget(remoteKey: remoteKey, sourceKind: sourceKind)
             let startPosition: TimeInterval? = {
                 if isTarget && !resume { return nil }
                 return row.positionMs > 0 ? TimeInterval(row.positionMs) / 1000.0 : nil
+            }()
+            let resolvedSourceId: String? = {
+                if let sourceKind, sourceKind.isServer, let sourceConfigId, !sourceConfigId.isEmpty {
+                    return sourceConfigId
+                }
+                return row.sourceId.map { "\($0)" }
             }()
             items.append(QueueItem(
                 key: row.versionId.map { "db:\($0)" } ?? "entry:\(row.entryId)",
                 title: row.title,
                 target: target,
                 posterUrl: row.posterRef,
-                sourceId: row.sourceId.map { "\($0)" },
+                sourceId: resolvedSourceId,
                 remoteItemId: remoteKey,
                 startPosition: startPosition,
                 entryKind: "episode",
-                sourceType: SourceKind.local.wire,
+                sourceType: (sourceKind ?? .local).wire,
                 year: row.year,
                 overview: row.overview,
                 seriesName: seriesTitle,
@@ -155,6 +169,20 @@ public enum ServerItemPlaybackHelper {
             ))
         }
         return (items, targetIndex)
+    }
+
+    /// Maps a persisted `remote_key` onto a `StreamTarget`:
+    /// - `http(s)://…` → direct URL;
+    /// - media-server item id → empty placeholder (resolved on demand through the server API);
+    /// - anything else → local file path.
+    static func resolveLocalTarget(remoteKey: String, sourceKind: SourceKind?) -> StreamTarget {
+        if remoteKey.hasPrefix("http://") || remoteKey.hasPrefix("https://") {
+            return StreamTarget(url: remoteKey)
+        }
+        if let sourceKind, sourceKind.isServer {
+            return StreamTarget()
+        }
+        return StreamTarget(localPath: remoteKey)
     }
 
     /// Build a playback queue from a directory listing in `BrowseView`, positioning at `selected`.
@@ -185,9 +213,7 @@ public enum ServerItemPlaybackHelper {
     /// Human-readable file size formatter (e.g. `1.2 GB`).
     public static func formatByteCount(_ bytes: Int?) -> String? {
         guard let bytes, bytes > 0 else { return nil }
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(bytes))
+        return Int64(bytes).formatted(.byteCount(style: .file))
     }
 
     /// Human-readable duration formatter from Emby/Jellyfin ticks (`10_000_000` ticks = 1s).
@@ -207,6 +233,14 @@ public enum ServerItemPlaybackHelper {
     @MainActor
     public static func sourceConfig(appState: AppState, sourceId: String) -> SourceConfig? {
         appState.sources.sources.first(where: { $0.id == sourceId })
+    }
+
+    /// Resolves the `SourceConfig` that owns a persisted `sources.id` row (the value stored in
+    /// `media_versions.source_id` / `LibraryEntryRow.sourceId`).
+    @MainActor
+    public static func sourceConfig(appState: AppState, rowId: Int?) -> SourceConfig? {
+        guard let rowId else { return nil }
+        return appState.sources.sources.first { appState.sources.rowId(for: $0.id) == rowId }
     }
 
     /// Returns all media server sources eligible for the Home / Search views
@@ -260,15 +294,16 @@ public enum ServerItemPlaybackHelper {
             appState.sources.markNeedsReauth(sourceId, false)
             appState.sources.setOnlineState(sourceId, online: true)
 
-            // Persist session token changes when a fresh login occurred.
+            // Persist session token changes in place without closing the live source or clearing caches.
             let freshExtra = await src.sessionExtra()
-            if !freshExtra.isEmpty, var config = sourceConfig(appState: appState, sourceId: sourceId) {
+            if !freshExtra.isEmpty, let config = sourceConfig(appState: appState, sourceId: sourceId) {
                 let changed = freshExtra.contains { key, value in config.extra[key] != value }
                 if changed {
+                    var merged = config.extra
                     for (k, v) in freshExtra {
-                        config.extra[k] = v
+                        merged[k] = v
                     }
-                    _ = try? await appState.sources.updateSource(config)
+                    appState.sources.persistSessionExtra(sourceId: sourceId, extra: merged)
                 }
             }
             return src
@@ -282,7 +317,9 @@ public enum ServerItemPlaybackHelper {
         }
     }
 
-    /// Play a remote catalog item (expanding same-season episodes into a queue when playing an episode).
+    /// Play a remote catalog item immediately. When playing an episode without a
+    /// preloaded `seasonEpisodes` list, starts playback right away and backfills
+    /// the sibling episode queue silently in the background.
     @MainActor
     public static func playCatalogItem(
         appState: AppState,
@@ -294,42 +331,16 @@ public enum ServerItemPlaybackHelper {
     ) async {
         let kind = sourceConfig(appState: appState, sourceId: sourceId)?.kind
 
-        if item.isEpisode {
-            var episodes = seasonEpisodes
-            if episodes.isEmpty, let seriesId = item.seriesId, !seriesId.isEmpty,
-               let live = await serverSource(appState: appState, sourceId: sourceId) {
-                let fetched = try? await withThrowingTaskGroup(of: [CatalogItem].self) { group in
-                    group.addTask {
-                        try await live.catalogEpisodes(parentId: seriesId, recursive: true)
-                    }
-                    group.addTask {
-                        try await Task.sleep(nanoseconds: 2_000_000_000)
-                        return []
-                    }
-                    let first = try await group.next() ?? []
-                    group.cancelAll()
-                    return first
-                }
-                if let fetched {
-                    let sameSeason = item.seasonNumber == nil
-                        ? fetched
-                        : fetched.filter { $0.seasonNumber == item.seasonNumber }
-                    if sameSeason.contains(where: { $0.id == item.id }) {
-                        episodes = sameSeason
-                    }
-                }
-            }
-            if episodes.count > 1 {
-                let queue = buildEpisodeQueue(
-                    sourceId: sourceId,
-                    sourceKind: kind,
-                    targetEpisode: item,
-                    seasonEpisodes: episodes,
-                    resume: resume
-                )
-                appState.playbackQueue.play(items: queue.items, startIndex: queue.startIndex, openWindow: true)
-                return
-            }
+        if item.isEpisode, seasonEpisodes.count > 1 {
+            let queue = buildEpisodeQueue(
+                sourceId: sourceId,
+                sourceKind: kind,
+                targetEpisode: item,
+                seasonEpisodes: seasonEpisodes,
+                resume: resume
+            )
+            appState.playbackQueue.play(items: queue.items, startIndex: queue.startIndex, openWindow: true)
+            return
         }
 
         let single = buildCatalogQueueItem(
@@ -340,6 +351,40 @@ public enum ServerItemPlaybackHelper {
             resume: resume
         )
         appState.playbackQueue.playSingle(single, openWindow: true)
+
+        if item.isEpisode, seasonEpisodes.isEmpty,
+           let seriesId = item.seriesId, !seriesId.isEmpty {
+            let currentKey = single.key
+            let targetItem = item
+            Task { @MainActor [weak appState] in
+                guard let appState,
+                      let live = await serverSource(appState: appState, sourceId: sourceId) else {
+                    return
+                }
+                guard let fetched = try? await live.catalogEpisodes(parentId: seriesId, recursive: true),
+                      !fetched.isEmpty else {
+                    return
+                }
+                let sameSeason = targetItem.seasonNumber == nil
+                    ? fetched
+                    : fetched.filter { $0.seasonNumber == targetItem.seasonNumber }
+                guard sameSeason.count > 1,
+                      sameSeason.contains(where: { $0.id == targetItem.id }) else {
+                    return
+                }
+                let queue = buildEpisodeQueue(
+                    sourceId: sourceId,
+                    sourceKind: kind,
+                    targetEpisode: targetItem,
+                    seasonEpisodes: sameSeason,
+                    resume: resume
+                )
+                appState.playbackQueue.mergeSeasonEpisodesSilently(
+                    queue.items,
+                    keepingCurrentKey: currentKey
+                )
+            }
+        }
     }
 
     /// Play a local SQLite entry (movie or episode; for series, plays first unwatched or resuming episode).
@@ -354,6 +399,44 @@ public enum ServerItemPlaybackHelper {
             let target = rows.first(where: { $0.positionMs > 0 && !$0.played })
                 ?? rows.first(where: { !$0.played })
                 ?? rows[0]
+            // Episodes of an Emby/Jellyfin/Plex series carry a server item id as `remote_key`,
+            // which only the on-demand PlaybackInfo path can turn into a stream URL.
+            let targetConfig = sourceConfig(appState: appState, rowId: target.sourceId)
+            if let kind = targetConfig?.kind, kind.isServer {
+                let targetRowKey = target.remoteKey ?? ""
+                if kind == .plex, !targetRowKey.isEmpty {
+                    let placeholder = QueueItem(
+                        key: target.versionId.map { "db:\($0)" } ?? "entry:\(target.entryId)",
+                        title: target.title,
+                        target: StreamTarget(),
+                        posterUrl: target.posterRef,
+                        sourceId: targetConfig?.id ?? target.sourceId.map { "\($0)" },
+                        remoteItemId: targetRowKey,
+                        startPosition: resume && target.positionMs > 0 ? TimeInterval(target.positionMs) / 1000.0 : nil,
+                        entryKind: "episode",
+                        sourceType: kind.wire,
+                        year: target.year,
+                        overview: target.overview
+                    )
+                    Task { @MainActor [weak appState] in
+                        guard let appState else { return }
+                        await playQueueItem(appState: appState, item: placeholder)
+                    }
+                    return
+                }
+                if kind == .emby || kind == .jellyfin {
+                    let queue = buildLocalEpisodeQueue(
+                        seriesTitle: entry.title,
+                        targetEntryId: target.entryId,
+                        rows: rows,
+                        resume: resume,
+                        sourceKind: kind,
+                        sourceConfigId: targetConfig?.id
+                    )
+                    appState.playbackQueue.play(items: queue.items, startIndex: queue.startIndex, openWindow: true)
+                    return
+                }
+            }
             let queue = buildLocalEpisodeQueue(
                 seriesTitle: entry.title,
                 targetEntryId: target.entryId,
@@ -364,13 +447,28 @@ public enum ServerItemPlaybackHelper {
             return
         }
 
-        // Movie or standalone video
-        let row = media.libraryRows(topLevelOnly: false, limit: 1000).first(where: { $0.entryId == entryId })
+        // Movie or standalone video (O(1) point lookup)
+        let row = media.libraryRow(entryId: entryId)
         if let remoteKey = row?.remoteKey, !remoteKey.isEmpty {
-            let version = row?.versionId.flatMap { media.versionById($0) }
+            let version = media.versionForEntry(entryId)
             let pos = resume ? (row?.positionMs ?? 0) : 0
-            if let qi = buildLocalQueueItem(entry: entry, version: version, positionMs: pos) {
-                appState.playbackQueue.playSingle(qi, openWindow: true)
+            let config = sourceConfig(appState: appState, rowId: version?.sourceId ?? row?.sourceId)
+            if let qi = buildLocalQueueItem(
+                entry: entry,
+                version: version,
+                positionMs: pos,
+                sourceKind: config?.kind,
+                sourceConfigId: config?.id
+            ) {
+                if config?.kind == .plex, qi.target.url == nil, qi.target.localPath == nil {
+                    // Plex item ids need one metadata call to obtain a stream URL.
+                    Task { @MainActor [weak appState] in
+                        guard let appState else { return }
+                        await playQueueItem(appState: appState, item: qi)
+                    }
+                } else {
+                    appState.playbackQueue.playSingle(qi, openWindow: true)
+                }
             }
         }
     }

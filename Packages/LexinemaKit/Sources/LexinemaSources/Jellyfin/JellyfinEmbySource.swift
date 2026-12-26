@@ -12,6 +12,26 @@ public struct CatalogItemUser: Sendable, Equatable {
     }
 }
 
+/// Resolved playback target returned by on-demand `PlaybackInfo` resolution.
+public struct ResolvedServerPlayback: Sendable, Equatable {
+    public let target: StreamTarget
+    public let playSessionId: String?
+    public let mediaSourceId: String?
+    public let externalSubtitles: [JellyfinExternalSubtitleStream]
+
+    public init(
+        target: StreamTarget,
+        playSessionId: String? = nil,
+        mediaSourceId: String? = nil,
+        externalSubtitles: [JellyfinExternalSubtitleStream] = []
+    ) {
+        self.target = target
+        self.playSessionId = playSessionId
+        self.mediaSourceId = mediaSourceId
+        self.externalSubtitles = externalSubtitles
+    }
+}
+
 /// Unified Emby / Jellyfin `MediaSource` (port of `jellyfin_emby_source.dart`).
 ///
 /// Logs use separate subsystems by kind:
@@ -22,6 +42,7 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
     public nonisolated let log: AppLog?
     public nonisolated let subsystem: String
     public nonisolated let gateway: JellyfinApiGateway
+    public nonisolated let customUserAgent: String
     private let webSocketConnector: WebSocketTransportFactory?
     private let segmentsProvider: MediaSegmentsProvider
 
@@ -40,13 +61,16 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
         self.webSocketConnector = webSocketConnector
         let subsystem = AppLog.source(config.kind == .jellyfin ? "jellyfin" : "emby")
         self.subsystem = subsystem
+        let userAgent = LexinemaHTTP.userAgent(for: config.extra)
+        self.customUserAgent = userAgent
         let gw = JellyfinApiGateway(
             baseUrl: config.address,
             sourceId: config.id,
             transport: transport,
             log: log,
             subsystem: subsystem,
-            isEmby: config.kind == .emby
+            isEmby: config.kind == .emby,
+            userAgent: userAgent
         )
         self.gateway = gw
         self.segmentsProvider = MediaSegmentsProvider(gateway: gw)
@@ -108,7 +132,7 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
         }
         guard candidates.count > 1 || plan.preferred != nil else { return }
         let transport = await gateway.currentTransport()
-        if let alive = await probeServerAddresses(candidates, transport: transport) {
+        if let alive = await probeServerAddressesConcurrently(candidates, transport: transport) {
             await gateway.rebase(alive)
             return
         }
@@ -334,15 +358,18 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
 
     public func itemDetail(itemId: String) async throws -> CatalogItemDetail? {
         let data = try await authed { try await self.gateway.itemDetail(itemId: itemId) }
-        let mappedItem = await mapItem(data.item)
+        let ctx = await gateway.urlContext()
+        let mappedItem = mapItem(data.item, ctx: ctx)
         var people: [CatalogPerson] = []
+        people.reserveCapacity(data.people.count)
         for p in data.people where !p.id.isEmpty {
-            let imageUrl = await gateway.posterUrl(itemId: p.id, tag: p.primaryImageTag)
+            let imageUrl = JellyfinApiGateway.posterUrl(base: ctx.base, itemId: p.id, tag: p.primaryImageTag, maxWidth: 600)
             people.append(CatalogPerson(id: p.id, name: p.name, type: p.type, role: p.role, imageUrl: imageUrl))
         }
         var backdrops: [String] = []
+        backdrops.reserveCapacity(data.backdropImageTags.count)
         for tag in data.backdropImageTags {
-            if let url = await gateway.backdropUrl(itemId: itemId, tag: tag) {
+            if let url = JellyfinApiGateway.backdropUrl(base: ctx.base, itemId: itemId, tag: tag) {
                 backdrops.append(url)
             }
         }
@@ -405,6 +432,80 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
     public func mediaSegments(itemId: String) async throws -> [ServerMediaSegment] {
         try await ensureLogin()
         return await segmentsProvider.fetch(itemId: itemId)
+    }
+
+    /// Resolves a fresh playback target via `POST /Items/{itemId}/PlaybackInfo`.
+    /// Falls back gracefully to `/Videos/{itemId}/stream` if the server does not support `PlaybackInfo`.
+    public func resolvePlaybackTarget(itemId: String, mediaSourceId: String? = nil) async -> ResolvedServerPlayback? {
+        do {
+            try await ensureLogin()
+        } catch {
+            log?.warn(subsystem, "\(gateway.prefix)resolvePlaybackTarget login failed for \(itemId): \(error)")
+            return nil
+        }
+
+        do {
+            let info = try await authed {
+                try await self.gateway.fetchPlaybackInfo(itemId: itemId, mediaSourceId: mediaSourceId)
+            }
+            let ctx = await gateway.urlContext()
+            let matchedMs: MediaSourceData? = {
+                if let mediaSourceId, !mediaSourceId.isEmpty {
+                    return info.mediaSources.first(where: { $0.id == mediaSourceId }) ?? info.mediaSources.first
+                }
+                return info.mediaSources.first
+            }()
+            let streamUrl = JellyfinApiGateway.resolvedPlaybackStreamUrl(
+                base: ctx.base,
+                token: ctx.token,
+                itemId: itemId,
+                mediaSource: matchedMs,
+                playSessionId: info.playSessionId
+            )
+            let effectiveMsId: String = {
+                if let msId = matchedMs?.id, !msId.isEmpty { return msId }
+                if let mediaSourceId, !mediaSourceId.isEmpty { return mediaSourceId }
+                return itemId
+            }()
+            let headers = Self.headersForStream(url: streamUrl, token: ctx.token, userAgent: customUserAgent)
+            let target = StreamTarget(
+                url: streamUrl,
+                headers: headers,
+                cacheIdentity: "emby:\(config.id):\(itemId):\(effectiveMsId)",
+                knownLength: matchedMs?.size.map(Int64.init)
+            )
+            return ResolvedServerPlayback(
+                target: target,
+                playSessionId: info.playSessionId,
+                mediaSourceId: matchedMs?.id.isEmpty == false ? matchedMs?.id : mediaSourceId,
+                externalSubtitles: info.externalSubtitles
+            )
+        } catch {
+            log?.warn(subsystem, "\(gateway.prefix)PlaybackInfo failed for \(itemId), falling back to direct stream: \(error)")
+            let ctx = await gateway.urlContext()
+            guard !ctx.base.isEmpty else { return nil }
+            let fallbackMs = mediaSourceId.flatMap { $0.isEmpty ? nil : MediaSourceData(id: $0, name: "") }
+            let streamUrl = JellyfinApiGateway.resolvedPlaybackStreamUrl(
+                base: ctx.base,
+                token: ctx.token,
+                itemId: itemId,
+                mediaSource: fallbackMs
+            )
+            let effectiveMsId = (mediaSourceId?.isEmpty == false) ? mediaSourceId! : itemId
+            let headers = Self.headersForStream(url: streamUrl, token: ctx.token, userAgent: customUserAgent)
+            let target = StreamTarget(
+                url: streamUrl,
+                headers: headers,
+                cacheIdentity: "emby:\(config.id):\(itemId):\(effectiveMsId)",
+                knownLength: nil
+            )
+            return ResolvedServerPlayback(
+                target: target,
+                playSessionId: nil,
+                mediaSourceId: mediaSourceId,
+                externalSubtitles: []
+            )
+        }
     }
 
     // MARK: - User state & playback reporting
@@ -492,22 +593,37 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
 
     // MARK: - Mapping
 
+    private static func urlContainsApiKey(_ urlString: String) -> Bool {
+        guard let components = URLComponents(string: urlString),
+              let items = components.queryItems else {
+            return false
+        }
+        return items.contains(where: { $0.name.lowercased() == "api_key" })
+    }
+
+    private static func headersForStream(url: String, token: String?, userAgent: String, isRemote: Bool = false) -> [String: String] {
+        var headers: [String: String] = ["User-Agent": userAgent]
+        if !isRemote && !urlContainsApiKey(url), let token, !token.isEmpty {
+            headers["X-Emby-Token"] = token
+        }
+        return headers
+    }
+
     private func mapItems(_ list: [CatalogItemData]) async -> [CatalogItem] {
+        let ctx = await gateway.urlContext()
         var out: [CatalogItem] = []
         out.reserveCapacity(list.count)
         for item in list {
-            out.append(await mapItem(item))
+            out.append(mapItem(item, ctx: ctx))
         }
         return out
     }
 
-    private func mapItem(_ d: CatalogItemData) async -> CatalogItem {
-        let token = await gateway.currentSession()?.accessToken
-        let serverHeaders: [String: String] = token.map { ["X-Emby-Token": $0] } ?? [:]
-
+    private nonisolated func mapItem(_ d: CatalogItemData, ctx: (base: String, token: String?)) -> CatalogItem {
         var versions: [MediaVersion] = []
+        versions.reserveCapacity(d.mediaSources.count)
         for ms in d.mediaSources {
-            let ref = await gateway.streamUrl(itemId: d.id, mediaSource: ms)
+            let ref = JellyfinApiGateway.streamUrl(base: ctx.base, token: ctx.token, itemId: d.id, mediaSource: ms)
             let isRemote = ms.remoteDirectUrl != nil
             versions.append(MediaVersion(
                 id: ms.id.isEmpty ? d.id : ms.id,
@@ -520,29 +636,29 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
                 bitrate: ms.bitrate,
                 sizeBytes: ms.size,
                 isRemote: isRemote,
-                headers: isRemote ? [:] : serverHeaders
+                headers: Self.headersForStream(url: ref, token: ctx.token, userAgent: customUserAgent, isRemote: isRemote)
             ))
         }
 
         let primaryMs = d.mediaSources.first
-        let primaryStreamRef = await gateway.streamUrl(itemId: d.id, mediaSource: primaryMs)
+        let primaryStreamRef = JellyfinApiGateway.streamUrl(base: ctx.base, token: ctx.token, itemId: d.id, mediaSource: primaryMs)
         let isPrimaryRemote = primaryMs?.remoteDirectUrl != nil
-        let posterUrl = await gateway.posterUrl(itemId: d.posterItemId ?? d.id, tag: d.posterTag)
+        let posterUrl = JellyfinApiGateway.posterUrl(base: ctx.base, itemId: d.posterItemId ?? d.id, tag: d.posterTag, maxWidth: 600)
         let stillUrl: String?
         if d.isEpisode, let tag = d.episodeImageTag {
-            stillUrl = await gateway.posterUrl(itemId: d.id, tag: tag)
+            stillUrl = JellyfinApiGateway.posterUrl(base: ctx.base, itemId: d.id, tag: tag, maxWidth: 960)
         } else {
             stillUrl = nil
         }
         let backdropUrl: String?
         if let bid = d.backdropItemId, let btag = d.backdropTag {
-            backdropUrl = await gateway.backdropUrl(itemId: bid, tag: btag)
+            backdropUrl = JellyfinApiGateway.backdropUrl(base: ctx.base, itemId: bid, tag: btag, maxWidth: 960)
         } else {
             backdropUrl = nil
         }
         let logoUrl: String?
         if let lid = d.logoItemId, let ltag = d.logoTag {
-            logoUrl = await gateway.logoUrl(itemId: lid, tag: ltag, maxWidth: 640)
+            logoUrl = JellyfinApiGateway.logoUrl(base: ctx.base, itemId: lid, tag: ltag, maxWidth: 640)
         } else {
             logoUrl = nil
         }
@@ -559,7 +675,7 @@ public actor JellyfinEmbySource: MediaSource, MediaServerAuth {
             officialRating: d.officialRating,
             genres: d.genres,
             year: d.productionYear,
-            headers: isPrimaryRemote ? [:] : serverHeaders,
+            headers: Self.headersForStream(url: primaryStreamRef, token: ctx.token, userAgent: customUserAgent, isRemote: isPrimaryRemote),
             played: d.played,
             favorite: d.favorite,
             positionTicks: d.positionTicks,

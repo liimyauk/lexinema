@@ -30,6 +30,8 @@ public final class PlaybackCache: @unchecked Sendable {
     public var server: MediaCacheServer? { lock.withLock { _server } }
     public var isRunning: Bool { lock.withLock { _server?.isRunning ?? false } }
     public var origin: String { lock.withLock { _server?.origin ?? "" } }
+    /// Total upstream bytes fetched through the active cache proxy (O(1) counter for speed sampling).
+    public var fetchedBytes: Int64 { Int64(lock.withLock { _server?.fetchedBytes ?? 0 }) }
 
     public var policy: MpvCachePolicy {
         get { lock.withLock { _policy } }
@@ -68,7 +70,7 @@ public final class PlaybackCache: @unchecked Sendable {
     }
 
     /// Resolves a `StreamTarget` into the URL passed to mpv and whether it uses the cache proxy.
-    public func openMpv(_ target: StreamTarget) -> (url: String, throughCache: Bool) {
+    public func openMpv(_ target: StreamTarget, startOffset: Int64 = 0) -> (url: String, throughCache: Bool) {
         let rawUrl = target.url ?? target.localPath ?? ""
         let cacheable = isCacheableTarget(localPath: target.localPath, url: target.url)
         let (serverInstance, currentPolicy) = lock.withLock { (_server, _policy) }
@@ -76,9 +78,22 @@ public final class PlaybackCache: @unchecked Sendable {
               currentPolicy.shouldCache(isRemote: true) else {
             return (url: rawUrl, throughCache: false)
         }
-        let local = serverInstance.registerMpv(upstreamUrl: rawUrl, headers: target.headers)
+        let cacheId = target.cacheIdentity
+        let knownLen = target.knownLength
+        let local = serverInstance.registerMpv(
+            upstreamUrl: rawUrl,
+            headers: target.headers,
+            cacheIdentity: cacheId,
+            knownLength: knownLen
+        )
         let warmTask = Task {
-            await serverInstance.warm(upstreamUrl: rawUrl, headers: target.headers)
+            await serverInstance.warm(
+                upstreamUrl: rawUrl,
+                headers: target.headers,
+                cacheIdentity: cacheId,
+                knownLength: knownLen,
+                startOffset: startOffset
+            )
         }
         lock.withLock { _warmupTask = warmTask }
         return (url: local.absoluteString, throughCache: true)
@@ -93,16 +108,48 @@ public final class PlaybackCache: @unchecked Sendable {
     }
 
     /// Triggers background warmup for a cacheable remote stream target.
-    public func warm(_ target: StreamTarget) {
+    public func warm(_ target: StreamTarget, startOffset: Int64 = 0) {
         guard let url = target.url, !url.isEmpty,
               isCacheableTarget(localPath: target.localPath, url: url) else { return }
         let (serverInstance, currentPolicy) = lock.withLock { (_server, _policy) }
         guard let serverInstance, serverInstance.isRunning,
               currentPolicy.shouldCache(isRemote: true) else { return }
+        let cacheId = target.cacheIdentity
+        let knownLen = target.knownLength
         let warmTask = Task {
-            await serverInstance.warm(upstreamUrl: url, headers: target.headers)
+            await serverInstance.warm(
+                upstreamUrl: url,
+                headers: target.headers,
+                cacheIdentity: cacheId,
+                knownLength: knownLen,
+                startOffset: startOffset
+            )
         }
         lock.withLock { _warmupTask = warmTask }
+    }
+
+    /// Cancels all in-flight fills associated with `target` (e.g. on episode switch or stop).
+    public func cancelFills(for target: StreamTarget) {
+        guard let url = target.url, !url.isEmpty,
+              let serverInstance = lock.withLock({ _server }) else { return }
+        let token = MediaCacheServer.cacheToken(
+            upstreamUrl: url,
+            headers: target.headers,
+            cacheIdentity: target.cacheIdentity
+        )
+        serverInstance.cancelFills(for: token)
+    }
+
+    /// Invalidates cached 302 redirect target for `target` so the next request re-resolves upstream.
+    public func invalidateRedirect(for target: StreamTarget) {
+        guard let url = target.url, !url.isEmpty,
+              let serverInstance = lock.withLock({ _server }) else { return }
+        let token = MediaCacheServer.cacheToken(
+            upstreamUrl: url,
+            headers: target.headers,
+            cacheIdentity: target.cacheIdentity
+        )
+        serverInstance.invalidateResolved(for: token)
     }
 
     /// Registers a whole-file remote resource (e.g. subtitle file) on `/lexinema_media_cache/`.

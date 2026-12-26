@@ -186,6 +186,9 @@ public struct MPVPlaybackSnapshot: Sendable, Equatable {
     public var hwdecCurrent: String
     public var subText: String
     public var errorMessage: String?
+    /// Audio output driver libmpv currently has open (e.g. `"coreaudio"`), pushed by the
+    /// `current-ao` property observer. `nil` until the driver finishes initializing.
+    public var currentAudioOutput: String?
 
     public init(
         isPlaying: Bool = false,
@@ -206,7 +209,8 @@ public struct MPVPlaybackSnapshot: Sendable, Equatable {
         estimatedFps: Double = 0,
         hwdecCurrent: String = "",
         subText: String = "",
-        errorMessage: String? = nil
+        errorMessage: String? = nil,
+        currentAudioOutput: String? = nil
     ) {
         self.isPlaying = isPlaying
         self.isPaused = isPaused
@@ -227,6 +231,7 @@ public struct MPVPlaybackSnapshot: Sendable, Equatable {
         self.hwdecCurrent = hwdecCurrent
         self.subText = subText
         self.errorMessage = errorMessage
+        self.currentAudioOutput = currentAudioOutput
     }
 
     public var audioTracks: [MPVTrack] { tracks.filter { $0.kind == .audio } }
@@ -289,6 +294,7 @@ public final class MPVPlayerEngine: @unchecked Sendable {
         case subText = 17
         case aid = 18
         case sid = 19
+        case currentAO = 20
     }
 
     public let configuration: MpvConfiguration
@@ -313,6 +319,12 @@ public final class MPVPlayerEngine: @unchecked Sendable {
     private var _bufferedPosition: TimeInterval = 0
     private var _lastPositionEmitTime: TimeInterval = 0
     private var _hasLoadedMedia = false
+    /// True only between `MPV_EVENT_FILE_LOADED` and the next `END_FILE`/`open`/`stop`.
+    /// `sub-add` issued before the file finishes loading is silently dropped by libmpv, so
+    /// external subtitles arriving early are held here until `FILE_LOADED` (protected by `lock`).
+    private var _fileLoaded = false
+    private var pendingExternalSubtitles: [(path: String, select: Bool)] = []
+    private var _diagnosticsObserved = false
 
     private var positionContinuations: [UUID: AsyncStream<MPVPositionUpdate>.Continuation] = [:]
     private var snapshotContinuations: [UUID: AsyncStream<MPVPlaybackSnapshot>.Continuation] = [:]
@@ -368,7 +380,10 @@ public final class MPVPlayerEngine: @unchecked Sendable {
     ///   - configuration: Contract & HDR configuration.
     ///   - log: Optional `AppLog` for forwarding libmpv messages.
     ///   - vo: Video output (`"libmpv"` for `MPVVideoLayer`; tests may pass `"null"`).
-    ///   - ao: Audio output (`"auto"` by default; tests may pass `"null"`).
+    ///   - ao: Audio output driver list. Empty (`""`) leaves `--ao` unset so libmpv probes the
+    ///     system default (coreaudio on macOS). There is no `"auto"` audio driver in libmpv —
+    ///     passing it makes audio initialization fail with `Audio output auto not found!`;
+    ///     `"auto"` is therefore treated as "unset" here. Tests may pass `"null"`.
     ///   - hwdec: Hardware decoding mode (`"auto-safe"` enables VideoToolbox on macOS).
     ///   - logLevel: `mpv_request_log_messages` level string (default `"warn"`).
     ///   - positionThrottleInterval: Minimum interval between throttled position updates.
@@ -376,7 +391,7 @@ public final class MPVPlayerEngine: @unchecked Sendable {
         configuration: MpvConfiguration = MpvConfiguration(),
         log: AppLog? = nil,
         vo: String = "libmpv",
-        ao: String = "auto",
+        ao: String = "",
         hwdec: String = "auto-safe",
         logLevel: String = "warn",
         positionThrottleInterval: TimeInterval = 0.1
@@ -391,7 +406,12 @@ public final class MPVPlayerEngine: @unchecked Sendable {
 
         // Core initialization options before mpv_initialize().
         _ = mpv_set_option_string(h, "vo", vo)
-        _ = mpv_set_option_string(h, "ao", ao)
+        // `--ao` accepts a driver list only; "auto" is not a driver name and leaves libmpv
+        // unable to open any audio device, so only explicit driver names are forwarded.
+        let trimmedAO = ao.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedAO.isEmpty, trimmedAO.lowercased() != "auto" {
+            _ = mpv_set_option_string(h, "ao", trimmedAO)
+        }
         _ = mpv_set_option_string(h, "hwdec", hwdec)
         _ = mpv_set_option_string(h, "sub-ass", "no")
         _ = mpv_set_option_string(h, "sub-visibility", "no")
@@ -403,10 +423,16 @@ public final class MPVPlayerEngine: @unchecked Sendable {
         _ = mpv_set_option_string(h, "audio-display", "no")
         _ = mpv_set_option_string(h, "audio-channels", "auto")
         _ = mpv_set_option_string(h, "audio-device", "auto")
-        _ = mpv_set_option_string(h, "network-timeout", "5")
+        _ = mpv_set_option_string(h, "network-timeout", "20")
+        _ = mpv_set_option_string(
+            h,
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=429,500,502,503,504,reconnect_delay_max=5"
+        )
         _ = mpv_set_option_string(h, "loop", "no")
         _ = mpv_set_option_string(h, "pause", "yes")
-        _ = mpv_set_option_string(h, "osd-level", "1")
+        _ = mpv_set_option_string(h, "osd-level", "0")
+        _ = mpv_set_option_string(h, "load-scripts", "no")
         _ = mpv_set_option_string(h, "terminal", "no")
         _ = mpv_set_option_string(h, "input-default-bindings", "no")
         _ = mpv_set_option_string(h, "input-vo-keyboard", "no")
@@ -453,7 +479,7 @@ public final class MPVPlayerEngine: @unchecked Sendable {
 
     public func positionStream() -> AsyncStream<MPVPositionUpdate> {
         let id = UUID()
-        return AsyncStream { continuation in
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let current: MPVPositionUpdate? = self.lock.withLock {
                 if self.isShuttingDown { return nil }
                 self.positionContinuations[id] = continuation
@@ -472,7 +498,7 @@ public final class MPVPlayerEngine: @unchecked Sendable {
 
     public func snapshotStream() -> AsyncStream<MPVPlaybackSnapshot> {
         let id = UUID()
-        return AsyncStream { continuation in
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let current: MPVPlaybackSnapshot? = self.lock.withLock {
                 if self.isShuttingDown { return nil }
                 self.snapshotContinuations[id] = continuation
@@ -521,41 +547,48 @@ public final class MPVPlayerEngine: @unchecked Sendable {
 
     // MARK: - Playback Controls
 
-    /// Opens a local file path or remote HTTP(S) URL with optional HTTP headers and start offset.
+    /// Opens a local file path or remote HTTP(S) URL with optional HTTP headers, start offset,
+    /// and per-open `userAgent` override. Uses `MPV_FORMAT_NODE_ARRAY` for `http-header-fields`
+    /// so header values containing commas (e.g. `X-Emby-Authorization`) are preserved verbatim.
     @discardableResult
     public func open(
         url: String,
         headers: [String: String] = [:],
         startSeconds: TimeInterval? = nil,
-        autoPlay: Bool = true
+        autoPlay: Bool = true,
+        userAgent: String? = nil
     ) -> Bool {
         withActiveHandle { h in
-            if !headers.isEmpty {
-                let formatted = headers
-                    .sorted(by: { $0.key.lowercased() < $1.key.lowercased() })
-                    .map { "\($0.key): \($0.value)" }
-                    .joined(separator: ",")
-                _ = mpv_set_property_string(h, "http-header-fields", formatted)
-            } else {
-                _ = mpv_set_property_string(h, "http-header-fields", "")
+            let headerItems = headers
+                .sorted(by: { $0.key.lowercased() < $1.key.lowercased() })
+                .map { "\($0.key): \($0.value)" }
+            setStringArrayPropertyAsync(on: h, name: "http-header-fields", values: headerItems)
+
+            if let userAgent, !userAgent.isEmpty {
+                setPropertyStringAsync(on: h, name: "user-agent", value: userAgent)
             }
 
             if let startSeconds, startSeconds > 0 {
-                _ = mpv_set_property_string(h, "start", String(format: "%.3f", startSeconds))
+                setPropertyStringAsync(on: h, name: "start", value: String(format: "%.3f", startSeconds))
             } else {
-                _ = mpv_set_property_string(h, "start", "0")
+                setPropertyStringAsync(on: h, name: "start", value: "0")
             }
 
-            _ = mpv_set_property_string(h, "pause", autoPlay ? "no" : "yes")
+            setPropertyStringAsync(on: h, name: "pause", value: autoPlay ? "no" : "yes")
 
             lock.withLock {
                 _hasLoadedMedia = true
+                _fileLoaded = false
+                // Subtitles queued for the previous media belong to it; the new file gets its own.
+                pendingExternalSubtitles.removeAll()
                 _snapshot.isEOF = false
                 _snapshot.errorMessage = nil
+                // The previous file's driver must not leak into the next one.
+                _snapshot.currentAudioOutput = nil
                 _position = max(0, startSeconds ?? 0)
             }
 
-            return command(on: h, ["loadfile", url, "replace"]) >= 0
+            return commandAsync(on: h, ["loadfile", url, "replace"]) >= 0
         } ?? false
     }
 
@@ -580,7 +613,7 @@ public final class MPVPlayerEngine: @unchecked Sendable {
         let clamped = max(0, seconds.isFinite ? seconds : 0)
         let mode = exact ? "absolute+exact" : "absolute"
         return withActiveHandle { h in
-            command(on: h, ["seek", String(format: "%.3f", clamped), mode]) >= 0
+            commandAsync(on: h, ["seek", String(format: "%.3f", clamped), mode]) >= 0
         } ?? false
     }
 
@@ -612,12 +645,32 @@ public final class MPVPlayerEngine: @unchecked Sendable {
     }
 
     /// Adds an external subtitle file and optionally selects it.
+    ///
+    /// libmpv discards `sub-add` when no file has finished loading yet (it needs a demuxer to
+    /// attach the track to). Remote streams — e.g. 4K 302 redirects — take seconds to reach
+    /// `MPV_EVENT_FILE_LOADED` while an Emby sidecar `.srt` downloads in ~100 ms, so early
+    /// requests are queued (deduped by path) and flushed once the file is loaded.
     @discardableResult
     public func addExternalSubtitle(path: String, select: Bool = true) -> Bool {
         let flag = select ? "select" : "auto"
         return withActiveHandle { h in
-            command(on: h, ["sub-add", path, flag]) >= 0
+            let queued: Bool = lock.withLock {
+                guard !_fileLoaded else { return false }
+                if let index = pendingExternalSubtitles.firstIndex(where: { $0.path == path }) {
+                    pendingExternalSubtitles[index] = (path: path, select: select)
+                } else {
+                    pendingExternalSubtitles.append((path: path, select: select))
+                }
+                return true
+            }
+            if queued { return true }
+            return commandAsync(on: h, ["sub-add", path, flag]) >= 0
         } ?? false
+    }
+
+    /// Number of external subtitles waiting for the next `MPV_EVENT_FILE_LOADED` (diagnostics/tests).
+    var pendingExternalSubtitleCount: Int {
+        lock.withLock { pendingExternalSubtitles.count }
     }
 
     /// Sets subtitle delay in seconds (positive delays subtitle display).
@@ -641,19 +694,46 @@ public final class MPVPlayerEngine: @unchecked Sendable {
         withActiveHandle { h in
             lock.withLock {
                 _hasLoadedMedia = false
+                _fileLoaded = false
+                pendingExternalSubtitles.removeAll()
                 _snapshot.isPlaying = false
                 _snapshot.isBuffering = false
                 _snapshot.isEOF = false
+                _snapshot.currentAudioOutput = nil
             }
-            return command(on: h, ["stop"]) >= 0
+            return commandAsync(on: h, ["stop"]) >= 0
         } ?? false
     }
 
     @discardableResult
     public func setProperty(_ name: String, _ value: String) -> Bool {
         withActiveHandle { h in
-            mpv_set_property_string(h, name, value) >= 0
+            controlQueue.sync {
+                mpv_set_property_string(h, name, value) >= 0
+            }
         } ?? false
+    }
+
+    /// Toggles observation of high-churn diagnostics properties (`video-bitrate`, `audio-bitrate`,
+    /// `estimated-vf-fps`). Disabled by default; enable when the playback details HUD is open.
+    public func setDiagnosticsObservationEnabled(_ enabled: Bool) {
+        withActiveHandle { h in
+            let changed = lock.withLock { () -> Bool in
+                guard _diagnosticsObserved != enabled else { return false }
+                _diagnosticsObserved = enabled
+                return true
+            }
+            guard changed else { return }
+            if enabled {
+                _ = mpv_observe_property(h, ReplyID.audioBitrate.rawValue, "audio-bitrate", MPV_FORMAT_INT64)
+                _ = mpv_observe_property(h, ReplyID.videoBitrate.rawValue, "video-bitrate", MPV_FORMAT_INT64)
+                _ = mpv_observe_property(h, ReplyID.estimatedFps.rawValue, "estimated-vf-fps", MPV_FORMAT_DOUBLE)
+            } else {
+                _ = mpv_unobserve_property(h, ReplyID.audioBitrate.rawValue)
+                _ = mpv_unobserve_property(h, ReplyID.videoBitrate.rawValue)
+                _ = mpv_unobserve_property(h, ReplyID.estimatedFps.rawValue)
+            }
+        }
     }
 
     public func getPropertyString(_ name: String) -> String? {
@@ -662,6 +742,15 @@ public final class MPVPlayerEngine: @unchecked Sendable {
             defer { mpv_free(cStr) }
             return String(cString: cStr)
         } ?? nil
+    }
+
+    /// Audio output driver libmpv actually initialized (e.g. `"coreaudio"`); nil before playback.
+    public func currentAudioOutput() -> String? {
+        guard let value = getPropertyString("current-ao"),
+              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        return value
     }
 
     // MARK: - Render Context Integration
@@ -677,7 +766,8 @@ public final class MPVPlayerEngine: @unchecked Sendable {
     /// Creates an OpenGL `mpv_render_context` bound to the caller's current CGL context.
     public func makeRenderContext(
         getProcAddress: @escaping @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> UnsafeMutableRawPointer?,
-        context: UnsafeMutableRawPointer? = nil
+        context: UnsafeMutableRawPointer? = nil,
+        advancedControl: Bool = true
     ) throws -> OpaquePointer {
         let result: Result<OpaquePointer, Error>? = withActiveHandle { h in
             if let existing = lock.withLock({ renderContext }) {
@@ -691,16 +781,22 @@ public final class MPVPlayerEngine: @unchecked Sendable {
                 get_proc_address: getProcAddress,
                 get_proc_address_ctx: context
             )
+            var advControl: Int32 = advancedControl ? 1 : 0
 
             var created: OpaquePointer?
             let rc: Int32 = withUnsafeMutablePointer(to: &glInit) { glPtr in
-                var params: [mpv_render_param] = [
-                    mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: apiTypeStr),
-                    mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, data: glPtr),
-                    mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
-                ]
-                return params.withUnsafeMutableBufferPointer { buf in
-                    mpv_render_context_create(&created, h, buf.baseAddress)
+                withUnsafeMutablePointer(to: &advControl) { advPtr in
+                    var params = (
+                        mpv_render_param(type: MPV_RENDER_PARAM_API_TYPE, data: apiTypeStr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, data: glPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_ADVANCED_CONTROL, data: advPtr),
+                        mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil)
+                    )
+                    return withUnsafeMutablePointer(to: &params) { tuplePtr in
+                        tuplePtr.withMemoryRebound(to: mpv_render_param.self, capacity: 4) { bufPtr in
+                            mpv_render_context_create(&created, h, bufPtr)
+                        }
+                    }
                 }
             }
 
@@ -844,13 +940,10 @@ public final class MPVPlayerEngine: @unchecked Sendable {
         _ = mpv_observe_property(h, ReplyID.chapterList.rawValue, "chapter-list", MPV_FORMAT_NODE)
         _ = mpv_observe_property(h, ReplyID.videoParams.rawValue, "video-params", MPV_FORMAT_NODE)
         _ = mpv_observe_property(h, ReplyID.audioParams.rawValue, "audio-params", MPV_FORMAT_NODE)
-        _ = mpv_observe_property(h, ReplyID.audioBitrate.rawValue, "audio-bitrate", MPV_FORMAT_INT64)
-        _ = mpv_observe_property(h, ReplyID.videoBitrate.rawValue, "video-bitrate", MPV_FORMAT_INT64)
-        _ = mpv_observe_property(h, ReplyID.estimatedFps.rawValue, "estimated-vf-fps", MPV_FORMAT_DOUBLE)
         _ = mpv_observe_property(h, ReplyID.hwdecCurrent.rawValue, "hwdec-current", MPV_FORMAT_STRING)
-        _ = mpv_observe_property(h, ReplyID.subText.rawValue, "sub-text", MPV_FORMAT_STRING)
         _ = mpv_observe_property(h, ReplyID.aid.rawValue, "aid", MPV_FORMAT_INT64)
         _ = mpv_observe_property(h, ReplyID.sid.rawValue, "sid", MPV_FORMAT_INT64)
+        _ = mpv_observe_property(h, ReplyID.currentAO.rawValue, "current-ao", MPV_FORMAT_STRING)
     }
 
     private func runEventLoop() {
@@ -908,15 +1001,21 @@ public final class MPVPlayerEngine: @unchecked Sendable {
                     } else if reason == .stop {
                         snap.isPlaying = false
                     }
+                    snap.currentAudioOutput = nil
                     self._hasLoadedMedia = false
+                    self._fileLoaded = false
                 }
                 emitEndFile(endEvent)
 
             case MPV_EVENT_START_FILE:
+                // Pending subtitles are deliberately kept: they were queued for this very open
+                // and must survive until FILE_LOADED actually attaches them.
                 updateSnapshot { snap in
                     snap.isEOF = false
                     snap.errorMessage = nil
+                    snap.currentAudioOutput = nil
                     self._hasLoadedMedia = true
+                    self._fileLoaded = false
                     snap.isPlaying = !snap.isPaused
                 }
 
@@ -924,7 +1023,17 @@ public final class MPVPlayerEngine: @unchecked Sendable {
                 updateSnapshot { snap in
                     snap.isEOF = false
                     self._hasLoadedMedia = true
+                    self._fileLoaded = true
                     snap.isPlaying = !snap.isPaused
+                }
+                let pendingSubtitles = lock.withLock { () -> [(path: String, select: Bool)] in
+                    guard !pendingExternalSubtitles.isEmpty else { return [] }
+                    let drained = pendingExternalSubtitles
+                    pendingExternalSubtitles.removeAll()
+                    return drained
+                }
+                for subtitle in pendingSubtitles {
+                    _ = commandAsync(on: h, ["sub-add", subtitle.path, subtitle.select ? "select" : "auto"])
                 }
 
             default:
@@ -1074,6 +1183,16 @@ public final class MPVPlayerEngine: @unchecked Sendable {
             } else {
                 updateSnapshot { $0.subtitleTrackId = nil }
             }
+
+        case .currentAO:
+            guard property.format == MPV_FORMAT_STRING,
+                  let ptr = property.data?.assumingMemoryBound(to: UnsafePointer<CChar>?.self),
+                  let cStr = ptr.pointee else {
+                updateSnapshot { $0.currentAudioOutput = nil }
+                return
+            }
+            let value = String(cString: cStr).trimmingCharacters(in: .whitespacesAndNewlines)
+            updateSnapshot { $0.currentAudioOutput = value.isEmpty ? nil : value }
         }
     }
 
@@ -1102,11 +1221,14 @@ public final class MPVPlayerEngine: @unchecked Sendable {
     }
 
     private func updateSnapshot(_ mutate: (inout MPVPlaybackSnapshot) -> Void) {
-        let payload: (MPVPlaybackSnapshot, (@Sendable (MPVPlaybackSnapshot) -> Void)?, [AsyncStream<MPVPlaybackSnapshot>.Continuation]) =
+        let payload: (MPVPlaybackSnapshot, (@Sendable (MPVPlaybackSnapshot) -> Void)?, [AsyncStream<MPVPlaybackSnapshot>.Continuation])? =
             lock.withLock {
+                let previous = _snapshot
                 mutate(&_snapshot)
+                guard _snapshot != previous else { return nil }
                 return (_snapshot, _onSnapshot, Array(snapshotContinuations.values))
             }
+        guard let payload else { return }
         payload.1?(payload.0)
         for c in payload.2 { c.yield(payload.0) }
     }
@@ -1147,7 +1269,8 @@ public final class MPVPlayerEngine: @unchecked Sendable {
         return body(h)
     }
 
-    private func command(on h: OpaquePointer, _ args: [String]) -> Int32 {
+    @discardableResult
+    private func commandAsync(on h: OpaquePointer, _ args: [String]) -> Int32 {
         controlQueue.sync {
             var cStrings = args.map { strdup($0) }
             cStrings.append(nil)
@@ -1158,7 +1281,44 @@ public final class MPVPlayerEngine: @unchecked Sendable {
             }
             return cStrings.withUnsafeMutableBufferPointer { buf in
                 buf.baseAddress!.withMemoryRebound(to: UnsafePointer<CChar>?.self, capacity: buf.count) { rebound in
-                    mpv_command(h, rebound)
+                    mpv_command_async(h, 0, rebound)
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    private func setPropertyStringAsync(on h: OpaquePointer, name: String, value: String) -> Int32 {
+        controlQueue.sync {
+            value.withCString { valuePtr in
+                var ptr: UnsafePointer<CChar>? = valuePtr
+                return mpv_set_property_async(h, 0, name, MPV_FORMAT_STRING, &ptr)
+            }
+        }
+    }
+
+    @discardableResult
+    private func setStringArrayPropertyAsync(on h: OpaquePointer, name: String, values: [String]) -> Int32 {
+        controlQueue.sync {
+            let cStrings: [UnsafeMutablePointer<CChar>?] = values.map { strdup($0) }
+            defer {
+                for ptr in cStrings where ptr != nil {
+                    free(ptr)
+                }
+            }
+            var nodes: [mpv_node] = cStrings.map { cStr in
+                var node = mpv_node()
+                node.format = MPV_FORMAT_STRING
+                node.u.string = cStr
+                return node
+            }
+            return nodes.withUnsafeMutableBufferPointer { buf in
+                var list = mpv_node_list(num: Int32(buf.count), values: buf.baseAddress, keys: nil)
+                return withUnsafeMutablePointer(to: &list) { listPtr in
+                    var root = mpv_node()
+                    root.format = MPV_FORMAT_NODE_ARRAY
+                    root.u.list = listPtr
+                    return mpv_set_property_async(h, 0, name, MPV_FORMAT_NODE, &root)
                 }
             }
         }

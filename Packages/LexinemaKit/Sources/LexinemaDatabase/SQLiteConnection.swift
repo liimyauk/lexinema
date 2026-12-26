@@ -90,6 +90,12 @@ public struct SQLiteRow: Sendable {
         self.index = map
     }
 
+    init(columns: [String], values: [SQLiteValue], index: [String: Int]) {
+        self.columns = columns
+        self.values = values
+        self.index = index
+    }
+
     public subscript(column: String) -> SQLiteValue {
         guard let i = index[column], i < values.count else { return .null }
         return values[i]
@@ -202,10 +208,13 @@ public enum SQLiteBind: Sendable {
 /// * callers outside a transaction get an implicit transaction around a
 ///   single write so a statement is never half-applied.
 public final class SQLiteConnection: @unchecked Sendable {
+    private static let maxCachedStatements = 128
+
     private var handle: OpaquePointer?
     private let lock = NSRecursiveLock()
     private var depth = 0
     private var statementCache: [String: OpaquePointer] = [:]
+    private var statementOrder: [String] = []
 
     public let path: String
 
@@ -221,7 +230,8 @@ public final class SQLiteConnection: @unchecked Sendable {
             }
         }
         var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        // Access is strictly serialized by `self.lock`, so NOMUTEX avoids redundant SQLite mutexes.
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
         let status = sqlite3_open_v2(path, &db, flags, nil)
         guard status == SQLITE_OK, let db else {
             let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open_v2 failed"
@@ -231,6 +241,8 @@ public final class SQLiteConnection: @unchecked Sendable {
         handle = db
         // Wait for a transient lock instead of failing immediately.
         sqlite3_busy_timeout(db, 5_000)
+        // Non-persistent connection-level tuning (does not affect `.schema` or `journal_mode`).
+        _ = sqlite3_exec(db, "PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 67108864;", nil, nil, nil)
     }
 
     deinit {
@@ -238,6 +250,7 @@ public final class SQLiteConnection: @unchecked Sendable {
             sqlite3_finalize(stmt)
         }
         statementCache.removeAll()
+        statementOrder.removeAll()
         if let handle {
             sqlite3_close(handle)
         }
@@ -250,6 +263,7 @@ public final class SQLiteConnection: @unchecked Sendable {
                 sqlite3_finalize(stmt)
             }
             statementCache.removeAll()
+            statementOrder.removeAll()
             if let handle {
                 sqlite3_close(handle)
                 self.handle = nil
@@ -267,25 +281,38 @@ public final class SQLiteConnection: @unchecked Sendable {
     public func query(_ sql: String, _ binds: [SQLiteBind] = []) throws -> [SQLiteRow] {
         try withLock {
             guard let handle else { throw SQLiteError(code: SQLITE_MISUSE, message: "connection is closed", sql: sql) }
-            let statement = try prepareLocked(sql, handle: handle)
-            defer { sqlite3_reset(statement) }
+            let prepared = try prepareLocked(sql, handle: handle)
+            let statement = prepared.statement
+            defer {
+                if prepared.cached {
+                    sqlite3_reset(statement)
+                } else {
+                    sqlite3_finalize(statement)
+                }
+            }
             try bindLocked(statement, binds, sql: sql, handle: handle)
             var rows: [SQLiteRow] = []
-            let columnCount = sqlite3_column_count(statement)
+            let columnCount = Int(sqlite3_column_count(statement))
             var names: [String] = []
-            names.reserveCapacity(Int(columnCount))
+            names.reserveCapacity(columnCount)
+            var columnIndex: [String: Int] = [:]
+            columnIndex.reserveCapacity(columnCount)
             for i in 0..<columnCount {
-                names.append(String(cString: sqlite3_column_name(statement, i)))
+                let name = String(cString: sqlite3_column_name(statement, Int32(i)))
+                names.append(name)
+                if columnIndex[name] == nil {
+                    columnIndex[name] = i
+                }
             }
             while true {
                 let status = sqlite3_step(statement)
                 if status == SQLITE_ROW {
                     var values: [SQLiteValue] = []
-                    values.reserveCapacity(Int(columnCount))
+                    values.reserveCapacity(columnCount)
                     for i in 0..<columnCount {
-                        values.append(SQLiteConnection.value(from: statement, column: i))
+                        values.append(SQLiteConnection.value(from: statement, column: Int32(i)))
                     }
-                    rows.append(SQLiteRow(columns: names, values: values))
+                    rows.append(SQLiteRow(columns: names, values: values, index: columnIndex))
                 } else if status == SQLITE_DONE {
                     break
                 } else {
@@ -300,15 +327,7 @@ public final class SQLiteConnection: @unchecked Sendable {
     public func execute(_ sql: String, _ binds: [SQLiteBind] = []) throws {
         try withLock {
             guard let handle else { throw SQLiteError(code: SQLITE_MISUSE, message: "connection is closed", sql: sql) }
-            let statement = try prepareLocked(sql, handle: handle)
-            defer { sqlite3_reset(statement) }
-            try bindLocked(statement, binds, sql: sql, handle: handle)
-            while true {
-                let status = sqlite3_step(statement)
-                if status == SQLITE_ROW { continue }
-                if status == SQLITE_DONE { return }
-                throw sqliteError(handle: handle, code: status, sql: sql)
-            }
+            try executeLocked(sql, binds: binds, handle: handle)
         }
     }
 
@@ -403,20 +422,76 @@ public final class SQLiteConnection: @unchecked Sendable {
         return try body()
     }
 
-    private func prepareLocked(_ sql: String, handle: OpaquePointer) throws -> OpaquePointer {
-        if let cached = statementCache[sql] { return cached }
+    private static func shouldCacheStatement(_ sql: String) -> Bool {
+        var idx = sql.utf8.startIndex
+        let end = sql.utf8.endIndex
+        while idx < end {
+            let b = sql.utf8[idx]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                idx = sql.utf8.index(after: idx)
+            } else {
+                break
+            }
+        }
+        guard idx < end else { return false }
+        var prefix = ""
+        prefix.reserveCapacity(8)
+        while idx < end && prefix.count < 8 {
+            let b = sql.utf8[idx]
+            if (b >= 0x41 && b <= 0x5A) {
+                prefix.append(Character(UnicodeScalar(b + 32)))
+            } else if (b >= 0x61 && b <= 0x7A) {
+                prefix.append(Character(UnicodeScalar(b)))
+            } else {
+                break
+            }
+            idx = sql.utf8.index(after: idx)
+        }
+        switch prefix {
+        case "pragma", "create", "alter", "drop", "vacuum", "begin", "commit", "rollback":
+            return false
+        default:
+            return true
+        }
+    }
+
+    private func prepareLocked(_ sql: String, handle: OpaquePointer) throws -> (statement: OpaquePointer, cached: Bool) {
+        if let cached = statementCache[sql] {
+            if statementOrder.last != sql, let pos = statementOrder.firstIndex(of: sql) {
+                statementOrder.remove(at: pos)
+                statementOrder.append(sql)
+            }
+            return (cached, true)
+        }
         var statement: OpaquePointer?
         let status = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
         guard status == SQLITE_OK, let statement else {
             throw sqrtError(handle: handle, code: status, sql: sql)
         }
-        statementCache[sql] = statement
-        return statement
+        if Self.shouldCacheStatement(sql) {
+            if statementCache.count >= Self.maxCachedStatements, !statementOrder.isEmpty {
+                let evictedKey = statementOrder.removeFirst()
+                if let evictedStmt = statementCache.removeValue(forKey: evictedKey) {
+                    sqlite3_finalize(evictedStmt)
+                }
+            }
+            statementCache[sql] = statement
+            statementOrder.append(sql)
+            return (statement, true)
+        }
+        return (statement, false)
     }
 
     private func executeLocked(_ sql: String, binds: [SQLiteBind], handle: OpaquePointer) throws {
-        let statement = try prepareLocked(sql, handle: handle)
-        defer { sqlite3_reset(statement) }
+        let prepared = try prepareLocked(sql, handle: handle)
+        let statement = prepared.statement
+        defer {
+            if prepared.cached {
+                sqlite3_reset(statement)
+            } else {
+                sqlite3_finalize(statement)
+            }
+        }
         try bindLocked(statement, binds, sql: sql, handle: handle)
         while true {
             let status = sqlite3_step(statement)

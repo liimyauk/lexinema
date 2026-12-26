@@ -54,11 +54,14 @@ public final class RemoteFavoritesRepository: Sendable {
         let local = Set(keys(sourceId))
         let added = remote.subtracting(local).sorted()
         let removed = local.subtracting(remote).sorted()
-        for key in added {
-            add(sourceId, key)
-        }
-        for key in removed {
-            remove(sourceId, key)
+        guard !added.isEmpty || !removed.isEmpty else { return (added, removed) }
+        try? db.transaction {
+            for key in added {
+                add(sourceId, key)
+            }
+            for key in removed {
+                remove(sourceId, key)
+            }
         }
         return (added, removed)
     }

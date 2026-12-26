@@ -188,14 +188,43 @@ public struct SectionItemsView: View {
         guard let src = try? await ServerItemPlaybackHelper.ensureServerLoggedIn(appState: appState, sourceId: sourceId) else {
             return
         }
-        var refreshed: [CatalogItem] = []
-        for old in items {
-            if let detail = try? await src.itemDetail(itemId: old.id) {
-                refreshed.append(detail.item)
-            } else {
-                refreshed.append(old)
+        let snapshot = items
+        guard !snapshot.isEmpty else { return }
+        var refreshed = snapshot
+        let maxConcurrent = 4
+
+        await withTaskGroup(of: (Int, CatalogItem).self) { group in
+            var nextIdx = 0
+            for _ in 0..<min(maxConcurrent, snapshot.count) {
+                let idx = nextIdx
+                let old = snapshot[idx]
+                nextIdx += 1
+                group.addTask {
+                    if Task.isCancelled { return (idx, old) }
+                    if let detail = try? await src.itemDetail(itemId: old.id) {
+                        return (idx, detail.item)
+                    }
+                    return (idx, old)
+                }
+            }
+            while let (idx, updated) = await group.next() {
+                refreshed[idx] = updated
+                if Task.isCancelled { break }
+                if nextIdx < snapshot.count {
+                    let next = nextIdx
+                    let old = snapshot[next]
+                    nextIdx += 1
+                    group.addTask {
+                        if Task.isCancelled { return (next, old) }
+                        if let detail = try? await src.itemDetail(itemId: old.id) {
+                            return (next, detail.item)
+                        }
+                        return (next, old)
+                    }
+                }
             }
         }
+        guard !Task.isCancelled else { return }
         items = refreshed
     }
 }

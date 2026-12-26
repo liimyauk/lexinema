@@ -9,8 +9,11 @@ public actor NfsSource: MediaSource {
     public nonisolated let subsystem: String
     private let bridge: FileBridgeServer?
 
+    private static let maxCachedHandles = 512
+
     private var activeClient: NfsClient?
     private var handles: [String: NfsFileHandle] = [:]
+    private var handleOrder: [String] = []
     private var mounted = false
     private var rtmax: Int?
     private var fsinfoTried = false
@@ -108,11 +111,39 @@ public actor NfsSource: MediaSource {
         return client
     }
 
+    private func cacheHandle(_ key: String, _ handle: NfsFileHandle) {
+        if key.isEmpty {
+            handles[""] = handle
+            return
+        }
+        if handles[key] != nil {
+            handles[key] = handle
+            if let idx = handleOrder.firstIndex(of: key) {
+                handleOrder.remove(at: idx)
+            }
+            handleOrder.append(key)
+            return
+        }
+        handles[key] = handle
+        handleOrder.append(key)
+        while handleOrder.count > Self.maxCachedHandles {
+            let oldest = handleOrder.removeFirst()
+            handles.removeValue(forKey: oldest)
+        }
+    }
+
+    private func touchHandle(_ key: String) {
+        guard !key.isEmpty, let idx = handleOrder.firstIndex(of: key) else { return }
+        handleOrder.remove(at: idx)
+        handleOrder.append(key)
+    }
+
     /// Resolves a logical path into an `NfsFileHandle` by walking `LOOKUP` segment-by-segment with caching.
     public func handleFor(_ path: String) async throws -> NfsFileHandle {
         let client = try await ensureMounted()
         let normalized = Self.normalize(path)
         if let cached = handles[normalized] {
+            touchHandle(normalized)
             return cached
         }
         guard var current = handles[""] else {
@@ -124,9 +155,9 @@ public actor NfsSource: MediaSource {
             let result = try await client.lookup(dir: current, name: seg)
             current = result.handle
             prefix = prefix.isEmpty ? seg : "\(prefix)/\(seg)"
-            handles[prefix] = current
+            cacheHandle(prefix, current)
         }
-        handles[normalized] = current
+        cacheHandle(normalized, current)
         return current
     }
 
@@ -140,7 +171,7 @@ public actor NfsSource: MediaSource {
             if entry.name == "." || entry.name == ".." { continue }
             let full = base.isEmpty ? entry.name : "\(base)/\(entry.name)"
             if let fh = entry.handle {
-                handles[full] = fh
+                cacheHandle(full, fh)
             }
             entries.append(RemoteEntry(
                 path: full,
@@ -187,6 +218,7 @@ public actor NfsSource: MediaSource {
         rtmax = nil
         fsinfoTried = false
         handles.removeAll()
+        handleOrder.removeAll()
         await client.nfsRpc.transport.close()
         await client.mountRpc?.transport.close()
     }

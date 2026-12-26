@@ -5,29 +5,83 @@ public struct SubtitleCue: Sendable, Equatable, Hashable {
     public let start: TimeInterval
     public let end: TimeInterval
     public let text: String
+    /// Plain text stripped of HTML-style tags and ASS `\N` line breaks.
+    ///
+    /// Stored (computed once per cue) instead of re-running a regular expression on
+    /// every read: overlay rendering and the learning list read this per frame/row.
+    public let plainText: String
 
     public init(start: TimeInterval, end: TimeInterval, text: String) {
         self.start = start
         self.end = end
         self.text = text
+        self.plainText = Self.makePlainText(text)
     }
 
     public init(startMs: Int, endMs: Int, text: String) {
         self.start = TimeInterval(startMs) / 1000.0
         self.end = TimeInterval(endMs) / 1000.0
         self.text = text
+        self.plainText = Self.makePlainText(text)
     }
 
     public var startMs: Int { Int((start * 1000).rounded()) }
     public var endMs: Int { Int((end * 1000).rounded()) }
 
-    /// Plain text stripped of HTML-style tags and ASS `\N` line breaks.
-    public var plainText: String {
-        let noTags = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        return noTags
-            .replacingOccurrences(of: "\\N", with: " ")
-            .replacingOccurrences(of: "\\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Derived purely from `text`, so `Equatable` / `Hashable` stay consistent with it.
+    private static func makePlainText(_ text: String) -> String {
+        guard !text.isEmpty else { return text }
+        // Fast path: no markup and no ASS escape → only trimming can change anything.
+        if !text.contains("<") && !text.contains("\\") {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let stripped = stripAngleTags(text)
+        var out = String()
+        out.reserveCapacity(stripped.utf8.count)
+        var i = stripped.startIndex
+        while i < stripped.endIndex {
+            let ch = stripped[i]
+            if ch == "\\" {
+                let next = stripped.index(after: i)
+                if next < stripped.endIndex {
+                    let escaped = stripped[next]
+                    if escaped == "N" || escaped == "n" {
+                        out.append(" ")
+                        i = stripped.index(after: next)
+                        continue
+                    }
+                }
+            }
+            out.append(ch)
+            i = stripped.index(after: i)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Removes `<...>` spans the same way `"<[^>]+>"` did: at least one inner character
+    /// is required, and an unterminated `<` is kept verbatim.
+    private static func stripAngleTags(_ text: String) -> String {
+        var out = String()
+        out.reserveCapacity(text.utf8.count)
+        var i = text.startIndex
+        while i < text.endIndex {
+            if text[i] == "<" {
+                let innerStart = text.index(after: i)
+                var j = innerStart
+                var found = false
+                while j < text.endIndex {
+                    if text[j] == ">" { found = true; break }
+                    j = text.index(after: j)
+                }
+                if found && j > innerStart {
+                    i = text.index(after: j)
+                    continue
+                }
+            }
+            out.append(text[i])
+            i = text.index(after: i)
+        }
+        return out
     }
 }
 
@@ -39,10 +93,6 @@ public enum SubtitleParsers {
     )
     private static let assTimeRegex = try! NSRegularExpression(
         pattern: #"(\d+):(\d+):(\d+)\.(\d+)"#,
-        options: []
-    )
-    private static let assTagRegex = try! NSRegularExpression(
-        pattern: #"\{[^}]*\}"#,
         options: []
     )
     private static let digitsOnlyRegex = try! NSRegularExpression(
@@ -168,23 +218,51 @@ public enum SubtitleParsers {
             let start = parseAssTime(parts[1])
             let end = parseAssTime(parts[2])
             let rawText = parts.dropFirst(9).joined(separator: ",")
-            let nsText = rawText as NSString
-            let withoutTags = assTagRegex.stringByReplacingMatches(
-                in: rawText,
-                options: [],
-                range: NSRange(location: 0, length: nsText.length),
-                withTemplate: ""
-            )
-            let final = withoutTags
-                .replacingOccurrences(of: "\\N", with: "\n")
-                .replacingOccurrences(of: "\\n", with: "\n")
-                .replacingOccurrences(of: "\\h", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let final = stripAssDialogueText(rawText)
             if !final.isEmpty {
                 cues.append(SubtitleCue(start: start, end: end, text: final))
             }
         }
         return cues
+    }
+
+    /// Strips ASS `{...}` override blocks and normalizes `\N`/`\n` -> newline and `\h` -> space
+    /// for a single dialogue payload without invoking `NSRegularExpression`.
+    public static func stripAssDialogueText(_ rawText: String) -> String {
+        guard !rawText.isEmpty else { return rawText }
+        if !rawText.contains("{") && !rawText.contains("\\") {
+            return rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var out = String()
+        out.reserveCapacity(rawText.utf8.count)
+        var i = rawText.startIndex
+        while i < rawText.endIndex {
+            let ch = rawText[i]
+            if ch == "{" {
+                if let close = rawText[rawText.index(after: i)...].firstIndex(of: "}") {
+                    i = rawText.index(after: close)
+                    continue
+                }
+            }
+            if ch == "\\" {
+                let next = rawText.index(after: i)
+                if next < rawText.endIndex {
+                    let escaped = rawText[next]
+                    if escaped == "N" || escaped == "n" {
+                        out.append("\n")
+                        i = rawText.index(after: next)
+                        continue
+                    } else if escaped == "h" {
+                        out.append(" ")
+                        i = rawText.index(after: next)
+                        continue
+                    }
+                }
+            }
+            out.append(ch)
+            i = rawText.index(after: i)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Dispatches subtitle parsing by file extension or content sniffing.

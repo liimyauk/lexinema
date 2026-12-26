@@ -121,35 +121,52 @@ public final class ScraperPipeline: Sendable {
         }
 
         let tmdbKey = match.tmdbId
-        var entry = media.entryByTmdb(tmdbKey)
+        let existingEntry = media.entryByTmdb(tmdbKey)
         let posterRef: String?
-        if let existing = entry?.posterRef {
+        if let existing = existingEntry?.posterRef {
             posterRef = existing
         } else {
             posterRef = await savePoster(match.posterPath)
         }
-
-        if let existing = entry {
-            await enrichEntry(existing, detail: match, posterRef: posterRef)
+        let backdropRef: String?
+        if let existing = existingEntry?.backdropRef {
+            backdropRef = existing
         } else {
-            let backdropRef = await savePoster(match.backdropPath)
-            let id = media.insertEntry(EntryRow(
-                kind: "movie",
-                tmdbId: tmdbKey,
-                imdbId: match.imdbId,
-                title: match.title,
-                year: match.year,
-                communityRating: match.rating,
-                overview: match.overview,
-                posterRef: posterRef,
-                backdropRef: backdropRef,
-                peopleJson: Self.peopleJSON(match.people),
-                runtimeMs: match.runtimeMinutes.map { $0 * 60_000 }
-            ))
-            entry = media.entryById(id)
+            backdropRef = await savePoster(match.backdropPath)
         }
+        let peopleJSON = Self.peopleJSON(match.people)
+        let runtimeMs = match.runtimeMinutes.map { $0 * 60_000 }
 
-        if let entryId = entry?.id {
+        try? media.db.transaction {
+            let entryId: Int
+            if let existing = existingEntry, let id = existing.id {
+                media.updateEntryMetadata(
+                    id,
+                    title: match.title.isEmpty ? nil : match.title,
+                    year: match.year,
+                    communityRating: match.rating,
+                    overview: match.overview,
+                    posterRef: posterRef ?? existing.posterRef,
+                    backdropRef: backdropRef,
+                    peopleJson: peopleJSON,
+                    runtimeMs: runtimeMs
+                )
+                entryId = id
+            } else {
+                entryId = media.insertEntry(EntryRow(
+                    kind: "movie",
+                    tmdbId: tmdbKey,
+                    imdbId: match.imdbId,
+                    title: match.title,
+                    year: match.year,
+                    communityRating: match.rating,
+                    overview: match.overview,
+                    posterRef: posterRef,
+                    backdropRef: backdropRef,
+                    peopleJson: peopleJSON,
+                    runtimeMs: runtimeMs
+                ))
+            }
             upsertVersion(target: target, entryId: entryId)
         }
         return .matched
@@ -166,93 +183,111 @@ public final class ScraperPipeline: Sendable {
         let seriesKey = "tv.\(match.series.tmdbId)"
         let seasonNumber = parsed.season ?? 1
 
-        var series = media.entryByTmdb(seriesKey)
-        if let existing = series {
-            await enrichEntry(existing, detail: match.series)
+        // Perform all lookups and image downloads BEFORE opening the write transaction.
+        let existingSeries = media.entryByTmdb(seriesKey)
+        let existingSeason = existingSeries?.id.flatMap { findSeasonEntry(seriesId: $0, season: seasonNumber) }
+        let existingEpisode = existingSeason?.id.flatMap { findEpisodeEntry(seasonId: $0, episodeNumber: episodeNumber) }
+
+        let seriesPosterRef: String?
+        if let existing = existingSeries?.posterRef {
+            seriesPosterRef = existing
+        } else if existingSeries == nil {
+            seriesPosterRef = await savePoster(match.series.posterPath)
         } else {
-            let posterRef = await savePoster(match.series.posterPath)
-            let backdropRef = await savePoster(match.series.backdropPath)
-            let id = media.insertEntry(EntryRow(
-                kind: "series",
-                tmdbId: seriesKey,
-                title: match.series.title,
-                year: match.series.year,
-                communityRating: match.series.rating,
-                overview: match.series.overview,
-                posterRef: posterRef,
-                backdropRef: backdropRef,
-                peopleJson: Self.peopleJSON(match.series.people)
-            ))
-            series = media.entryById(id)
+            seriesPosterRef = nil
         }
-        guard let seriesId = series?.id else { return .failed }
 
-        var seasonEntry = findSeasonEntry(seriesId: seriesId, season: seasonNumber)
-        if seasonEntry == nil {
-            let id = media.insertEntry(EntryRow(
-                kind: "season",
-                title: "Season \(seasonNumber)",
-                posterRef: series?.posterRef,
-                parentEntryId: seriesId,
-                indexNumber: seasonNumber
-            ))
-            seasonEntry = media.entryById(id)
+        let seriesBackdropRef: String?
+        if let existing = existingSeries?.backdropRef {
+            seriesBackdropRef = existing
+        } else {
+            seriesBackdropRef = await savePoster(match.series.backdropPath)
         }
-        guard let seasonId = seasonEntry?.id else { return .failed }
 
+        let stillRef: String?
+        if existingEpisode == nil {
+            stillRef = await savePoster(match.episode.stillPath)
+        } else {
+            stillRef = nil
+        }
+
+        let seriesPeopleJSON = Self.peopleJSON(match.series.people)
+        let seriesRuntimeMs = match.series.runtimeMinutes.map { $0 * 60_000 }
         let episodeTitle = match.episode.name.isEmpty ? "Episode \(episodeNumber)" : match.episode.name
-        var episodeEntry = findEpisodeEntry(seasonId: seasonId, episodeNumber: episodeNumber)
-        if let existing = episodeEntry, let existingId = existing.id {
-            media.updateEntryMetadata(
-                existingId,
-                title: episodeTitle,
-                communityRating: match.episode.rating,
-                overview: match.episode.overview,
-                runtimeMs: match.episode.runtimeMinutes.map { $0 * 60_000 }
-            )
-        } else {
-            let stillRef = await savePoster(match.episode.stillPath)
-            let id = media.insertEntry(EntryRow(
-                kind: "episode",
-                title: episodeTitle,
-                communityRating: match.episode.rating,
-                overview: match.episode.overview,
-                backdropRef: stillRef,
-                parentEntryId: seasonId,
-                indexNumber: episodeNumber,
-                runtimeMs: match.episode.runtimeMinutes.map { $0 * 60_000 }
-            ))
-            episodeEntry = media.entryById(id)
-        }
+        let episodeRuntimeMs = match.episode.runtimeMinutes.map { $0 * 60_000 }
 
-        if let episodeId = episodeEntry?.id {
+        try? media.db.transaction {
+            let seriesId: Int
+            if let existing = existingSeries, let id = existing.id {
+                media.updateEntryMetadata(
+                    id,
+                    title: match.series.title.isEmpty ? nil : match.series.title,
+                    year: match.series.year,
+                    communityRating: match.series.rating,
+                    overview: match.series.overview,
+                    posterRef: existing.posterRef,
+                    backdropRef: seriesBackdropRef,
+                    peopleJson: seriesPeopleJSON,
+                    runtimeMs: seriesRuntimeMs
+                )
+                seriesId = id
+            } else {
+                seriesId = media.insertEntry(EntryRow(
+                    kind: "series",
+                    tmdbId: seriesKey,
+                    title: match.series.title,
+                    year: match.series.year,
+                    communityRating: match.series.rating,
+                    overview: match.series.overview,
+                    posterRef: seriesPosterRef,
+                    backdropRef: seriesBackdropRef,
+                    peopleJson: seriesPeopleJSON
+                ))
+            }
+
+            let seasonId: Int
+            if let season = existingSeason ?? findSeasonEntry(seriesId: seriesId, season: seasonNumber), let id = season.id {
+                seasonId = id
+            } else {
+                seasonId = media.insertEntry(EntryRow(
+                    kind: "season",
+                    title: "Season \(seasonNumber)",
+                    posterRef: seriesPosterRef,
+                    parentEntryId: seriesId,
+                    indexNumber: seasonNumber
+                ))
+            }
+
+            let episodeId: Int
+            if let existing = existingEpisode ?? findEpisodeEntry(seasonId: seasonId, episodeNumber: episodeNumber),
+               let existingId = existing.id {
+                media.updateEntryMetadata(
+                    existingId,
+                    title: episodeTitle,
+                    communityRating: match.episode.rating,
+                    overview: match.episode.overview,
+                    runtimeMs: episodeRuntimeMs
+                )
+                episodeId = existingId
+            } else {
+                episodeId = media.insertEntry(EntryRow(
+                    kind: "episode",
+                    title: episodeTitle,
+                    communityRating: match.episode.rating,
+                    overview: match.episode.overview,
+                    backdropRef: stillRef,
+                    parentEntryId: seasonId,
+                    indexNumber: episodeNumber,
+                    runtimeMs: episodeRuntimeMs
+                ))
+            }
+
             upsertVersion(target: target, entryId: episodeId)
         }
         return .matched
     }
 
     // MARK: - Helpers
-
-    private func enrichEntry(_ entry: EntryRow, detail: TmdbDetail, posterRef: String? = nil) async {
-        guard let id = entry.id else { return }
-        let resolvedBackdrop: String?
-        if let existing = entry.backdropRef {
-            resolvedBackdrop = existing
-        } else {
-            resolvedBackdrop = await savePoster(detail.backdropPath)
-        }
-        media.updateEntryMetadata(
-            id,
-            title: detail.title.isEmpty ? nil : detail.title,
-            year: detail.year,
-            communityRating: detail.rating,
-            overview: detail.overview,
-            posterRef: posterRef ?? entry.posterRef,
-            backdropRef: resolvedBackdrop,
-            peopleJson: Self.peopleJSON(detail.people),
-            runtimeMs: detail.runtimeMinutes.map { $0 * 60_000 }
-        )
-    }
 
     private func findSeasonEntry(seriesId: Int, season: Int) -> EntryRow? {
         media.children(seriesId).first { $0.kind == "season" && $0.indexNumber == season }
@@ -263,18 +298,20 @@ public final class ScraperPipeline: Sendable {
     }
 
     private func upsertFallback(target: ScrapeTarget, fallback: FileFallbackEntry) {
-        let entryId: Int
-        if let existing = media.versionFor(target.sourceId, target.remoteKey) {
-            entryId = existing.entryId
-            media.updateEntryMetadata(entryId, title: fallback.title)
-        } else {
-            entryId = media.insertEntry(EntryRow(
-                kind: fallback.kind,
-                title: fallback.title,
-                year: fallback.year
-            ))
+        try? media.db.transaction {
+            let entryId: Int
+            if let existing = media.versionFor(target.sourceId, target.remoteKey) {
+                entryId = existing.entryId
+                media.updateEntryMetadata(entryId, title: fallback.title)
+            } else {
+                entryId = media.insertEntry(EntryRow(
+                    kind: fallback.kind,
+                    title: fallback.title,
+                    year: fallback.year
+                ))
+            }
+            upsertVersion(target: target, entryId: entryId)
         }
-        upsertVersion(target: target, entryId: entryId)
     }
 
     private func upsertVersion(target: ScrapeTarget, entryId: Int) {

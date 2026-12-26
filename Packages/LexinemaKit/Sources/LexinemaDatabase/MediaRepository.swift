@@ -146,22 +146,23 @@ public final class MediaRepository: Sendable {
     }
 
     /// `media_versions_lookup` is unique(source_id, remote_key): an existing
-    /// version is updated. Returns the version row id.
+    /// version is updated in place via a single UPSERT statement. Returns the version row id.
     @discardableResult
     public func upsertVersion(_ version: VersionRow) -> Int {
         let rows = db.query(
-            "SELECT id FROM media_versions WHERE source_id = ? AND remote_key = ? LIMIT 1",
-            [.int(Int64(version.sourceId)), .text(version.remoteKey)]
-        )
-        guard let row = rows.first, let id = row.int("id") else {
-            return insertVersion(version)
-        }
-        db.execute(
-            "UPDATE media_versions SET entry_id = ?, container = ?, width = ?, height = ?, "
-                + "file_size = ?, file_modified_at = ?, file_etag = ?, updated_at = COALESCE(?, CURRENT_TIMESTAMP) "
-                + "WHERE id = ?",
+            "INSERT INTO media_versions (entry_id, source_id, remote_key, container, "
+                + "width, height, file_size, file_modified_at, file_etag, updated_at) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP)) "
+                + "ON CONFLICT(source_id, remote_key) DO UPDATE SET "
+                + "entry_id = excluded.entry_id, container = excluded.container, "
+                + "width = excluded.width, height = excluded.height, "
+                + "file_size = excluded.file_size, file_modified_at = excluded.file_modified_at, "
+                + "file_etag = excluded.file_etag, updated_at = excluded.updated_at "
+                + "RETURNING id",
             [
                 .int(Int64(version.entryId)),
+                .int(Int64(version.sourceId)),
+                .text(version.remoteKey),
                 .optionalText(version.container),
                 .optionalInt(version.width),
                 .optionalInt(version.height),
@@ -169,16 +170,23 @@ public final class MediaRepository: Sendable {
                 .optionalText(version.fileModifiedAt),
                 .optionalText(version.fileEtag),
                 .optionalText(version.updatedAt),
-                .int(Int64(id)),
             ]
         )
-        return id
+        return rows.first?.int("id") ?? db.lastInsertRowId
     }
 
     public func versionFor(_ sourceId: Int, _ remoteKey: String) -> VersionRow? {
         db.query(
             "SELECT * FROM media_versions WHERE source_id = ? AND remote_key = ? LIMIT 1",
             [.int(Int64(sourceId)), .text(remoteKey)]
+        ).first.map { VersionRow.fromRow($0) }
+    }
+
+    /// Single version lookup by `entry_id` using the `media_versions_entry` index.
+    public func versionForEntry(_ entryId: Int) -> VersionRow? {
+        db.query(
+            "SELECT * FROM media_versions WHERE entry_id = ? LIMIT 1",
+            [.int(Int64(entryId))]
         ).first.map { VersionRow.fromRow($0) }
     }
 
@@ -217,34 +225,79 @@ public final class MediaRepository: Sendable {
         favorite: Bool = false,
         limit: Int = 500
     ) -> [LibraryEntryRow] {
-        let whereClause: String
+        let selectColumns = "SELECT e.id AS entry_id, e.kind, e.tmdb_id, e.title, e.year, "
+            + "e.community_rating, e.overview, e.poster_ref, e.parent_entry_id, "
+            + "e.index_number, e.added_at, v.id AS version_id, v.source_id, "
+            + "v.remote_key, v.width, v.height, "
+            + "COALESCE(u.position_ms, 0) AS position_ms, "
+            + "COALESCE(u.played, 0) AS played, "
+            + "e.runtime_ms, e.backdrop_ref, "
+            + "COALESCE(u.favorite, 0) AS favorite "
+        let singleVersionJoin = "LEFT JOIN media_versions v ON v.id = ("
+            + "SELECT mv.id FROM media_versions mv WHERE mv.entry_id = e.id ORDER BY mv.id ASC LIMIT 1) "
+        let sql: String
         if watching {
-            whereClause = "u.position_ms > 0 AND u.played = 0"
+            sql = selectColumns
+                + "FROM media_entries e "
+                + singleVersionJoin
+                + "LEFT JOIN user_data u ON u.entry_id = e.id "
+                + "WHERE u.position_ms > 0 AND u.played = 0 "
+                + "ORDER BY e.added_at DESC, e.id DESC LIMIT ?"
         } else if favorite {
-            whereClause = "u.favorite = 1"
+            sql = selectColumns
+                + "FROM media_entries e "
+                + singleVersionJoin
+                + "LEFT JOIN user_data u ON u.entry_id = e.id "
+                + "WHERE u.favorite = 1 "
+                + "ORDER BY e.added_at DESC, e.id DESC LIMIT ?"
         } else if topLevelOnly {
-            whereClause = "(e.kind IN ('movie','series') OR e.parent_entry_id IS NULL) "
-                + "AND (v.id IS NOT NULL OR EXISTS (SELECT 1 FROM media_versions vv "
-                + "JOIN media_entries ep ON ep.id = vv.entry_id WHERE ep.parent_entry_id = e.id) "
-                + "OR EXISTS (SELECT 1 FROM media_versions vv "
-                + "JOIN media_entries ep ON ep.id = vv.entry_id "
+            // Single-pass CTE collects entry IDs with direct or nested episode versions,
+            // deduplicated by e.id (avoiding double correlated EXISTS scans and multi-version duplicates).
+            sql = "WITH top_ids(id) AS ("
+                + "SELECT v.entry_id FROM media_versions v "
+                + "UNION "
+                + "SELECT ep.parent_entry_id FROM media_versions v "
+                + "JOIN media_entries ep ON ep.id = v.entry_id "
+                + "WHERE ep.parent_entry_id IS NOT NULL "
+                + "UNION "
+                + "SELECT se.parent_entry_id FROM media_versions v "
+                + "JOIN media_entries ep ON ep.id = v.entry_id "
                 + "JOIN media_entries se ON se.id = ep.parent_entry_id "
-                + "WHERE se.parent_entry_id = e.id))"
+                + "WHERE se.parent_entry_id IS NOT NULL"
+                + ") "
+                + selectColumns
+                + "FROM top_ids t "
+                + "JOIN media_entries e ON e.id = t.id "
+                + singleVersionJoin
+                + "LEFT JOIN user_data u ON u.entry_id = e.id "
+                + "WHERE (e.kind IN ('movie','series') OR e.parent_entry_id IS NULL) "
+                + "ORDER BY e.added_at DESC, e.id DESC LIMIT ?"
         } else {
-            whereClause = "1 = 1"
+            sql = selectColumns
+                + "FROM media_entries e "
+                + singleVersionJoin
+                + "LEFT JOIN user_data u ON u.entry_id = e.id "
+                + "ORDER BY e.added_at DESC, e.id DESC LIMIT ?"
         }
+        return db.query(sql, [.int(Int64(limit))]).map { LibraryEntryRow.fromRow($0) }
+    }
+
+    /// Single library row point lookup by `entry_id`.
+    public func libraryRow(entryId: Int) -> LibraryEntryRow? {
         let sql = "SELECT e.id AS entry_id, e.kind, e.tmdb_id, e.title, e.year, "
             + "e.community_rating, e.overview, e.poster_ref, e.parent_entry_id, "
             + "e.index_number, e.added_at, v.id AS version_id, v.source_id, "
             + "v.remote_key, v.width, v.height, "
             + "COALESCE(u.position_ms, 0) AS position_ms, "
-            + "COALESCE(u.played, 0) AS played "
+            + "COALESCE(u.played, 0) AS played, "
+            + "e.runtime_ms, e.backdrop_ref, "
+            + "COALESCE(u.favorite, 0) AS favorite "
             + "FROM media_entries e "
-            + "LEFT JOIN media_versions v ON v.entry_id = e.id "
+            + "LEFT JOIN media_versions v ON v.id = ("
+            + "SELECT mv.id FROM media_versions mv WHERE mv.entry_id = e.id ORDER BY mv.id ASC LIMIT 1) "
             + "LEFT JOIN user_data u ON u.entry_id = e.id "
-            + "WHERE \(whereClause) "
-            + "ORDER BY e.added_at DESC, e.id DESC LIMIT ?"
-        return db.query(sql, [.int(Int64(limit))]).map { LibraryEntryRow.fromRow($0) }
+            + "WHERE e.id = ? LIMIT 1"
+        return db.query(sql, [.int(Int64(entryId))]).first.map { LibraryEntryRow.fromRow($0) }
     }
 
     /// All episode versions under a series (or season), in season/episode order.
@@ -268,7 +321,9 @@ public final class MediaRepository: Sendable {
                 + "ep.index_number, ep.added_at, v.id AS version_id, v.source_id, "
                 + "v.remote_key, v.width, v.height, "
                 + "COALESCE(u.position_ms, 0) AS position_ms, "
-                + "COALESCE(u.played, 0) AS played "
+                + "COALESCE(u.played, 0) AS played, "
+                + "ep.runtime_ms, ep.backdrop_ref, "
+                + "COALESCE(u.favorite, 0) AS favorite "
                 + "FROM media_versions v "
                 + "JOIN media_entries ep ON ep.id = v.entry_id "
                 + "LEFT JOIN user_data u ON u.entry_id = ep.id "
@@ -518,6 +573,9 @@ public struct LibraryEntryRow: Sendable, Equatable {
     public var height: Int?
     public var positionMs: Int
     public var played: Bool
+    public var runtimeMs: Int?
+    public var backdropRef: String?
+    public var favorite: Bool
 
     public init(
         entryId: Int,
@@ -537,7 +595,10 @@ public struct LibraryEntryRow: Sendable, Equatable {
         width: Int? = nil,
         height: Int? = nil,
         positionMs: Int = 0,
-        played: Bool = false
+        played: Bool = false,
+        runtimeMs: Int? = nil,
+        backdropRef: String? = nil,
+        favorite: Bool = false
     ) {
         self.entryId = entryId
         self.kind = kind
@@ -557,6 +618,9 @@ public struct LibraryEntryRow: Sendable, Equatable {
         self.height = height
         self.positionMs = positionMs
         self.played = played
+        self.runtimeMs = runtimeMs
+        self.backdropRef = backdropRef
+        self.favorite = favorite
     }
 
     public static func fromRow(_ row: SQLiteRow) -> LibraryEntryRow {
@@ -578,7 +642,10 @@ public struct LibraryEntryRow: Sendable, Equatable {
             width: row.int("width"),
             height: row.int("height"),
             positionMs: row.int("position_ms") ?? 0,
-            played: (row.int("played") ?? 0) != 0
+            played: (row.int("played") ?? 0) != 0,
+            runtimeMs: row.int("runtime_ms"),
+            backdropRef: row.string("backdrop_ref"),
+            favorite: (row.int("favorite") ?? 0) != 0
         )
     }
 }

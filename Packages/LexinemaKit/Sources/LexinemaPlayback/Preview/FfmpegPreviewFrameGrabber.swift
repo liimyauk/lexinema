@@ -8,15 +8,24 @@ private struct SendableOpaquePointer: @unchecked Sendable {
 /// Thread-safe FFmpeg preview frame grabber backed by `CLexinemaFrameGrabber`
 /// (port of `lib/playback/ffmpeg_preview_frame_grabber.dart`).
 ///
-/// Runs all native `lex_grabber_*` operations serially on a dedicated background
-/// `DispatchQueue` so the main thread is never blocked.
+/// Uses a single-slot latest-wins scheduler (at most 1 executing + 1 pending latest timestamp)
+/// on a dedicated background `DispatchQueue` so scrubbing rapidly never builds a decode backlog.
 public final class FfmpegPreviewFrameGrabber: SeekPreviewSource, @unchecked Sendable {
     public let info: GrabberMediaInfo
+
+    private struct PendingRequest {
+        let timestampMs: Int
+        let targetWidth: Int
+        let timeoutMs: Int
+        let continuation: CheckedContinuation<ExtractedFrame?, Error>
+    }
 
     private let queue = DispatchQueue(label: "lexinema.playback.framegrabber")
     private let lock = NSLock()
     private var handle: OpaquePointer?
     private var disposed = false
+    private var running = false
+    private var pending: PendingRequest?
 
     private init(handle: OpaquePointer, info: GrabberMediaInfo) {
         self.handle = handle
@@ -64,47 +73,100 @@ public final class FfmpegPreviewFrameGrabber: SeekPreviewSource, @unchecked Send
     }
 
     /// Grabs the video frame closest to `timestampMs`, scaled to `targetWidth`.
+    /// When a grab is already running, only the newest pending request is retained;
+    /// any previously queued request is resumed with `nil`.
     public func grab(
         timestampMs: Int,
         targetWidth: Int = 160,
         timeoutMs: Int = 5000
     ) async throws -> ExtractedFrame? {
-        let currentHandle = lock.withLock { disposed ? nil : handle }
-        guard let currentHandle else { return nil }
-        let handleBox = SendableOpaquePointer(raw: currentHandle)
+        try await withCheckedThrowingContinuation { continuation in
+            let req = PendingRequest(
+                timestampMs: timestampMs,
+                targetWidth: targetWidth,
+                timeoutMs: timeoutMs,
+                continuation: continuation
+            )
 
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async { [weak self] in
-                guard let self else {
-                    continuation.resume(returning: nil)
+            var superseded: PendingRequest?
+            var shouldStart = false
+            var isDisposed = false
+            lock.withLock {
+                if disposed || handle == nil {
+                    isDisposed = true
                     return
                 }
-                let stillAlive = self.lock.withLock { !self.disposed && self.handle == handleBox.raw }
-                guard stillAlive else {
-                    continuation.resume(returning: nil)
+                if running {
+                    superseded = pending
+                    pending = req
+                } else {
+                    running = true
+                    pending = req
+                    shouldStart = true
+                }
+            }
+
+            if isDisposed {
+                continuation.resume(returning: nil)
+                return
+            }
+            superseded?.continuation.resume(returning: nil)
+            if shouldStart {
+                scheduleDrain()
+            }
+        }
+    }
+
+    private func scheduleDrain() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            while true {
+                let (req, currentHandle) = self.lock.withLock { () -> (PendingRequest?, OpaquePointer?) in
+                    if self.disposed || self.handle == nil {
+                        let dropped = self.pending
+                        self.pending = nil
+                        self.running = false
+                        return (dropped, nil)
+                    }
+                    guard let next = self.pending else {
+                        self.running = false
+                        return (nil, nil)
+                    }
+                    self.pending = nil
+                    return (next, self.handle)
+                }
+
+                guard let req else { return }
+                guard let currentHandle else {
+                    req.continuation.resume(returning: nil)
                     return
                 }
 
-                let rc = lex_grabber_grab(handleBox.raw, Int64(timestampMs), Int32(targetWidth), Int32(timeoutMs))
+                let rc = lex_grabber_grab(
+                    currentHandle,
+                    Int64(req.timestampMs),
+                    Int32(req.targetWidth),
+                    Int32(req.timeoutMs)
+                )
                 guard rc == 0 else {
                     if rc == FrameGrabberError.busyOrInterrupted.code {
-                        continuation.resume(returning: nil)
+                        req.continuation.resume(returning: nil)
                     } else {
-                        continuation.resume(throwing: PreviewGrabError(code: rc))
+                        req.continuation.resume(throwing: PreviewGrabError(code: rc))
                     }
-                    return
+                    continue
                 }
 
-                let w = Int(lex_grabber_frame_width(handleBox.raw))
-                let h = Int(lex_grabber_frame_height(handleBox.raw))
-                guard w > 0, h > 0, let pixels = lex_grabber_frame_pixels(handleBox.raw) else {
-                    continuation.resume(throwing: PreviewGrabError(code: FrameGrabberError.badFrame.code))
-                    return
+                let w = Int(lex_grabber_frame_width(currentHandle))
+                let h = Int(lex_grabber_frame_height(currentHandle))
+                guard w > 0, h > 0, let pixels = lex_grabber_frame_pixels(currentHandle) else {
+                    req.continuation.resume(throwing: PreviewGrabError(code: FrameGrabberError.badFrame.code))
+                    continue
                 }
                 let byteCount = w * h * 4
                 let data = Data(bytes: pixels, count: byteCount)
-                continuation.resume(returning: ExtractedFrame(
-                    timestampMs: timestampMs,
+                req.continuation.resume(returning: ExtractedFrame(
+                    timestampMs: req.timestampMs,
                     width: w,
                     height: h,
                     rgba: data
@@ -113,15 +175,18 @@ public final class FfmpegPreviewFrameGrabber: SeekPreviewSource, @unchecked Send
         }
     }
 
-    /// Signals cancellation of any in-flight native grab and destroys the handle once idle.
+    /// Signals cancellation of any in-flight native grab, drops any waiting request, and destroys the handle once idle.
     public func dispose() {
-        let h = lock.withLock { () -> OpaquePointer? in
-            if disposed { return nil }
+        let (h, dropped) = lock.withLock { () -> (OpaquePointer?, PendingRequest?) in
+            if disposed { return (nil, nil) }
             disposed = true
             let current = handle
             handle = nil
-            return current
+            let p = pending
+            pending = nil
+            return (current, p)
         }
+        dropped?.continuation.resume(returning: nil)
         guard let h else { return }
         let handleBox = SendableOpaquePointer(raw: h)
         // Interrupt immediately outside the serial queue so an in-flight grab unblocks promptly.

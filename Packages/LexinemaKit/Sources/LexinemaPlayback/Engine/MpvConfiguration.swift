@@ -132,8 +132,8 @@ public struct MpvConfiguration: Sendable, Equatable {
             note: "Audio track selection; overridable per item via track_selections"
         ),
         MpvOptionSpec(
-            name: "ao", source: .mediaKit, confidence: .derived, value: "auto",
-            note: "Audio output; resolves to coreaudio on macOS"
+            name: "ao", source: .mediaKit, confidence: .derived,
+            note: "Audio output; left unset so libmpv probes the system driver (coreaudio on macOS). There is no 'auto' driver name."
         ),
         MpvOptionSpec(
             name: "audio-bitrate", source: .readOnly, confidence: .derived,

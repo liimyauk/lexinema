@@ -49,32 +49,22 @@ public struct VideosView: View {
 
     private var isZh: Bool { S.currentLanguage == .simplifiedChinese }
 
-    private var filteredEntries: [(entry: EntryRow, userData: UserData, version: VersionRow?)] {
-        let media = appState.library.media
-        let allEntries = appState.library.localMovies + appState.library.localSeries
+    private var filteredEntries: [LibraryEntryRow] {
+        let rows = appState.library.localLibraryRows
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        let rowsByEntry: [Int: LibraryEntryRow] = Dictionary(
-            uniqueKeysWithValues: media.libraryRows(topLevelOnly: true, limit: 1000).map { ($0.entryId, $0) }
-        )
-
-        var out: [(entry: EntryRow, userData: UserData, version: VersionRow?)] = []
-        for entry in allEntries {
-            guard let id = entry.id else { continue }
-            let ud = media.userData(id)
+        return rows.filter { row in
             switch activeTab {
             case .all: break
-            case .movies: if entry.kind != "movie" { continue }
-            case .series: if entry.kind != "series" { continue }
-            case .unwatched: if ud.played { continue }
+            case .movies: if row.kind != "movie" { return false }
+            case .series: if row.kind != "series" { return false }
+            case .unwatched: if row.played { return false }
             }
-            if !query.isEmpty && !entry.title.lowercased().contains(query) {
-                continue
+            if !query.isEmpty && !row.title.lowercased().contains(query) {
+                return false
             }
-            let version = rowsByEntry[id]?.versionId.flatMap { media.versionById($0) }
-            out.append((entry, ud, version))
+            return true
         }
-        return out
     }
 
     public var body: some View {
@@ -96,18 +86,18 @@ public struct VideosView: View {
             } else {
                 ScrollView(.vertical) {
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
-                        ForEach(items, id: \.entry.id) { item in
-                            let entryId = item.entry.id ?? 0
+                        ForEach(items, id: \.entryId) { row in
+                            let entryId = row.entryId
                             CatalogCardView(
-                                title: item.entry.title,
-                                subtitle: item.entry.year.map(String.init),
-                                rating: item.entry.communityRating,
-                                imageURL: item.entry.posterRef,
+                                title: row.title,
+                                subtitle: row.year.map(String.init),
+                                rating: row.rating,
+                                imageURL: row.posterRef,
                                 style: .poster,
-                                progress: progressFraction(entry: item.entry, userData: item.userData),
-                                isFavorite: item.userData.favorite,
-                                isPlayed: item.userData.played,
-                                localPathForReveal: item.version?.remoteKey,
+                                progress: progressFraction(row: row),
+                                isFavorite: row.favorite,
+                                isPlayed: row.played,
+                                localPathForReveal: row.remoteKey,
                                 imageCache: appState.imageCache,
                                 posterStore: appState.library.posterStore,
                                 onPlay: {
@@ -120,7 +110,7 @@ public struct VideosView: View {
                                     Task {
                                         _ = try? await appState.library.toggleFavorite(
                                             entryId: entryId,
-                                            favorite: !item.userData.favorite
+                                            favorite: !row.favorite
                                         )
                                     }
                                 },
@@ -128,7 +118,7 @@ public struct VideosView: View {
                                     Task {
                                         _ = try? await appState.library.togglePlayed(
                                             entryId: entryId,
-                                            played: !item.userData.played
+                                            played: !row.played
                                         )
                                     }
                                 },
@@ -158,35 +148,36 @@ public struct VideosView: View {
 
             Spacer(minLength: 8)
 
-            // Filter segmented control
-            GlassSurface(
-                role: .panel,
-                cornerRadius: theme.pillRadius,
-                padding: EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4),
-                showShadow: false
-            ) {
-                HStack(spacing: 2) {
-                    ForEach(FilterTab.allCases, id: \.self) { tab in
-                        let selected = (activeTab == tab)
-                        Button {
-                            withAnimation(LexMotion.fast) { activeTab = tab }
-                        } label: {
-                            Text(tab.label(isZh: isZh))
-                                .font(LexType.footnote.weight(selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? theme.palette.textPrimary : theme.palette.textSecondary)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 5)
-                                .background {
-                                    if selected {
-                                        Capsule()
-                                            .fill(theme.isClassic ? theme.palette.tabSelected : Color.primary.opacity(0.14))
-                                    }
+            // Lightweight pure SwiftUI filter segmented control
+            HStack(spacing: 2) {
+                ForEach(FilterTab.allCases, id: \.self) { tab in
+                    let selected = (activeTab == tab)
+                    Button {
+                        withAnimation(LexMotion.fast) { activeTab = tab }
+                    } label: {
+                        Text(tab.label(isZh: isZh))
+                            .font(LexType.footnote.weight(selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? theme.palette.textPrimary : theme.palette.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
+                            .background {
+                                if selected {
+                                    Capsule()
+                                        .fill(theme.isClassic ? theme.palette.tabSelected : Color.primary.opacity(0.14))
                                 }
-                        }
-                        .buttonStyle(.plain)
+                            }
                     }
+                    .buttonStyle(.plain)
                 }
             }
+            .padding(EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4))
+            .background(
+                Capsule()
+                    .fill(theme.isClassic ? theme.palette.card : theme.styledSettingsSegment)
+                    .overlay(
+                        Capsule().strokeBorder(theme.isClassic ? theme.palette.divider : theme.glassBorder, lineWidth: 0.6)
+                    )
+            )
 
             Spacer(minLength: 8)
 
@@ -294,7 +285,7 @@ public struct VideosView: View {
             Spacer()
 
             Button {
-                appState.library.refreshLocalLibrary()
+                appState.library.refreshLocalLibraryAsync()
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.system(size: 13, weight: .semibold))
@@ -309,11 +300,11 @@ public struct VideosView: View {
         .padding(.bottom, 8)
     }
 
-    private func progressFraction(entry: EntryRow, userData: UserData) -> Double? {
-        guard let runtime = entry.runtimeMs, runtime > 0, userData.positionMs > 0 else {
+    private func progressFraction(row: LibraryEntryRow) -> Double? {
+        guard let runtime = row.runtimeMs, runtime > 0, row.positionMs > 0 else {
             return nil
         }
-        return min(max(Double(userData.positionMs) / Double(runtime), 0), 1)
+        return min(max(Double(row.positionMs) / Double(runtime), 0), 1)
     }
 
     private func runScanAndScrape() async {

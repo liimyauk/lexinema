@@ -48,7 +48,14 @@ public struct RpcException: Error, Sendable, Equatable, CustomStringConvertible 
 /// Transport sending one complete RPC record and receiving one reply record (without framing markers).
 public protocol RpcTransport: Sendable {
     func exchange(_ request: [UInt8]) async throws -> [UInt8]
+    func exchangeData(_ request: Data) async throws -> Data
     func close() async
+}
+
+public extension RpcTransport {
+    func exchangeData(_ request: Data) async throws -> Data {
+        Data(try await exchange(Array(request)))
+    }
 }
 
 /// TCP ONC-RPC transport using RFC 5531 Record Marking (`NWConnection`).
@@ -56,6 +63,7 @@ public actor TcpRpcTransport: RpcTransport {
     private let connection: NWConnection
     private let queue: DispatchQueue
     private var buffer = Data()
+    private var bufferOffset = 0
     private var started = false
     private var closed = false
 
@@ -98,9 +106,13 @@ public actor TcpRpcTransport: RpcTransport {
     }
 
     public func exchange(_ request: [UInt8]) async throws -> [UInt8] {
+        Array(try await exchangeData(Data(request)))
+    }
+
+    public func exchangeData(_ request: Data) async throws -> Data {
         try await ensureConnected()
-        try await sendAll(Self.frame(request))
-        return try await readRecord()
+        try await sendAll(Self.frameData(request))
+        return try await readRecordData()
     }
 
     public func close() async {
@@ -118,6 +130,18 @@ public actor TcpRpcTransport: RpcTransport {
         out.append(UInt8((marker >> 8) & 0xFF))
         out.append(UInt8(marker & 0xFF))
         out.append(contentsOf: payload)
+        return out
+    }
+
+    /// Wraps a `Data` payload in a single final RFC 5531 record-marking fragment.
+    private static func frameData(_ payload: Data) -> Data {
+        let marker = UInt32(0x8000_0000) | UInt32(payload.count)
+        var out = Data(capacity: 4 + payload.count)
+        out.append(UInt8((marker >> 24) & 0xFF))
+        out.append(UInt8((marker >> 16) & 0xFF))
+        out.append(UInt8((marker >> 8) & 0xFF))
+        out.append(UInt8(marker & 0xFF))
+        out.append(payload)
         return out
     }
 
@@ -148,22 +172,59 @@ public actor TcpRpcTransport: RpcTransport {
         return out
     }
 
-    private func readRecord() async throws -> [UInt8] {
-        var out: [UInt8] = []
+    private func readRecordData() async throws -> Data {
+        var accumulated: Data?
         while true {
-            let header = try await readExact(4)
-            let marker = (UInt32(header[0]) << 24)
-                | (UInt32(header[1]) << 16)
-                | (UInt32(header[2]) << 8)
-                | UInt32(header[3])
+            let marker = try await readU32BE()
             let last = (marker & 0x8000_0000) != 0
             let length = Int(marker & 0x7FFF_FFFF)
             if length > 0 {
-                out.append(contentsOf: try await readExact(length))
+                let fragment = try await readExactData(length)
+                if accumulated == nil && last {
+                    return fragment
+                }
+                if accumulated == nil {
+                    accumulated = fragment
+                } else {
+                    accumulated!.append(fragment)
+                }
             }
-            if last { break }
+            if last { return accumulated ?? Data() }
         }
-        return out
+    }
+
+    private func ensureAvailable(_ count: Int) async throws {
+        while (buffer.count - bufferOffset) < count {
+            if bufferOffset > 0 {
+                if bufferOffset == buffer.count {
+                    buffer.removeAll(keepingCapacity: true)
+                    bufferOffset = 0
+                } else if bufferOffset >= 64 * 1024 {
+                    buffer = Data(buffer[(buffer.startIndex + bufferOffset)...])
+                    bufferOffset = 0
+                }
+            }
+            let chunk = try await receiveChunk()
+            guard let chunk, !chunk.isEmpty else {
+                throw RpcException("Connection closed before full RPC reply was received")
+            }
+            buffer.append(chunk)
+        }
+    }
+
+    private func readU32BE() async throws -> UInt32 {
+        try await ensureAvailable(4)
+        let i = buffer.startIndex + bufferOffset
+        let marker = (UInt32(buffer[i]) << 24)
+            | (UInt32(buffer[i + 1]) << 16)
+            | (UInt32(buffer[i + 2]) << 8)
+            | UInt32(buffer[i + 3])
+        bufferOffset += 4
+        if bufferOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            bufferOffset = 0
+        }
+        return marker
     }
 
     private func sendAll(_ data: Data) async throws {
@@ -179,24 +240,32 @@ public actor TcpRpcTransport: RpcTransport {
         }
     }
 
-    private func readExact(_ count: Int) async throws -> [UInt8] {
-        guard count > 0 else { return [] }
-        while buffer.count < count {
-            let chunk = try await receiveChunk()
-            guard let chunk, !chunk.isEmpty else {
-                throw RpcException("Connection closed before full RPC reply was received")
-            }
-            buffer.append(chunk)
+    private func readExactData(_ count: Int) async throws -> Data {
+        guard count > 0 else { return Data() }
+        try await ensureAvailable(count)
+        let available = buffer.count - bufferOffset
+        if bufferOffset == 0 && count == available {
+            let out = buffer
+            buffer = Data()
+            return out
         }
-        let out = Array(buffer.prefix(count))
-        buffer.removeFirst(count)
+        let start = buffer.startIndex + bufferOffset
+        let out = buffer.subdata(in: start..<(start + count))
+        bufferOffset += count
+        if bufferOffset == buffer.count {
+            buffer.removeAll(keepingCapacity: true)
+            bufferOffset = 0
+        } else if bufferOffset >= 64 * 1024 {
+            buffer = Data(buffer[(buffer.startIndex + bufferOffset)...])
+            bufferOffset = 0
+        }
         return out
     }
 
     private func receiveChunk() async throws -> Data? {
         let conn = self.connection
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data?, Error>) in
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { content, _, isComplete, error in
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 512 * 1024) { content, _, isComplete, error in
                 if let error {
                     cont.resume(throwing: RpcException("RPC receive error: \(error)"))
                 } else if content == nil && isComplete {
@@ -281,8 +350,8 @@ public actor OncRpcClient {
             writer.fixedOpaque(args)
         }
 
-        let response = try await transport.exchange(writer.bytes)
-        var reader = XdrReader(response)
+        let response = try await transport.exchangeData(Data(writer.bytes))
+        var reader = XdrReader(data: response)
         let replyXid = try reader.u32()
         guard replyXid == currentXid else {
             throw RpcException("XID mismatch: expected \(currentXid), got \(replyXid)")

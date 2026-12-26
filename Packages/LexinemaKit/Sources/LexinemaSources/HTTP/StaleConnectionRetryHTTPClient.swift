@@ -11,6 +11,7 @@ public actor StaleConnectionRetryHTTPClient: HTTPTransport {
     public let maxAttempts: Int
     public let retryDelay: TimeInterval
     private var inner: (any HTTPTransport)?
+    private var generation: UInt64 = 0
     private(set) public var retryCount: Int = 0
 
     public init(
@@ -28,7 +29,7 @@ public actor StaleConnectionRetryHTTPClient: HTTPTransport {
     public func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         var attempt = 1
         while true {
-            let client = currentTransport()
+            let (client, clientGeneration) = currentTransport()
             do {
                 return try await client.send(request)
             } catch {
@@ -37,7 +38,11 @@ public actor StaleConnectionRetryHTTPClient: HTTPTransport {
                     throw error
                 }
                 retryCount += 1
-                inner = nil
+                // Only rebuild once when multiple concurrent requests fail on the same generation.
+                if generation == clientGeneration {
+                    inner = nil
+                    generation &+= 1
+                }
                 if retryDelay > 0 {
                     try? await Task.sleep(nanoseconds: UInt64(retryDelay * 1_000_000_000))
                 }
@@ -48,13 +53,14 @@ public actor StaleConnectionRetryHTTPClient: HTTPTransport {
 
     public func close() {
         inner = nil
+        generation &+= 1
     }
 
-    private func currentTransport() -> any HTTPTransport {
-        if let inner { return inner }
+    private func currentTransport() -> (any HTTPTransport, UInt64) {
+        if let inner { return (inner, generation) }
         let created = transportFactory()
         inner = created
-        return created
+        return (created, generation)
     }
 
     private func isConnectionLostURLError(_ error: Error) -> Bool {

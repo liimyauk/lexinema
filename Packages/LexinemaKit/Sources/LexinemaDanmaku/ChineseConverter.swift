@@ -727,12 +727,12 @@ public enum ChineseConverter {
 
     /// Converts Simplified Chinese text to Traditional Chinese.
     public static func toTraditional(_ text: String) -> String {
-        convert(text, using: simplifiedToTraditional)
+        convert(text, using: simplifiedScalarTable)
     }
 
     /// Converts Traditional Chinese text to Simplified Chinese.
     public static func toSimplified(_ text: String) -> String {
-        convert(text, using: traditionalToSimplified)
+        convert(text, using: traditionalScalarTable)
     }
 
     /// Converts `text` in the requested direction (`none` returns `text` unchanged).
@@ -749,20 +749,52 @@ public enum ChineseConverter {
     public static func looksTraditional(_ text: String) -> Bool? {
         var simplifiedHits = 0
         var traditionalHits = 0
-        for ch in text {
-            if simplifiedToTraditional[ch] != nil { simplifiedHits += 1 }
-            if traditionalToSimplified[ch] != nil { traditionalHits += 1 }
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if simplifiedScalarTable[value] != nil { simplifiedHits += 1 }
+            if traditionalScalarTable[value] != nil { traditionalHits += 1 }
         }
         if simplifiedHits == 0 && traditionalHits == 0 { return nil }
         return traditionalHits > simplifiedHits
     }
 
-    private static func convert(_ text: String, using table: [Character: Character]) -> String {
+    /// Scalar-keyed mirrors of the public `Character` tables. Every entry in both
+    /// tables is a single Unicode scalar (verified over all 2550 / 3048 entries), so
+    /// walking `unicodeScalars` avoids grapheme-cluster indexing and hashing.
+    private static let simplifiedScalarTable: [UInt32: UInt32] = scalarTable(from: simplifiedToTraditional)
+    private static let traditionalScalarTable: [UInt32: UInt32] = scalarTable(from: traditionalToSimplified)
+
+    private static func scalarTable(from table: [Character: Character]) -> [UInt32: UInt32] {
+        var out: [UInt32: UInt32] = Dictionary(minimumCapacity: table.count * 2)
+        for (key, value) in table {
+            guard key.unicodeScalars.count == 1, let k = key.unicodeScalars.first,
+                  value.unicodeScalars.count == 1, let v = value.unicodeScalars.first else { continue }
+            out[k.value] = v.value
+        }
+        return out
+    }
+
+    private static func convert(_ text: String, using table: [UInt32: UInt32]) -> String {
         guard !text.isEmpty else { return text }
+        // Fast path: most lines carry no convertible scalar. Returning `text` here
+        // allocates nothing at all.
+        var hasMatch = false
+        for scalar in text.unicodeScalars where table[scalar.value] != nil {
+            hasMatch = true
+            break
+        }
+        guard hasMatch else { return text }
+
         var out = String()
-        out.reserveCapacity(text.count)
-        for ch in text {
-            out.append(table[ch] ?? ch)
+        // UTF-8 byte capacity: a grapheme-count bound (`text.count`) under-estimates
+        // CJK lines by ~3x and made this reallocate 2-3 times per line.
+        out.reserveCapacity(text.utf8.count)
+        for scalar in text.unicodeScalars {
+            if let mapped = table[scalar.value], let replacement = Unicode.Scalar(mapped) {
+                out.unicodeScalars.append(replacement)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
         }
         return out
     }

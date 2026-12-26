@@ -76,12 +76,14 @@ public struct PlayerWindowView: View {
             )
             .ignoresSafeArea()
 
-            // 4. 60/120fps non-hit-testing danmaku canvas
+            // 4. 60/120fps non-hit-testing danmaku canvas (sprite-cached & strictly gated)
             DanmakuOverlayView(
                 controller: viewModel.danmakuController,
                 timeline: viewModel.timeline,
                 settings: appState.settings.danmakuSettings,
-                isPaused: viewModel.isPaused
+                isPaused: viewModel.isPaused,
+                isBuffering: viewModel.isBuffering,
+                isWindowVisible: viewModel.isWindowVisible
             )
             .ignoresSafeArea()
 
@@ -89,13 +91,11 @@ public struct PlayerWindowView: View {
             if let err = viewModel.errorMessage {
                 errorBadge(err)
             } else if viewModel.isBuffering {
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
-                    .padding(18)
-                    .background(
-                        Circle().fill(Color.black.opacity(0.45))
-                    )
+                PlayerBufferingOverlayView(
+                    timeline: viewModel.timeline,
+                    showNetworkSpeed: appState.settings.showNetworkSpeed && viewModel.isRemoteStream,
+                    isChinese: S.currentLanguage == .simplifiedChinese
+                )
             }
 
             // 6. Dual-line interactive learning subtitles & hover dictionary card
@@ -216,19 +216,36 @@ public struct PlayerWindowView: View {
                 .animation(.easeOut(duration: 0.22), value: viewModel.activeDrawer != nil)
             }
 
-            // 13. Hidden NSWindow accessor for AppKit keyboard monitor + safe teardown
-            PlayerWindowAccessor { window in
-                viewModel.updateKeyboardWindow(window)
-            }
+            // 13. Hidden NSWindow accessor for AppKit keyboard monitor + occlusion sync
+            PlayerWindowAccessor(
+                onWindow: { window in
+                    viewModel.updateKeyboardWindow(window)
+                },
+                onVisibilityChange: { visible in
+                    viewModel.setWindowVisible(visible)
+                }
+            )
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
         }
         .coordinateSpace(name: "playerWindow")
         .onPreferenceChange(PlayerAnchorPreferenceKey.self) { updated in
-            buttonAnchors = updated
+            if buttonAnchors != updated {
+                buttonAnchors = updated
+            }
         }
         .onPreferenceChange(PlayerPopoverWidthPreferenceKey.self) { updated in
-            measuredPopoverWidths.merge(updated) { _, new in new }
+            var changed = false
+            for (kind, width) in updated {
+                if let prev = measuredPopoverWidths[kind], abs(prev - width) < 0.5 {
+                    continue
+                }
+                changed = true
+                break
+            }
+            if changed {
+                measuredPopoverWidths.merge(updated) { _, new in new }
+            }
         }
         .animation(.easeOut(duration: 0.22), value: viewModel.activeDrawer != nil)
         .environment(\.lexTheme, darkTheme)
@@ -283,15 +300,17 @@ public struct PlayerWindowView: View {
                 }
             }
 
-            if appState.settings.showNetworkSpeed && viewModel.currentItem?.target.url != nil {
-                PlayerNetworkSpeedPillView(timeline: viewModel.timeline)
+            if appState.settings.showNetworkSpeed && viewModel.isRemoteStream {
+                PlayerNetworkSpeedPillView(
+                    timeline: viewModel.timeline,
+                    isVisible: viewModel.topBarVisible
+                )
             }
 
             Spacer(minLength: 16)
 
-            // Single compact dark liquid glass capsule (Pin + Playback Details)
-            GlassSurface(
-                role: .popover,
+            // Single compact dark liquid glass capsule (pure SwiftUI — zero NSVisualEffectView over video)
+            SwiftUIGlassSurface(
                 cornerRadius: 999,
                 padding: EdgeInsets(top: 3, leading: 4, bottom: 3, trailing: 4),
                 darkOverlay: true
@@ -335,14 +354,23 @@ public struct PlayerWindowView: View {
     private var bottomDock: some View {
         let zh = S.currentLanguage == .simplifiedChinese
 
+        let reportAnchors = viewModel.bottomBarVisible || viewModel.activePopover != nil
+
         return VStack(spacing: 10) {
             // Row 1: Current time | Full-width precision scrubber | Clickable remaining/total time
             HStack(spacing: 12) {
-                PlayerCurrentTimeLabelView(timeline: viewModel.timeline)
-                PlayerScrubberBarView(viewModel: viewModel)
+                PlayerCurrentTimeLabelView(
+                    timeline: viewModel.timeline,
+                    isVisible: viewModel.bottomBarVisible
+                )
+                PlayerScrubberBarView(
+                    viewModel: viewModel,
+                    isVisible: viewModel.bottomBarVisible
+                )
                 PlayerDurationOrRemainingLabelView(
                     timeline: viewModel.timeline,
-                    showRemaining: $showRemainingTime
+                    showRemaining: $showRemainingTime,
+                    isVisible: viewModel.bottomBarVisible
                 )
             }
 
@@ -425,7 +453,7 @@ public struct PlayerWindowView: View {
                             )
                     }
                     .buttonStyle(.plain)
-                    .reportPlayerAnchor(.speed)
+                    .reportPlayerAnchor(.speed, active: reportAnchors)
                     .help(zh ? "倍速 ([ / ] / \\)" : "Speed ([ / ] / \\)")
 
                     dockGlyphButton(
@@ -436,7 +464,7 @@ public struct PlayerWindowView: View {
                     ) {
                         viewModel.togglePopover(.tracks)
                     }
-                    .reportPlayerAnchor(.tracks)
+                    .reportPlayerAnchor(.tracks, active: reportAnchors)
 
                     dockGlyphButton(
                         .danmaku,
@@ -446,7 +474,7 @@ public struct PlayerWindowView: View {
                     ) {
                         viewModel.togglePopover(.danmaku)
                     }
-                    .reportPlayerAnchor(.danmaku)
+                    .reportPlayerAnchor(.danmaku, active: reportAnchors)
 
                     PlayerHoverCircleButton(
                         systemImage: "sidebar.right",
@@ -456,7 +484,7 @@ public struct PlayerWindowView: View {
                     ) {
                         viewModel.togglePopover(.drawers)
                     }
-                    .reportPlayerAnchor(.drawers)
+                    .reportPlayerAnchor(.drawers, active: reportAnchors)
 
                     PlayerHoverCircleButton(
                         systemImage: "pip.enter",
@@ -475,7 +503,7 @@ public struct PlayerWindowView: View {
                     ) {
                         viewModel.togglePopover(.settings)
                     }
-                    .reportPlayerAnchor(.settings)
+                    .reportPlayerAnchor(.settings, active: reportAnchors)
 
                     dockGlyphButton(
                         viewModel.isFullscreen ? .exitFullscreen : .fullscreen,
@@ -556,8 +584,7 @@ public struct PlayerWindowView: View {
             let label = segment.isIntro
                 ? (zh ? "跳过片头" : "Skip Intro")
                 : (zh ? "跳过片尾" : "Skip Outro")
-            GlassSurface(
-                role: .popover,
+            SwiftUIGlassSurface(
                 cornerRadius: 20,
                 padding: EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14),
                 darkOverlay: true
@@ -579,8 +606,7 @@ public struct PlayerWindowView: View {
             let label = segment.isIntro
                 ? (zh ? "跳过片头" : "Skip Intro")
                 : (zh ? "跳过片尾" : "Skip Outro")
-            GlassSurface(
-                role: .popover,
+            SwiftUIGlassSurface(
                 cornerRadius: 20,
                 padding: EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 8),
                 darkOverlay: true
@@ -804,8 +830,7 @@ public struct PlayerWindowView: View {
     }
 
     private func osdPill(_ osd: PlayerOSDMessage) -> some View {
-        GlassSurface(
-            role: .popover,
+        SwiftUIGlassSurface(
             cornerRadius: 12,
             padding: EdgeInsets(top: 7, leading: 12, bottom: 7, trailing: 12),
             darkOverlay: true
@@ -822,8 +847,7 @@ public struct PlayerWindowView: View {
     }
 
     private func errorBadge(_ message: String) -> some View {
-        GlassSurface(
-            role: .popover,
+        SwiftUIGlassSurface(
             cornerRadius: 12,
             padding: EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16),
             darkOverlay: true
@@ -843,27 +867,65 @@ public struct PlayerWindowView: View {
 // MARK: - Isolated Performance Leaves
 
 /// Never reads `PlayerTimelineState`, so 10–30Hz ticks never re-render or relayout the GL layer.
+/// Dynamically switches EDR / SDR colorspace on `MPVVideoLayer` when `isHDRContent` changes.
 private struct PlayerVideoSurfaceContainer: View {
     let viewModel: PlayerViewModel
 
     var body: some View {
         if let engine = viewModel.engine {
-            MPVVideoView(
+            HDRVideoViewHost(
                 engine: engine,
                 videoFit: viewModel.videoFit,
-                videoAspectRatio: viewModel.videoParams.displayAspectRatio
+                videoAspectRatio: viewModel.videoParams.displayAspectRatio,
+                isHDR: viewModel.isHDRContent
             )
             .onAppear {
                 viewModel.detachVideoLayer = {
-                    // `MPVVideoView.dismantleNSView` detaches automatically when view leaves;
-                    // `engine.freeRenderContext()` triggers the registered `MPVVideoLayer` teardown hook
-                    // under its CGL lock right before `engine.shutdown()`.
                     engine.freeRenderContext()
                 }
             }
         } else {
             Color.black
         }
+    }
+}
+
+private struct HDRVideoViewHost: NSViewRepresentable {
+    let engine: MPVPlayerEngine
+    let videoFit: VideoFit
+    let videoAspectRatio: Double
+    let isHDR: Bool
+
+    final class Coordinator {
+        var lastAppliedIsHDR: Bool?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> MPVVideoNSView {
+        let view = MPVVideoNSView()
+        view.videoFit = videoFit
+        view.videoAspectRatio = videoAspectRatio
+        view.engine = engine
+        view.videoLayer.updateColorProfile(isHDR: isHDR)
+        context.coordinator.lastAppliedIsHDR = isHDR
+        return view
+    }
+
+    func updateNSView(_ nsView: MPVVideoNSView, context: Context) {
+        nsView.videoFit = videoFit
+        nsView.videoAspectRatio = videoAspectRatio
+        if nsView.engine !== engine {
+            nsView.engine = engine
+        }
+        if context.coordinator.lastAppliedIsHDR != isHDR {
+            context.coordinator.lastAppliedIsHDR = isHDR
+            nsView.videoLayer.updateColorProfile(isHDR: isHDR)
+        }
+    }
+
+    static func dismantleNSView(_ nsView: MPVVideoNSView, coordinator: Coordinator) {
+        nsView.videoLayer.detach()
     }
 }
 
@@ -892,15 +954,20 @@ private struct PlayerPopoverWidthPreferenceKey: PreferenceKey {
 }
 
 private extension View {
-    func reportPlayerAnchor(_ anchor: PlayerPopoverAnchor) -> some View {
-        background(
-            GeometryReader { geo in
-                Color.clear.preference(
-                    key: PlayerAnchorPreferenceKey.self,
-                    value: [anchor: geo.frame(in: .named("playerWindow"))]
-                )
-            }
-        )
+    @ViewBuilder
+    func reportPlayerAnchor(_ anchor: PlayerPopoverAnchor, active: Bool) -> some View {
+        if active {
+            background(
+                GeometryReader { geo in
+                    Color.clear.preference(
+                        key: PlayerAnchorPreferenceKey.self,
+                        value: [anchor: geo.frame(in: .named("playerWindow"))]
+                    )
+                }
+            )
+        } else {
+            self
+        }
     }
 }
 
@@ -1015,59 +1082,114 @@ private struct PlayerCapsuleVolumeSlider: View {
 }
 
 /// Current playback timecode isolated to `PlayerTimelineState`.
+/// Short-circuits without subscribing when controls are hidden; updates at 1Hz via `displayWholeSecond`.
 private struct PlayerCurrentTimeLabelView: View {
     let timeline: PlayerTimelineState
+    let isVisible: Bool
 
     var body: some View {
-        Text(PlayerTimelineState.formatTime(timeline.displayPositionSec))
-            .font(LexType.tabularCaption)
-            .foregroundStyle(LexTheme.overlayTextPrimary)
-            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-            .frame(minWidth: 42, alignment: .leading)
+        if isVisible {
+            Text(PlayerTimelineState.formatTime(Double(timeline.displayWholeSecond)))
+                .font(LexType.tabularCaption)
+                .foregroundStyle(LexTheme.overlayTextPrimary)
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                .frame(minWidth: 42, alignment: .leading)
+        } else {
+            Color.clear
+                .frame(minWidth: 42, maxHeight: 16, alignment: .leading)
+        }
     }
 }
 
 /// Clickable duration / remaining timecode isolated to `PlayerTimelineState`.
+/// Short-circuits without subscribing when controls are hidden; updates at 1Hz via `displayWholeSecond`.
 private struct PlayerDurationOrRemainingLabelView: View {
     let timeline: PlayerTimelineState
     @Binding var showRemaining: Bool
+    let isVisible: Bool
     @State private var isHovered = false
 
     var body: some View {
-        let zh = S.currentLanguage == .simplifiedChinese
-        let text = showRemaining
-            ? PlayerViewModel.formatRemainingTime(positionSec: timeline.displayPositionSec, durationSec: timeline.durationSec)
-            : PlayerTimelineState.formatTime(timeline.durationSec)
+        if isVisible {
+            let zh = S.currentLanguage == .simplifiedChinese
+            let text = showRemaining
+                ? PlayerViewModel.formatRemainingTime(positionSec: Double(timeline.displayWholeSecond), durationSec: timeline.durationSec)
+                : PlayerTimelineState.formatTime(timeline.durationSec)
 
-        Button {
-            withAnimation(.easeOut(duration: 0.14)) {
-                showRemaining.toggle()
+            Button {
+                withAnimation(.easeOut(duration: 0.14)) {
+                    showRemaining.toggle()
+                }
+            } label: {
+                Text(text)
+                    .font(LexType.tabularCaption)
+                    .foregroundStyle(LexTheme.overlayTextSecondary)
+                    .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(isHovered ? Color.white.opacity(0.12) : Color.clear)
+                    )
             }
-        } label: {
-            Text(text)
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+            .frame(minWidth: 50, alignment: .trailing)
+            .help(zh ? "点击切换剩余时长 / 总时长" : "Click to toggle remaining / total time")
+        } else {
+            Color.clear
+                .frame(minWidth: 50, maxHeight: 16, alignment: .trailing)
+        }
+    }
+}
+
+/// Buffering indicator isolated to `PlayerTimelineState` so speed ticks during
+/// stalling never re-render the full player window.
+private struct PlayerBufferingOverlayView: View {
+    let timeline: PlayerTimelineState
+    let showNetworkSpeed: Bool
+    let isChinese: Bool
+
+    var body: some View {
+        if showNetworkSpeed {
+            VStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                Text(
+                    timeline.networkSpeedBytesPerSec > 0
+                        ? NetworkSpeed.formatBytesPerSecond(timeline.networkSpeedBytesPerSec)
+                        : (isChinese ? "缓冲中…" : "Buffering…")
+                )
                 .font(LexType.tabularCaption)
-                .foregroundStyle(LexTheme.overlayTextSecondary)
-                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
+                .foregroundStyle(LexTheme.overlayTextPrimary)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .frame(minWidth: 96)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.black.opacity(0.55))
+            )
+        } else {
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+                .padding(18)
                 .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(isHovered ? Color.white.opacity(0.12) : Color.clear)
+                    Circle().fill(Color.black.opacity(0.45))
                 )
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .frame(minWidth: 50, alignment: .trailing)
-        .help(zh ? "点击切换剩余时长 / 总时长" : "Click to toggle remaining / total time")
     }
 }
 
 /// Real-time remote stream speed capsule isolated to `PlayerTimelineState`.
 private struct PlayerNetworkSpeedPillView: View {
     let timeline: PlayerTimelineState
+    let isVisible: Bool
 
     var body: some View {
-        if timeline.networkSpeedBytesPerSec > 0 {
+        if isVisible && timeline.networkSpeedBytesPerSec > 0 {
             Text(NetworkSpeed.formatBytesPerSecond(timeline.networkSpeedBytesPerSec))
                 .font(LexType.tabularCaption)
                 .foregroundStyle(LexTheme.overlayTextPrimary)
@@ -1081,190 +1203,224 @@ private struct PlayerNetworkSpeedPillView: View {
 }
 
 /// Custom expandable scrubber bar with buffered rail, chapter ticks, intro/outro
-/// highlight bands, white played rail, hover chapter/timecode pill, and `SeekPreview` thumbnail card.
+/// highlight bands, white played rail, and isolated hover preview overlay.
+/// Disconnects `PlayerTimelineState` subscription completely while controls are hidden.
 private struct PlayerScrubberBarView: View {
     let viewModel: PlayerViewModel
+    let isVisible: Bool
     @State private var isHovering = false
     @State private var hoverFraction: Double = 0
+    @State private var lastHoverPixelX: CGFloat = -100
     @State private var isDragging = false
 
     var body: some View {
-        let timeline = viewModel.timeline
-        let duration = max(0, timeline.durationSec)
+        if isVisible {
+            let timeline = viewModel.timeline
+            let duration = max(0, timeline.durationSec)
 
-        GeometryReader { geo in
-            let width = max(1, geo.size.width)
-            let trackHeight: CGFloat = (isHovering || isDragging) ? 6 : 4
-            let progress = timeline.progress
-            let buffered = timeline.bufferedProgress
-            let thumbSize: CGFloat = (isHovering || isDragging) ? 14 : 10
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let trackHeight: CGFloat = (isHovering || isDragging) ? 6 : 4
+                let progress = timeline.progress
+                let buffered = timeline.bufferedProgress
+                let thumbSize: CGFloat = (isHovering || isDragging) ? 14 : 10
 
-            ZStack(alignment: .leading) {
-                // Track base
-                Capsule()
-                    .fill(Color.white.opacity(0.22))
-                    .frame(height: trackHeight)
+                ZStack(alignment: .leading) {
+                    // Track base
+                    Capsule()
+                        .fill(Color.white.opacity(0.22))
+                        .frame(height: trackHeight)
 
-                // Buffered progress
-                Capsule()
-                    .fill(Color.white.opacity(0.38))
-                    .frame(width: width * buffered, height: trackHeight)
+                    // Buffered progress
+                    Capsule()
+                        .fill(Color.white.opacity(0.38))
+                        .frame(width: width * buffered, height: trackHeight)
 
-                // Intro / Outro segment highlight bands
-                if duration > 0 {
-                    ForEach(Array(viewModel.segmentResult.segments.enumerated()), id: \.offset) { _, seg in
-                        if seg.isSkippable {
-                            let startFrac = min(max(Double(seg.startMs) / 1000.0 / duration, 0), 1)
-                            let endFrac = min(max(Double(seg.endMs) / 1000.0 / duration, startFrac), 1)
-                            Capsule()
-                                .fill(seg.isIntro ? Color(rgb: 0x0A84FF).opacity(0.80) : Color(rgb: 0xFF9F0A).opacity(0.80))
-                                .frame(width: max(2, width * (endFrac - startFrac)), height: trackHeight)
-                                .offset(x: width * startFrac)
-                        }
-                    }
-                }
-
-                // Pure white played progress rail
-                Capsule()
-                    .fill(Color.white)
-                    .frame(width: width * progress, height: trackHeight)
-
-                // Subtle dark chapter break ticks
-                if duration > 0 {
-                    ForEach(Array(viewModel.chapters.enumerated()), id: \.offset) { _, ch in
-                        let frac = min(max(ch.start / duration, 0), 1)
-                        Rectangle()
-                            .fill(Color.black.opacity(0.65))
-                            .frame(width: 1.5, height: trackHeight)
-                            .offset(x: width * frac - 0.75)
-                    }
-                }
-
-                // Pure white thumb
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: thumbSize, height: thumbSize)
-                    .shadow(color: .black.opacity(0.45), radius: 3)
-                    .offset(x: width * progress - thumbSize / 2)
-            }
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onContinuousHover { phase in
-                switch phase {
-                case .active(let pt):
-                    isHovering = true
-                    let frac = min(max(Double(pt.x / width), 0), 1)
-                    hoverFraction = frac
+                    // Intro / Outro segment highlight bands
                     if duration > 0 {
-                        viewModel.requestSeekPreview(at: frac * duration)
-                    }
-                case .ended:
-                    isHovering = false
-                    if !isDragging {
-                        viewModel.requestSeekPreview(at: nil)
-                    }
-                }
-            }
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        isDragging = true
-                        let frac = min(max(Double(value.location.x / width), 0), 1)
-                        hoverFraction = frac
-                        let target = frac * duration
-                        timeline.scrubbingPositionSec = target
-                        if duration > 0 {
-                            viewModel.requestSeekPreview(at: target)
+                        ForEach(Array(viewModel.segmentResult.segments.enumerated()), id: \.offset) { _, seg in
+                            if seg.isSkippable {
+                                let startFrac = min(max(Double(seg.startMs) / 1000.0 / duration, 0), 1)
+                                let endFrac = min(max(Double(seg.endMs) / 1000.0 / duration, startFrac), 1)
+                                Capsule()
+                                    .fill(seg.isIntro ? Color(rgb: 0x0A84FF).opacity(0.80) : Color(rgb: 0xFF9F0A).opacity(0.80))
+                                    .frame(width: max(2, width * (endFrac - startFrac)), height: trackHeight)
+                                    .offset(x: width * startFrac)
+                            }
                         }
                     }
-                    .onEnded { value in
-                        isDragging = false
-                        let frac = min(max(Double(value.location.x / width), 0), 1)
-                        let target = frac * duration
-                        viewModel.seek(to: target)
-                        if !isHovering {
+
+                    // Pure white played progress rail
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: width * progress, height: trackHeight)
+
+                    // Subtle dark chapter break ticks
+                    if duration > 0 {
+                        ForEach(Array(viewModel.chapters.enumerated()), id: \.offset) { _, ch in
+                            let frac = min(max(ch.start / duration, 0), 1)
+                            Rectangle()
+                                .fill(Color.black.opacity(0.65))
+                                .frame(width: 1.5, height: trackHeight)
+                                .offset(x: width * frac - 0.75)
+                        }
+                    }
+
+                    // Pure white thumb
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .shadow(color: .black.opacity(0.45), radius: 3)
+                        .offset(x: width * progress - thumbSize / 2)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let pt):
+                        if !isHovering { isHovering = true }
+                        let px = pt.x.rounded()
+                        guard abs(px - lastHoverPixelX) >= 1 else { return }
+                        lastHoverPixelX = px
+                        let frac = min(max(Double(px / width), 0), 1)
+                        hoverFraction = frac
+                        if duration > 0 {
+                            viewModel.requestSeekPreview(at: frac * duration)
+                        }
+                    case .ended:
+                        isHovering = false
+                        lastHoverPixelX = -100
+                        if !isDragging {
                             viewModel.requestSeekPreview(at: nil)
                         }
                     }
-            )
-            .overlay(alignment: .topLeading) {
-                if (isHovering || isDragging) && duration > 0 {
-                    let hoverSeconds = hoverFraction * duration
-                    let timeText = PlayerTimelineState.formatTime(hoverSeconds)
-                    let chapterTitle = PlayerViewModel.chapterTitle(at: hoverSeconds, in: viewModel.chapters)
-                    let hasThumb = viewModel.seekPreviewImage != nil
-                    let halfClamp: CGFloat = hasThumb ? 82 : 68
-                    let centerX = min(max(width * hoverFraction, halfClamp), max(halfClamp, width - halfClamp))
-
-                    Group {
-                        if let cg = viewModel.seekPreviewImage {
-                            Image(decorative: cg, scale: 1.0)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                                .frame(width: 164, height: 94)
-                                .overlay(alignment: .bottom) {
-                                    HStack(spacing: 6) {
-                                        if let chapterTitle {
-                                            Text(chapterTitle)
-                                                .font(.system(size: 10.5, weight: .medium))
-                                                .foregroundStyle(.white.opacity(0.95))
-                                                .lineLimit(1)
-                                            Spacer(minLength: 4)
-                                        }
-                                        Text(timeText)
-                                            .font(LexType.tabularCaption)
-                                            .foregroundStyle(.white)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .frame(maxWidth: .infinity, alignment: chapterTitle == nil ? .center : .leading)
-                                    .background(
-                                        LinearGradient(
-                                            colors: [.clear, Color.black.opacity(0.78)],
-                                            startPoint: .top,
-                                            endPoint: .bottom
-                                        )
-                                    )
-                                }
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .stroke(Color.white.opacity(0.26), lineWidth: 0.6)
-                                )
-                                .shadow(color: .black.opacity(0.50), radius: 10, y: 4)
-                        } else {
-                            HStack(spacing: 6) {
-                                if let chapterTitle {
-                                    Text(chapterTitle)
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(.white.opacity(0.92))
-                                        .lineLimit(1)
-                                    Text("·")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(.white.opacity(0.45))
-                                }
-                                Text(timeText)
-                                    .font(LexType.tabularCaption)
-                                    .foregroundStyle(.white)
-                            }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(Color.black.opacity(0.80))
-                                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5))
-                            )
-                            .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
-                        }
-                    }
-                    .fixedSize()
-                    .position(x: centerX, y: hasThumb ? -58 : -20)
-                    .allowsHitTesting(false)
                 }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if !isDragging { isDragging = true }
+                            let px = value.location.x.rounded()
+                            let frac = min(max(Double(px / width), 0), 1)
+                            if abs(px - lastHoverPixelX) >= 1 {
+                                lastHoverPixelX = px
+                                hoverFraction = frac
+                            }
+                            let target = frac * duration
+                            timeline.scrubbingPositionSec = target
+                            if duration > 0 {
+                                viewModel.requestSeekPreview(at: target)
+                            }
+                        }
+                        .onEnded { value in
+                            isDragging = false
+                            let frac = min(max(Double(value.location.x / width), 0), 1)
+                            let target = frac * duration
+                            viewModel.seek(to: target)
+                            if !isHovering {
+                                lastHoverPixelX = -100
+                                viewModel.requestSeekPreview(at: nil)
+                            }
+                        }
+                )
+                .overlay(alignment: .topLeading) {
+                    if (isHovering || isDragging) && duration > 0 {
+                        PlayerScrubberHoverOverlay(
+                            viewModel: viewModel,
+                            hoverFraction: hoverFraction,
+                            duration: duration,
+                            barWidth: width
+                        )
+                    }
+                }
+                .animation(.easeOut(duration: 0.12), value: isHovering || isDragging)
             }
-            .animation(.easeOut(duration: 0.12), value: isHovering || isDragging)
+            .frame(height: 18)
+        } else {
+            Color.clear
+                .frame(maxWidth: .infinity, maxHeight: 18)
         }
-        .frame(height: 18)
+    }
+}
+
+/// Isolated hover tooltip / seek preview card so preview image updates do not redraw the scrubber bar.
+private struct PlayerScrubberHoverOverlay: View {
+    let viewModel: PlayerViewModel
+    let hoverFraction: Double
+    let duration: Double
+    let barWidth: CGFloat
+
+    var body: some View {
+        let hoverSeconds = hoverFraction * duration
+        let timeText = PlayerTimelineState.formatTime(hoverSeconds)
+        let chapterTitle = PlayerViewModel.chapterTitle(at: hoverSeconds, in: viewModel.chapters)
+        let hasThumb = viewModel.seekPreviewImage != nil
+        let halfClamp: CGFloat = hasThumb ? 82 : 68
+        let centerX = min(max(barWidth * hoverFraction, halfClamp), max(halfClamp, barWidth - halfClamp))
+
+        Group {
+            if let cg = viewModel.seekPreviewImage {
+                Image(decorative: cg, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 164, height: 94)
+                    .overlay(alignment: .bottom) {
+                        HStack(spacing: 6) {
+                            if let chapterTitle {
+                                Text(chapterTitle)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.95))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                            }
+                            Text(timeText)
+                                .font(LexType.tabularCaption)
+                                .foregroundStyle(.white)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: .infinity, alignment: chapterTitle == nil ? .center : .leading)
+                        .background(
+                            LinearGradient(
+                                colors: [.clear, Color.black.opacity(0.78)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.26), lineWidth: 0.6)
+                    )
+                    .shadow(color: .black.opacity(0.50), radius: 10, y: 4)
+            } else {
+                HStack(spacing: 6) {
+                    if let chapterTitle {
+                        Text(chapterTitle)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .lineLimit(1)
+                        Text("·")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    Text(timeText)
+                        .font(LexType.tabularCaption)
+                        .foregroundStyle(.white)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(Color.black.opacity(0.80))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.5))
+                )
+                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+            }
+        }
+        .fixedSize()
+        .position(x: centerX, y: hasThumb ? -58 : -20)
+        .allowsHitTesting(false)
     }
 }
 
@@ -1419,9 +1575,10 @@ private final class PlayerPointerNSView: NSView {
         if let existing = trackingArea {
             removeTrackingArea(existing)
         }
+        // `.mouseMoved` is intentionally omitted to avoid double-firing with the local event monitor.
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -1496,28 +1653,58 @@ private final class PlayerPointerNSView: NSView {
     }
 }
 
-/// Resolves the hosting `NSWindow` so `PlayerKeyboardMonitor` scopes exclusively to it.
+/// Resolves the hosting `NSWindow` for `PlayerKeyboardMonitor` and syncs occlusion visibility.
 private struct PlayerWindowAccessor: NSViewRepresentable {
     let onWindow: @MainActor (NSWindow) -> Void
+    let onVisibilityChange: @MainActor (Bool) -> Void
 
     func makeNSView(context: Context) -> WindowReportingNSView {
         let view = WindowReportingNSView()
         view.onWindow = onWindow
+        view.onVisibilityChange = onVisibilityChange
         return view
     }
 
     func updateNSView(_ nsView: WindowReportingNSView, context: Context) {
         nsView.onWindow = onWindow
+        nsView.onVisibilityChange = onVisibilityChange
     }
 }
 
 private final class WindowReportingNSView: NSView {
     var onWindow: (@MainActor (NSWindow) -> Void)?
+    var onVisibilityChange: (@MainActor (Bool) -> Void)?
     private weak var lastReportedWindow: NSWindow?
+    private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
+
+    deinit {
+        if let observer = occlusionObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard let window, window !== lastReportedWindow else { return }
+        if let observer = occlusionObserver {
+            NotificationCenter.default.removeObserver(observer)
+            occlusionObserver = nil
+        }
+        guard let window else {
+            onVisibilityChange?(false)
+            return
+        }
+        onVisibilityChange?(window.occlusionState.contains(.visible))
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] note in
+            guard let win = note.object as? NSWindow else { return }
+            MainActor.assumeIsolated {
+                self?.onVisibilityChange?(win.occlusionState.contains(.visible))
+            }
+        }
+        guard window !== lastReportedWindow else { return }
         lastReportedWindow = window
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window else { return }

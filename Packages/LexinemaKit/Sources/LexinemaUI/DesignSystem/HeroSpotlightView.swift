@@ -71,7 +71,6 @@ public struct HeroSpotlightView: View {
     public let onToggleFavorite: ((HeroSpotlightSlide) -> Void)?
 
     @State private var currentIndex = 0
-    @State private var isHovered = false
 
     public init(
         slides: [HeroSpotlightSlide],
@@ -116,37 +115,32 @@ public struct HeroSpotlightView: View {
     public var body: some View {
         if let slide = activeSlide {
             ZStack {
-                // Background art crossfade strictly locked to container geometry
-                GeometryReader { geo in
-                    ZStack {
-                        if let imageURL = slide.imageURL, !imageURL.isEmpty {
-                            CachedRemoteImage(
-                                url: imageURL,
-                                fallbackURL: slide.fallbackImageURL,
-                                headers: slide.headers,
-                                contentMode: .fill,
-                                maxPixelSize: 1440,
-                                imageCache: imageCache,
-                                posterStore: posterStore
-                            )
-                            .frame(
-                                width: geo.size.width,
-                                height: geo.size.height,
-                                alignment: .top
-                            )
-                            .clipped()
-                        } else {
-                            LinearGradient(
-                                colors: [Color(rgb: 0x1F2230), Color(rgb: 0x0E1016)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                            .frame(width: geo.size.width, height: geo.size.height)
+                // Background art crossfade strictly locked to container bounds (no GeometryReader)
+                Color.clear
+                    .overlay(alignment: .top) {
+                        ZStack {
+                            if let imageURL = slide.imageURL, !imageURL.isEmpty {
+                                CachedRemoteImage(
+                                    url: imageURL,
+                                    fallbackURL: slide.fallbackImageURL,
+                                    headers: slide.headers,
+                                    contentMode: .fill,
+                                    maxPixelSize: 1440,
+                                    imageCache: imageCache,
+                                    posterStore: posterStore
+                                )
+                            } else {
+                                LinearGradient(
+                                    colors: [Color(rgb: 0x1F2230), Color(rgb: 0x0E1016)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            }
                         }
+                        .id(slide.id)
+                        .transition(.opacity.animation(.easeInOut(duration: 0.45)))
                     }
-                    .id(slide.id)
-                    .transition(.opacity.animation(.easeInOut(duration: 0.45)))
-                }
+                    .clipped()
 
                 // Soft top contrast scrim so floating top bar capsules stay crisp
                 LinearGradient(
@@ -277,25 +271,16 @@ public struct HeroSpotlightView: View {
                 .padding(.top, 64)
                 .padding(.bottom, 22)
 
-                // Hover navigation arrows
+                // Isolated hover navigation arrows (only mounted while hovering)
                 if slides.count > 1 {
-                    HStack {
-                        arrowButton(systemName: "chevron.left") {
-                            step(by: -1)
-                        }
-                        Spacer()
-                        arrowButton(systemName: "chevron.right") {
-                            step(by: 1)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .opacity(isHovered ? 1 : 0)
-                    .animation(LexMotion.fast, value: isHovered)
+                    HeroHoverArrowsOverlay(
+                        onPrevious: { step(by: -1) },
+                        onNext: { step(by: 1) }
+                    )
                 }
             }
             .frame(height: height)
             .clipped()
-            .onHover { isHovered = $0 }
         }
     }
 
@@ -414,27 +399,56 @@ public struct HeroSpotlightView: View {
         }
     }
 
-    private func arrowButton(systemName: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            SwiftUIGlassSurface(
-                cornerRadius: 18,
-                material: .ultraThin,
-                padding: EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10),
-                showShadow: false,
-                darkOverlay: true
-            ) {
-                Image(systemName: systemName)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-        }
-        .buttonStyle(.plain)
-    }
-
     private func step(by delta: Int) {
         guard !slides.isEmpty else { return }
         withAnimation(LexMotion.base) {
             currentIndex = (currentIndex + delta + slides.count) % slides.count
         }
+    }
+}
+
+private struct HeroHoverArrowsOverlay: View {
+    let onPrevious: () -> Void
+    let onNext: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack {
+            if isHovered {
+                arrowButton(systemName: "chevron.left", action: onPrevious)
+            }
+            Spacer()
+            if isHovered {
+                arrowButton(systemName: "chevron.right", action: onNext)
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PassiveHoverTracker { hovering in
+            if isHovered != hovering {
+                isHovered = hovering
+            }
+        })
+        .animation(LexMotion.fast, value: isHovered)
+    }
+
+    private func arrowButton(systemName: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(EdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10))
+                .background(
+                    Capsule(style: .continuous)
+                        .fill(Color.black.opacity(0.50))
+                        .overlay(
+                            Capsule(style: .continuous)
+                                .strokeBorder(.white.opacity(0.20), lineWidth: 0.5)
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .transition(.opacity)
     }
 }

@@ -50,6 +50,7 @@ public func detectSubtitleTrackLanguages(
     var remaining = 0
     var hadKnown = false
 
+    var unlabeledTracks: [IndexedSubtitleTrack] = []
     for track in index.tracks {
         let key = embeddedTrackKey(track.trackNumber)
         let known = knownLanguages(for: track)
@@ -63,24 +64,38 @@ public func detectSubtitleTrackLanguages(
             hadKnown = true
             continue
         }
+        unlabeledTracks.append(track)
+    }
 
-        let sample = await sampleTrackText(index: index, track: track, maxCues: maxCues, maxChars: maxChars)
-        var languages: [String] = []
-        if !sample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let detected = detector.detect(sample), !detected.isEmpty {
-            languages = [detected]
-        }
-        if languages.isEmpty {
-            languages = SubtitlePreference.detectLanguages(fromTitle: track.name)
-        }
-        if languages.isEmpty {
-            remaining += 1
-            continue
-        }
+    if !unlabeledTracks.isEmpty {
+        let sampledByTrack = await index.sampleCues(
+            tracks: unlabeledTracks,
+            maxCuesPerTrack: maxCues
+        )
+        for track in unlabeledTracks {
+            let key = embeddedTrackKey(track.trackNumber)
+            let sample = formatSampleText(
+                cues: sampledByTrack[track.trackNumber] ?? [],
+                maxCues: maxCues,
+                maxChars: maxChars
+            )
+            var languages: [String] = []
+            if !sample.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let detected = detector.detect(sample), !detected.isEmpty {
+                languages = [detected]
+            }
+            if languages.isEmpty {
+                languages = SubtitlePreference.detectLanguages(fromTitle: track.name)
+            }
+            if languages.isEmpty {
+                remaining += 1
+                continue
+            }
 
-        result[track.trackNumber] = languages
-        detectedCount += 1
-        cache.save(sourceId, remoteKey, key, languages)
+            result[track.trackNumber] = languages
+            detectedCount += 1
+            cache.save(sourceId, remoteKey, key, languages)
+        }
     }
 
     if detectedCount > 0 {
@@ -115,27 +130,17 @@ private func knownLanguages(for track: IndexedSubtitleTrack) -> [String] {
     return []
 }
 
-private func sampleTrackText(
-    index: MkvSubtitleIndex,
-    track: IndexedSubtitleTrack,
+private func formatSampleText(
+    cues: [SubtitleCue],
     maxCues: Int,
     maxChars: Int
-) async -> String {
-    do {
-        let cues = try await index.sampleCues(track: track, maxCues: maxCues)
-        var text = ""
-        for cue in cues.cues.prefix(maxCues) {
-            if text.count >= maxChars { break }
-            text += cue.text
-            text += "\n"
-        }
-        if text.count <= maxChars { return text }
-        return String(text.prefix(maxChars))
-    } catch {
-        AppLog.w(
-            LanguageDetectorService.subsystem,
-            "Failed to sample subtitle cues from the index: \(error)"
-        )
-        return ""
+) -> String {
+    var text = ""
+    for cue in cues.prefix(maxCues) {
+        if text.count >= maxChars { break }
+        text += cue.text
+        text += "\n"
     }
+    if text.count <= maxChars { return text }
+    return String(text.prefix(maxChars))
 }
